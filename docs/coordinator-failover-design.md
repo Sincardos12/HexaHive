@@ -118,3 +118,19 @@ A first local implementation now exists in `hexahive/fencing.py`. It uses a sing
 This is deliberately **not** a time-based lease and does not automatically detect a dead coordinator. A takeover requires an operator or a future trusted coordination adapter to authorize the next expected epoch. It is also not multi-host: every writer must use the same authoritative SQLite database, which is not an acceptable production distributed-storage design. The prototype demonstrates the fencing invariant at one local serialization boundary only.
 
 The automated tests cover restart persistence, compare-and-set contention, stale-writer rejection, idempotent retries, conflicting command IDs, and non-finite JSON rejection. Passing these tests would validate only this local implementation.
+
+
+### Durable command-journal replay (local prototype)
+
+The local command journal exposes bounded, ordered cursor pagination through
+`CoordinatorFenceStore.commands(group_id, after_event_id, limit)`. A consumer
+can resume after the last event it successfully handled without loading the
+entire journal into memory. The page size is bounded (1–1000), and cursors
+must be non-negative integer event IDs.
+
+This is a journal-reading primitive, not an exactly-once execution engine.
+If a consumer performs an external side effect and crashes before persisting
+its own checkpoint, it may receive the same event again. Consumers must make
+their effects idempotent and maintain checkpoints in a design whose atomicity
+and failure semantics are explicitly specified. No external side effects or
+consumer checkpoints are implemented by this prototype.
