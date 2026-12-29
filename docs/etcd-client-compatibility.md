@@ -22,7 +22,7 @@ Advantages:
 Unverified / blocking:
 - Confirm that v2.8.0 supports the exact compare/then transaction body required for leader-fenced append, including comparisons on leader value/mod_revision and a command-id uniqueness key.
 - The client accepts a preconfigured requests.Session, so an Authorization token can be attached by the caller. The library does not expose a documented built-in etcd username/password token lifecycle in the constructor; the pilot obtains an auth token through /v3/auth/authenticate and injects it into the session. Token refresh/expiry and safe client replacement remain an application responsibility.
-- Confirm client mTLS behavior, CA verification, certificate rotation, timeouts, retries, and response parsing against etcd v3.7.5.
+- Confirm client mTLS behavior, CA verification, certificate rotation, timeouts, retries, and response parsing against etcd v3.7.5. The v3 gRPC-gateway rejects a client certificate with a non-empty Common Name because CN-based identity cannot be propagated through the gateway; use a client certificate without CN and authenticate the etcd user through the Authorization token.
 - Confirm lease refresh behavior under long-running process, HTTP gateway disconnect, server failover, and quorum loss. A one-shot refresh loop is acceptable only if loss of confirmed renewal immediately stops protected work.
 - PyPI currently reports no trusted-publishing provenance for the 2.8.0 wheel/sdist. The isolated pilot pins the exact version but does not yet vendor or hash-lock all transitive dependencies. Review package provenance, source hash, OpenStack maintenance, and the complete dependency graph before any runtime adoption.
 - Do not use watch delivery as the source of truth; recover with linearizable range reads and durable revisions.
@@ -74,3 +74,8 @@ The repository now contains an opt-in GitHub Actions workflow at `.github/workfl
 - lease refresh and revoke behavior.
 
 The pilot is isolated from application runtime dependencies: `etcd3gw==2.8.0` is pinned only in `requirements-etcd-pilot.txt`. A preconfigured requests Session carries the mTLS certificate and raw etcd Authorization token. Token lifecycle refresh is not implemented. The first Actions execution must be inspected before these tests are considered passing. This is a one-member cluster: it cannot prove Raft quorum behavior, multi-member failover, partitions, or distributed consensus under loss of a majority.
+
+
+### Gateway client-certificate identity constraint
+
+The first live mTLS/RBAC run reached the real etcd v3.7.5 gateway and returned this server-side error for a client certificate with CN set: `CommonName of client sending a request against gateway will be ignored and not used as expected`. The pilot now generates a client certificate with an organization field but no Common Name. This preserves TLS client-certificate verification while keeping etcd user identity in the authenticated Authorization token. This is a gateway-specific constraint and must remain covered by the live test.
