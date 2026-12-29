@@ -1,0 +1,188 @@
+"""Local SQLite fencing prototype for coordinator write authority.
+
+This provides an atomic epoch check at the same SQLite transaction boundary as
+protected writes. It is a single-database, single-host prototype, not a lease
+service, leader-election protocol, distributed consensus, or HA deployment.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+
+class FencingError(RuntimeError):
+    """Base error for coordinator fencing failures."""
+
+
+class StaleEpochError(FencingError):
+    """The coordinator epoch or identity is no longer current."""
+
+
+class EpochConflictError(FencingError):
+    """The expected epoch changed before leadership could be claimed."""
+
+
+class CommandConflictError(FencingError):
+    """An idempotency key was reused for a different command."""
+
+
+class CoordinatorFenceStore:
+    """Atomic local epoch claims and fenced command journal.
+
+    A new leader must present the epoch it observed. Concurrent claimants using
+    the same expected epoch cannot both win. Every protected command checks both
+    epoch and coordinator identity inside the same BEGIN IMMEDIATE transaction
+    that appends the command record.
+    """
+
+    def __init__(self, db_path: str) -> None:
+        self.db_path = db_path
+        if db_path != ":memory:":
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS coordinator_fence (
+                    group_id TEXT PRIMARY KEY,
+                    current_epoch INTEGER NOT NULL CHECK(current_epoch >= 0),
+                    coordinator_id TEXT
+                )
+            """)
+            conn.execute("""
+                INSERT OR IGNORE INTO coordinator_fence
+                    (group_id, current_epoch, coordinator_id)
+                VALUES ('default', 0, NULL)
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS fenced_commands (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    group_id TEXT NOT NULL,
+                    epoch INTEGER NOT NULL,
+                    coordinator_id TEXT NOT NULL,
+                    command_id TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT
+                        (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    UNIQUE(group_id, command_id)
+                )
+            """)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=15, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 15000")
+        return conn
+
+    def current(self, group_id: str = "default") -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT current_epoch, coordinator_id FROM coordinator_fence WHERE group_id=?",
+                (group_id,),
+            ).fetchone()
+        if row is None:
+            return {"epoch": 0, "coordinator_id": None}
+        return {"epoch": row["current_epoch"], "coordinator_id": row["coordinator_id"]}
+
+    def claim(
+        self, coordinator_id: str, *, expected_epoch: int, group_id: str = "default"
+    ) -> int:
+        if not isinstance(coordinator_id, str) or not coordinator_id.strip():
+            raise ValueError("coordinator_id must be a non-empty string")
+        if isinstance(expected_epoch, bool) or not isinstance(expected_epoch, int) or expected_epoch < 0:
+            raise ValueError("expected_epoch must be a non-negative integer")
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT OR IGNORE INTO coordinator_fence "
+                "(group_id, current_epoch, coordinator_id) VALUES (?, 0, NULL)",
+                (group_id,),
+            )
+            row = conn.execute(
+                "SELECT current_epoch FROM coordinator_fence WHERE group_id=?",
+                (group_id,),
+            ).fetchone()
+            if row["current_epoch"] != expected_epoch:
+                conn.rollback()
+                raise EpochConflictError(
+                    f"Expected epoch {expected_epoch}, current epoch is {row['current_epoch']}"
+                )
+            new_epoch = expected_epoch + 1
+            conn.execute(
+                "UPDATE coordinator_fence SET current_epoch=?, coordinator_id=? WHERE group_id=?",
+                (new_epoch, coordinator_id, group_id),
+            )
+            conn.commit()
+            return new_epoch
+
+    def append_command(
+        self,
+        coordinator_id: str,
+        epoch: int,
+        command_id: str,
+        payload: dict[str, Any],
+        *,
+        group_id: str = "default",
+    ) -> int:
+        if not isinstance(command_id, str) or not command_id.strip():
+            raise ValueError("command_id must be a non-empty string")
+        if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 1:
+            raise ValueError("epoch must be a positive integer")
+        if not isinstance(payload, dict):
+            raise ValueError("payload must be a JSON object")
+        serialized = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            allow_nan=False,
+        )
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT current_epoch, coordinator_id FROM coordinator_fence WHERE group_id=?",
+                (group_id,),
+            ).fetchone()
+            if row is None or row["current_epoch"] != epoch or row["coordinator_id"] != coordinator_id:
+                conn.rollback()
+                raise StaleEpochError("Coordinator identity or fencing epoch is not current")
+            existing = conn.execute(
+                "SELECT event_id, epoch, coordinator_id, payload_json FROM fenced_commands "
+                "WHERE group_id=? AND command_id=?",
+                (group_id, command_id),
+            ).fetchone()
+            if existing is not None:
+                if (
+                    existing["epoch"] == epoch
+                    and existing["coordinator_id"] == coordinator_id
+                    and existing["payload_json"] == serialized
+                ):
+                    conn.commit()
+                    return existing["event_id"]
+                conn.rollback()
+                raise CommandConflictError("command_id was already used for a different command")
+            cursor = conn.execute(
+                "INSERT INTO fenced_commands "
+                "(group_id, epoch, coordinator_id, command_id, payload_json) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (group_id, epoch, coordinator_id, command_id, serialized),
+            )
+            event_id = cursor.lastrowid
+            conn.commit()
+            return int(event_id)
+
+    def commands(self, group_id: str = "default") -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT event_id, epoch, coordinator_id, command_id, payload_json, created_at "
+                "FROM fenced_commands WHERE group_id=? ORDER BY event_id",
+                (group_id,),
+            ).fetchall()
+        return [
+            {
+                "event_id": row["event_id"],
+                "epoch": row["epoch"],
+                "coordinator_id": row["coordinator_id"],
+                "command_id": row["command_id"],
+                "payload": json.loads(row["payload_json"]),
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
