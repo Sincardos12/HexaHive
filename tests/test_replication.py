@@ -69,3 +69,18 @@ def test_rejects_hash_mismatch_before_replication(tmp_path):
     replicated, _ = make_store(tmp_path)
     with pytest.raises(ValueError, match="SHA-256"):
         replicated.put("tx-4", '{"amount":1}', "0" * 64, "hexagon-0004")
+
+
+
+def test_read_fails_closed_on_conflicting_hash_valid_replicas(tmp_path):
+    replicated, replicas = make_store(tmp_path)
+    intake = IntakeUnit()
+    original = intake.process({"value": "original"})
+    conflicting = intake.process({"value": "different"})
+    replicated.put("tx-conflict", original.payload_json, original.payload_hash, "hexagon-0001")
+    with replicas["replica-2"]._connect() as conn:
+        conn.execute(
+            "UPDATE transactions SET payload_json=?, payload_hash=? WHERE transaction_id=?",
+            (conflicting.payload_json, conflicting.payload_hash, "tx-conflict"),
+        )
+    assert replicated.get("tx-conflict") is None
