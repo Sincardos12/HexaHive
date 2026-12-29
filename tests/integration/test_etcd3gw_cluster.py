@@ -403,3 +403,77 @@ def test_live_etcd_membership_commit_and_projection_replay(cluster_config, tmp_p
     assert ledger.get_revision_by_id(second_id)["status"] == "COMMITTED"
     assert adapter.read_checkpoint("membership-projection", group_id) == event_id
     assert consumer.run_once() == 0
+
+
+def _partition_peer_port(peer_port: int) -> None:
+    # The disposable CI cluster uses host networking and unique loopback peer
+    # ports. Drop both directions for exactly one member's Raft peer socket.
+    subprocess.run(
+        ["sudo", "iptables", "-w", "-I", "INPUT", "1", "-p", "tcp", "--dport", str(peer_port), "-j", "DROP"],
+        check=True, capture_output=True, text=True, timeout=10,
+    )
+    try:
+        subprocess.run(
+            ["sudo", "iptables", "-w", "-I", "OUTPUT", "1", "-p", "tcp", "--sport", str(peer_port), "-j", "DROP"],
+            check=True, capture_output=True, text=True, timeout=10,
+        )
+    except Exception:
+        _heal_peer_port(peer_port)
+        raise
+
+
+def _heal_peer_port(peer_port: int) -> None:
+    for chain, flag, value in (("INPUT", "--dport", str(peer_port)), ("OUTPUT", "--sport", str(peer_port))):
+        subprocess.run(
+            ["sudo", "iptables", "-w", "-D", chain, "-p", "tcp", flag, value, "-j", "DROP"],
+            check=False, capture_output=True, text=True, timeout=10,
+        )
+
+
+def test_isolated_member_cannot_commit_but_majority_keeps_writing_and_recovers(cluster_config):
+    statuses, leader_id = _wait_for_consistent_leader(cluster_config, cluster_config["ports"])
+    # Isolate a follower so the initial leader remains in the two-member majority.
+    isolated = next(item for item in statuses if item["member_id"] != leader_id)
+    isolated_index = cluster_config["ports"].index(isolated["port"])
+    isolated_client_port = cluster_config["ports"][isolated_index]
+    peer_port = (12380, 12390, 12400)[isolated_index]
+    majority_ports = [
+        port for index, port in enumerate(cluster_config["ports"])
+        if index != isolated_index
+    ]
+    majority_client = _client(cluster_config, timeout=3)
+    minority_client = _client(cluster_config, root=True, port=isolated_client_port, timeout=2)
+    minority_key = f"/hexahive/partition/minority-{uuid.uuid4().hex}".encode()
+    majority_key = f"/hexahive/partition/majority-{uuid.uuid4().hex}".encode()
+
+    _partition_peer_port(peer_port)
+    try:
+        time.sleep(3)
+        # The isolated member may answer local status/read requests, but must
+        # not acknowledge a write without a Raft majority.
+        with pytest.raises((Etcd3Exception, requests.exceptions.RequestException)):
+            minority_client.put(minority_key, b"minority-must-not-commit")
+
+        _wait_for_app_write(
+            cluster_config, majority_key, b"majority-continues",
+            timeout=20,
+        )
+        assert majority_client.get(minority_key) == []
+        assert majority_client.get(majority_key) == [b"majority-continues"]
+        majority_statuses, majority_leader = _wait_for_consistent_leader(
+            cluster_config, majority_ports, timeout=20
+        )
+        assert len(majority_statuses) == 2
+        assert majority_leader in {item["member_id"] for item in majority_statuses}
+    finally:
+        _heal_peer_port(peer_port)
+
+    recovered, recovered_leader = _wait_for_consistent_leader(
+        cluster_config, cluster_config["ports"], timeout=45
+    )
+    assert len(recovered) == 3
+    assert len({item["leader_id"] for item in recovered}) == 1
+    assert recovered[0]["leader_id"] == recovered_leader
+    assert majority_client.get(minority_key) == []
+    recovery_key = f"/hexahive/partition/recovered-{uuid.uuid4().hex}".encode()
+    _wait_for_app_write(cluster_config, recovery_key, b"partition-healed", timeout=20)
