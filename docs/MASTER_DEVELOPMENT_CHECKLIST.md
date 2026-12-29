@@ -67,7 +67,7 @@ Legend:
 - [x] Tests for handler failure, restart/replay, and consumer-group isolation.
 - [~] Local TCP vote transport and multi-process same-host tests.
 - [~] Coordinator failover requirements documented as a design proposal.
-- [ ] Trusted coordination adapter interface and deterministic fake adapter.
+- [x] Trusted coordination adapter interface and deterministic fake adapter (local contract tests only).
 - [ ] Integrate a consensus-backed coordination substrate (selection and threat model first).
 - [ ] Prove fencing at the authoritative state-transition/storage boundary.
 - [ ] Implement lease loss, takeover, recovery, and split-brain prevention on multiple hosts.
@@ -139,3 +139,20 @@ Legend:
 ## Working rule
 
 Do not advance a dependent implementation step while its required CI checks are failing. Fix the failure, rerun the complete relevant suite, and only then continue. A green CI run validates the tested code paths, not decentralization, consensus, production security, or scalability.
+
+
+## Latest development checkpoint — coordination adapter
+
+- [x] Define a typed coordination adapter contract for reading and acquiring leadership metadata.
+- [x] Add a SQLite adapter over the existing local fencing store.
+- [x] Add a deterministic, thread-safe fake adapter for contract and failure tests.
+- [x] Fail closed in the fake adapter when the coordination authority is unavailable.
+- [x] Test concurrent compare-and-set candidates and stale leadership records.
+- [ ] Integrate a real consensus-backed coordination service.
+- [ ] Enforce fencing atomically at every authoritative state mutation boundary.
+- [ ] Validate behavior across independent hosts and network partitions.
+
+The adapter's `assert_leader` method is an advisory metadata check. It is not
+safe as a standalone authorization check before an unrelated write. Production
+state changes must carry a fencing epoch to, and be rejected atomically by,
+the authoritative state store or consensus state machine.
