@@ -484,3 +484,16 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Live etcd v3.7.5 pilot: 23 integration tests passed in 44.64 seconds.
 - [x] Standard CI: 189 passed, 2 skipped.
 - [ ] Define retention, archival, backup, and compaction policy for destination and control-plane journals.
+
+
+
+### Concurrent destination takeover race checkpoint — 2026-12-29
+
+- [x] Release twelve independent destination writers simultaneously while revoking the old coordinator lease and acquiring a new epoch.
+- [x] Verify each old write either commits before revocation or is rejected as stale.
+- [x] Verify every accepted old destination write revision precedes the first new-epoch destination write.
+- [x] Verify new-epoch writes fail closed until the destination barrier is installed.
+- [x] Live etcd v3.7.5 pilot: 24 integration tests passed in 44.53 seconds.
+- [x] Standard CI: 189 passed, 2 skipped.
+- [~] This remains a same-cluster etcd integration proof; destination data is not on independent production storage hosts.
+- [ ] Repeat concurrent destination takeover under independent-host network partitions and storage outages.
