@@ -927,6 +927,76 @@ def test_live_etcd_destination_barrier_resumes_partial_install_after_restart(clu
 
 
 
+
+def test_live_etcd_destination_writes_are_linearized_against_takeover(cluster_config):
+    """Old destination writes either commit before revoke or fail after it."""
+    group_id = f"destination-takeover-race-{uuid.uuid4().hex}"
+    authority = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
+    old_leader = authority.acquire_leadership(
+        "destination-race-old", expected_epoch=0, group_id=group_id
+    )
+    destination_id = "hexagon-concurrent-race"
+    owner_store = EtcdDestinationFenceStore(
+        _client(cluster_config), group_id=group_id, destination_id=destination_id
+    )
+    owner_store.install_epoch(old_leader.coordinator_id, old_leader.epoch)
+    workers = [
+        EtcdDestinationFenceStore(
+            _client(cluster_config), group_id=group_id, destination_id=destination_id
+        )
+        for _ in range(12)
+    ]
+    start = threading.Barrier(len(workers) + 1)
+
+    def old_write(index):
+        start.wait(timeout=10)
+        try:
+            event_id = workers[index].write(
+                old_leader.coordinator_id,
+                old_leader.epoch,
+                f"racing-destination-old-{index}",
+                {"writer": index, "epoch": old_leader.epoch},
+            )
+            return ("COMMITTED", event_id)
+        except StaleEpochError:
+            return ("FENCED", None)
+
+    with ThreadPoolExecutor(max_workers=len(workers)) as pool:
+        futures = [pool.submit(old_write, index) for index in range(len(workers))]
+        start.wait(timeout=10)
+        authority.revoke_leadership(old_leader)
+        new_leader = authority.acquire_leadership(
+            "destination-race-new", expected_epoch=old_leader.epoch, group_id=group_id
+        )
+        outcomes = [future.result(timeout=15) for future in futures]
+
+    assert all(status in {"COMMITTED", "FENCED"} for status, _ in outcomes)
+    committed_old = [event_id for status, event_id in outcomes if status == "COMMITTED"]
+    assert len(committed_old) + sum(status == "FENCED" for status, _ in outcomes) == 12
+
+    # A new epoch must be installed before the new destination accepts writes.
+    with pytest.raises(StaleEpochError):
+        owner_store.write(
+            new_leader.coordinator_id, new_leader.epoch,
+            "new-destination-before-barrier", {"must": "wait"},
+        )
+    owner_store.install_epoch(new_leader.coordinator_id, new_leader.epoch)
+    new_event_id = owner_store.write(
+        new_leader.coordinator_id, new_leader.epoch,
+        "new-destination-after-barrier", {"epoch": new_leader.epoch},
+    )
+
+    journal = owner_store.writes(limit=100)
+    old_events = [event for event in journal if event["coordinator_id"] == old_leader.coordinator_id]
+    assert len(old_events) == len(committed_old)
+    assert all(event["epoch"] == old_leader.epoch for event in old_events)
+    assert all(event["event_id"] < new_event_id for event in old_events)
+    assert journal[-1]["command_id"] == "new-destination-after-barrier"
+    assert journal[-1]["epoch"] == new_leader.epoch
+    authority.revoke_leadership(new_leader)
+
+
+
 def _docker_result(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["docker", *args], check=False, capture_output=True, text=True, timeout=15)
 
