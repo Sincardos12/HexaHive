@@ -212,3 +212,9 @@ This confirms the orchestration contract against etcd-backed logical destination
 The live pilot now injects a transient failure at the second etcd-backed destination during epoch installation. The first destination is durably acknowledged; the barrier reports the second as pending and remains not ready. The test reconstructs `MultiDestinationFenceBarrier` from the same journal path to simulate process restart. Recovery skips the already installed destination, retries the pending destination, verifies both live fences, and only then permits a membership revision to become READY and commit through the etcd command journal. The live three-member pilot passed **23 integration tests in 47.86 seconds**; standard CI passed **189 tests, 2 skipped**.
 
 This validates restart recovery of the local barrier journal against etcd-backed logical destinations. The barrier journal and membership ledger still use local SQLite, and the two logical destination keyspaces share the same etcd cluster; independent-host and production storage recovery remain open.
+
+
+
+### Bounded etcd destination journal reads — 2026-12-29
+
+The etcd-backed destination store now exposes bounded write-journal pagination using immutable etcd create revisions as cursors. The API validates non-negative cursors and page sizes from 1 to 1000, sorts by create revision, and resumes after the last acknowledged event without loading the entire journal. The live destination integration test reads a two-event history in separate one-record pages and verifies epoch ordering across takeover. The live pilot passed **23 integration tests in 44.64 seconds**; standard CI passed **189 tests, 2 skipped**.
