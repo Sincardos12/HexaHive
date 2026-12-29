@@ -8,6 +8,7 @@ ETCD_IMAGE="gcr.io/etcd-development/etcd:v3.7.5"
 ETCD_ENDPOINT="https://127.0.0.1:2379"
 
 cleanup() {
+  sudo nginx -s quit -c "$CERT_DIR/nginx.conf" -p "$CERT_DIR/nginx-prefix" >/dev/null 2>&1 || true
   docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
   rm -rf "$CERT_DIR"
 }
@@ -41,21 +42,51 @@ docker run -d --name "$CONTAINER_NAME" --network host \
   etcd \
   --name=etcd0 \
   --data-dir=/tmp/etcd-data \
-  --listen-client-urls="$ETCD_ENDPOINT" \
-  --advertise-client-urls="$ETCD_ENDPOINT" \
+  --listen-client-urls=http://127.0.0.1:12379 \
+  --advertise-client-urls=http://127.0.0.1:12379 \
   --listen-peer-urls=https://127.0.0.1:2380 \
   --initial-advertise-peer-urls=https://127.0.0.1:2380 \
   --initial-cluster=etcd0=https://127.0.0.1:2380 \
   --initial-cluster-state=new \
-  --cert-file=/certs/server.crt --key-file=/certs/server.key \
-  --trusted-ca-file=/certs/ca.crt --client-cert-auth=true \
   --peer-cert-file=/certs/peer.crt --peer-key-file=/certs/peer.key \
   --peer-trusted-ca-file=/certs/ca.crt --peer-client-cert-auth=true >/dev/null
 
+# etcd's gRPC-gateway is kept on loopback. Nginx enforces external mTLS and
+# proxies only to that loopback listener; the gateway never receives client
+# certificate identity or relies on CN-based authentication.
+sudo apt-get update -qq
+sudo apt-get install -y -qq nginx
+mkdir -p "$CERT_DIR/nginx-prefix"
+cat > "$CERT_DIR/nginx.conf" <<EOF
+pid $CERT_DIR/nginx-prefix/nginx.pid;
+error_log $CERT_DIR/nginx-prefix/error.log;
+events {}
+http {
+  access_log $CERT_DIR/nginx-prefix/access.log;
+  server {
+    listen 127.0.0.1:2379 ssl;
+    server_name localhost;
+    ssl_certificate $CERT_DIR/server.crt;
+    ssl_certificate_key $CERT_DIR/server.key;
+    ssl_client_certificate $CERT_DIR/ca.crt;
+    ssl_verify_client on;
+    ssl_verify_depth 2;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 1m;
+    location / {
+      proxy_pass http://127.0.0.1:12379;
+      proxy_http_version 1.1;
+      proxy_set_header Host \$host;
+      proxy_set_header X-Forwarded-For \$remote_addr;
+    }
+  }
+}
+EOF
+sudo nginx -c "$CERT_DIR/nginx.conf" -p "$CERT_DIR/nginx-prefix"
+
 etcdctl_pilot() {
   docker exec "$CONTAINER_NAME" etcdctl \
-    --endpoints="$ETCD_ENDPOINT" \
-    --cacert=/certs/ca.crt --cert=/certs/client.crt --key=/certs/client.key "$@"
+    --endpoints=http://127.0.0.1:12379 "$@"
 }
 
 ready=0
@@ -73,10 +104,10 @@ if [[ "$ready" != "1" ]]; then
 fi
 
 # Bootstrap a root identity, then a least-privilege application role.
-etcdctl_pilot user add root:hh-root-ci-password
+etcdctl_pilot user add root --new-user-password=hh-root-ci-password
 etcdctl_pilot role add root
 etcdctl_pilot user grant-role root root
-etcdctl_pilot user add hexahive:hh-app-ci-password
+etcdctl_pilot user add hexahive --new-user-password=hh-app-ci-password
 etcdctl_pilot role add hexahive
 etcdctl_pilot role grant-permission hexahive readwrite /hexahive/ --prefix
 etcdctl_pilot user grant-role hexahive hexahive
