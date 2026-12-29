@@ -1,0 +1,141 @@
+# HexaHive — master development checklist
+
+This checklist distinguishes implemented prototype work from verified distributed-system properties. A checked item means code or documentation exists; it does not automatically mean production readiness.
+
+Legend:
+- [x] Implemented in repository (scope stated in the item).
+- [~] Partially implemented / local prototype / design only.
+- [ ] Not yet implemented or independently verified.
+
+## 1. Product and protocol foundations
+
+- [x] Define Hexagons as storage partitions only; they are not blocks, validators, or network nodes.
+- [x] Use HexaUnits as the consistent name for processing workers.
+- [x] Document the intake → canonical payload/hash → routing → Hexagon storage flow.
+- [~] Complete the formal transaction lifecycle, including acceptance, rejection, expiry, cancellation, and recovery semantics.
+- [ ] Freeze versioned protocol specifications and compatibility rules.
+- [ ] Define protocol upgrade, downgrade, and migration procedures.
+- [ ] Formalize the data model, schemas, size/depth limits, and retention classes.
+
+## 2. Transaction intake and integrity
+
+- [x] Canonical JSON serialization and SHA-256 payload hashing.
+- [x] Reject non-finite JSON values and oversized payloads.
+- [x] Detect payload tampering on retrieval.
+- [x] Idempotent client retries for the local API.
+- [x] Ed25519 signed transaction envelope prototype.
+- [x] RFC 8785 canonicalization for signature bytes.
+- [x] Network/time bounds and sender-scoped persistent nonce checks.
+- [x] Atomic nonce claim + transaction persistence in local SQLite.
+- [~] Domain-specific authorization and business-rule validation.
+- [ ] Production key custody, rotation, revocation, backup, and recovery.
+- [ ] Distributed replay protection across independent hosts.
+
+## 3. Hexagon storage
+
+- [x] Local SQLite Hexagon storage prototype.
+- [x] Deterministic partition routing prototype.
+- [x] Local multi-file replica prototype with hash checks and fail-closed conflict handling.
+- [~] Define production storage interface and backend selection criteria.
+- [ ] Implement independent-host replication.
+- [ ] Define durability, consistency, repair, retention, deletion, and disaster-recovery guarantees.
+- [ ] Test disk loss, corruption, partial writes, replica lag, and recovery across failure domains.
+- [ ] Evaluate storage privacy, encryption at rest, key management, and access controls.
+
+## 4. Validation and governance
+
+- [x] Ed25519 signed validation-vote evidence prototype.
+- [x] Local role registry and role-gated vote submission.
+- [x] Persistent local identity directory with admission/revocation events.
+- [x] Fixed-membership round evaluator with quorum counting and equivocation detection.
+- [x] Durable local vote journal with signature verification and replay.
+- [~] Deterministic fault-injection simulation for vote delivery and coordinator outages.
+- [ ] Specify the actual consensus/finality protocol and its safety/liveness assumptions.
+- [ ] Formal threat analysis for Sybil resistance and validator admission.
+- [ ] Design reputation/contribution governance with anti-capture limits and appeals.
+- [ ] Define Guardian, Sanitation, and Trusted Validator authority boundaries.
+- [ ] Implement auditable governance proposals, decisions, removals, and appeals.
+- [ ] Independent protocol review and adversarial testing.
+
+## 5. Coordinator resilience and command processing
+
+- [x] Local SQLite fencing epochs and stale-writer rejection.
+- [x] Idempotent command journal with command-ID conflict detection.
+- [x] Bounded cursor pagination of command events.
+- [x] Durable per-consumer monotonic checkpoints.
+- [x] Local at-least-once command consumer with bounded batches.
+- [x] Tests for handler failure, restart/replay, and consumer-group isolation.
+- [~] Local TCP vote transport and multi-process same-host tests.
+- [~] Coordinator failover requirements documented as a design proposal.
+- [ ] Trusted coordination adapter interface and deterministic fake adapter.
+- [ ] Integrate a consensus-backed coordination substrate (selection and threat model first).
+- [ ] Prove fencing at the authoritative state-transition/storage boundary.
+- [ ] Implement lease loss, takeover, recovery, and split-brain prevention on multiple hosts.
+- [ ] Chaos-test coordinator crashes, partitions, delayed messages, and stale process resumption.
+
+## 6. Network and deployment
+
+- [ ] Define peer discovery, authenticated peer identity, membership changes, and trust bootstrap.
+- [ ] Implement TLS/mTLS, certificate lifecycle, and transport authorization.
+- [ ] Add per-peer quotas, rate limits, backpressure, bounded queues, and abuse controls.
+- [ ] Build multi-host integration environment in independent failure domains.
+- [ ] Select cloud/platform after cost, security, portability, and operational comparison.
+- [ ] Infrastructure-as-code, reproducible environments, secrets management, and least privilege.
+- [ ] Guardian and Coordinator capacity protection against automatic scale-down.
+- [ ] Verify rolling upgrades, rollback, backup, restore, and disaster recovery.
+- [ ] No production deployment or paid infrastructure without explicit approval.
+
+## 7. Security, observability, and operations
+
+- [x] Initial threat model and local parser hardening documentation.
+- [~] Threat coverage for Sybil, eclipse, partition, equivocation, replay, DoS, key compromise, insider threat, and storage tampering.
+- [ ] Independent security audit and penetration test.
+- [ ] Centralized structured logs with correlation IDs and tamper-evident audit export.
+- [ ] Metrics for queue depth, latency distributions, errors, quorum state, storage health, and recovery.
+- [ ] Alerting, incident response, key-compromise playbooks, and operator runbooks.
+- [ ] Privacy review, data minimization, deletion policy, and compliance assessment.
+
+## 8. Performance and scalability evidence
+
+- [ ] Define reproducible benchmark workloads and success criteria before measuring.
+- [ ] Benchmark intake, hashing, routing, storage, replication, validation, and end-to-end latency separately.
+- [ ] Run load tests at increasing HexaUnit counts and transaction rates.
+- [ ] Measure p50/p95/p99 latency, throughput, resource use, queue growth, and error rates.
+- [ ] Repeat tests under packet loss, delay, partitions, node loss, and storage degradation.
+- [ ] Identify bottlenecks before selecting autoscaling signals and policies.
+- [ ] Publish only measured TPS/latency results with hardware, topology, workload, and test scripts.
+- [ ] Verify that overload never weakens quorum, authorization, or safety rules.
+
+## 9. Dashboard and autonomous tooling
+
+- [ ] Define dashboard data contracts and role-based access.
+- [ ] Implement backend status and audit APIs.
+- [ ] Build dashboard for progress, decisions, logs, network health, and validated metrics.
+- [ ] Add alerting and clear separation between live, simulated, and estimated data.
+- [ ] Define specialized AI-agent roles, permissions, HexaDNA profiles, and audit trails.
+- [ ] Implement controlled agent-to-agent collaboration with human approval gates.
+- [ ] No claim of autonomous agents or background execution until deployed and observable.
+
+## 10. Release gates
+
+- [ ] Architecture and protocol specifications reviewed and versioned.
+- [ ] Threat model and security review accepted.
+- [ ] Consensus/finality safety and liveness assumptions reviewed.
+- [ ] Multi-host integration and chaos tests pass.
+- [ ] Independent security assessment completed with critical findings resolved.
+- [ ] Reproducible performance report published; no unmeasured TPS claims.
+- [ ] Backup/restore, monitoring, incident response, and operational ownership proven.
+- [ ] Governance and upgrade process tested.
+- [ ] Production readiness review and explicit release approval.
+
+## Current verified checkpoint
+
+- [x] GitHub Actions run 52558905391: fencing/checkpoint implementation tests passed.
+- [x] GitHub Actions run 52558935627: checkpoint test suite passed.
+- [x] GitHub Actions run 52558960630: documentation change checks passed.
+- [ ] New command-consumer implementation: awaiting CI.
+- [ ] Multi-host distributed behavior: not yet implemented or proven.
+
+## Working rule
+
+Do not advance a dependent implementation step while its required CI checks are failing. Fix the failure, rerun the complete relevant suite, and only then continue. A green CI run validates the tested code paths, not decentralization, consensus, production security, or scalability.
