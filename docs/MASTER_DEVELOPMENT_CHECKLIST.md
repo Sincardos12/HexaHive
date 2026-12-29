@@ -319,9 +319,12 @@ authority and destination-side atomic fencing for every protected external write
 ## etcd3gw live compatibility pilot harness
 
 - [x] Add an isolated, opt-in GitHub Actions workflow pinned to etcd v3.7.5 and etcd3gw 2.8.0.
-- [x] Generate disposable CA, server, peer, and client certificates for mTLS in CI; keep private keys outside the repository.
+- [x] Generate disposable CA, server, peer, and client certificates for the pilot; keep private keys outside the repository.
+- [x] Enforce external mTLS at a loopback-only Nginx proxy; bind the etcd client listener to loopback HTTP and enable TLS for the etcd peer listener.
 - [x] Configure etcd RBAC with a root bootstrap identity and a least-privilege HexaHive application role.
+- [x] Record the gRPC-gateway Common Name limitation and the internal TLS failure with native client-cert-auth; do not treat the CI proxy topology as a production mTLS decision.
+- [x] Identify the etcd3gw 2.8.0 transaction wrapper content-type issue and use explicit JSON via the public post method in the pilot harness.
 - [x] Add live integration checks for mTLS, authenticated/unauthenticated requests, RBAC scope, atomic compare-and-append, stale leader rejection, and lease refresh/revoke.
-- [~] Harness committed; first live GitHub Actions run must be inspected and any environment/client incompatibilities fixed before calling the spike successful.
+- [~] Harness committed; initial live runs exposed and are correcting gateway TLS and transaction request-shape issues. Re-run the complete pilot and inspect all results before calling the spike successful.
 - [ ] Prove multi-member quorum loss, leader change, partition, restart, and recovery; the current one-member pilot cannot satisfy these gates.
 - [ ] Implement token lifecycle refresh and explicit fail-closed behavior before a production adapter can use etcd auth.
