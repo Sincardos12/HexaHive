@@ -46,3 +46,10 @@ The SQLite store adds the optional idempotency-key column using a backward-compa
 10. [Local simulation] Exercise delayed, duplicated, dropped, and reordered vote messages; participant crash/recovery; network partitions; and coordinator outages (`hexahive/simulation.py`). Messages blocked by a partition or unavailable coordinator remain queued for retry after recovery. This is a deterministic single-process event simulator, not a multi-process or multi-host network.
 11. Build actual multi-process and multi-host integration tests.
 12. Benchmark with documented hardware, workload, concurrency, and failure conditions.
+
+
+## Local TCP vote transport hardening
+
+`hexahive/process_transport.py` exposes the local vote service over a bounded threaded TCP listener. The default bind address is loopback only; message size, worker count, and socket timeouts are bounded. The wire parser requires strict UTF-8, a single JSON object, unique object keys, and finite JSON numbers. Malformed requests are rejected before reaching the validation journal. This is defense-in-depth for the local integration harness, not a production network edge.
+
+The current TCP tests use independent spawned Python processes on one host. They verify signed-vote exchange and rejection of malformed input, but they do not establish host-to-host communication, peer discovery, TLS, mutual authentication, rate limiting, distributed membership, or coordinator failover.
