@@ -375,3 +375,13 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Verify idempotent replay of an already committed event and checkpoint advancement for the pending revision.
 - [x] Latest live etcd cluster pilot: 13 tests passed; standard CI: 189 tests passed, 2 optional integration modules skipped.
 - [~] Destination stores, barrier journal, and membership projection are still local SQLite on one CI host; distributed destination fencing and independent-host rollout remain unproven.
+
+
+## JWT token rejection recovery checkpoint — 2026-12-29
+
+- [x] Force a cached-token HTTP 401 in the live etcd cluster test.
+- [x] Verify the session invalidates the rejected token, obtains a new token, and retries the original request once.
+- [x] Verify the protected read succeeds and the successful token-acquisition count advances exactly once.
+- [x] Live three-member pilot remains green: 14 passed; standard CI: 189 passed, 2 skipped.
+- [~] This is a client-side 401 recovery test, not proof of server-side expiry/revocation timing or signing-key rotation.
+- [ ] Test actual server-side JWT expiry, user revocation, RBAC policy changes, and RS256 key rotation across all members.
