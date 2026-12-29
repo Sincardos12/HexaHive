@@ -1,6 +1,6 @@
 # Consensus-backed coordination adapter — implementation specification
 
-Status: design specification only. No etcd cluster, Raft service, cloud resources, or production adapter is deployed by this document.
+Status: design specification plus an etcd adapter code prototype and passing same-host three-member CI pilot. No persistent etcd cluster, independent-host deployment, cloud resources, or production service is deployed.
 
 ## 1. Purpose and non-goals
 
@@ -43,16 +43,19 @@ The implementation must atomically:
 - check idempotency/conflict for command ID;
 - append the command and return its stable receipt.
 
-The local `CoordinationAdapter` now exposes `append_if_leader`; its SQLite
-implementation delegates to one local SQLite transaction and the deterministic
-fake supplies a lock-protected unit-test equivalent. The dispatcher accepts
-only this adapter, avoiding a second independently configured store handle.
-These are local conformance checks, not a distributed lease or consensus proof.
+The local CoordinationAdapter exposes append_if_leader and renew_leadership; SQLite and fake implementations satisfy the same typed interface. The EtcdCoordinationAdapter prototype uses etcd compare transactions and lease operations. The dispatcher accepts only one adapter authority. These code paths are tested in a same-host three-member etcd cluster, but are not yet production-ready or independently hosted.
 
-The contract also needs:
-- read_leader(group_id, consistency="linearizable")
+The Python contract now also includes explicit lease renewal. The code prototype in hexahive/etcd_coordination.py implements the current interface with etcd v3 transactions:
+- read_leader(group_id): one read-only transaction reads the persistent epoch register and leased leader record at one revision;
+- acquire_leadership(...): a lease is granted, then one compare transaction checks the epoch register and absent leader key before writing the next epoch and leased leader record;
+- renew_leadership(leader_record): the process-owned lease handle is refreshed and the current leader record is rechecked;
+- append_if_leader(...): one transaction compares the full leader record and command-key absence before writing a canonical command record;
+- duplicate command retry: a second linearizable transaction compares the current leader and reads the existing command, returning its create revision only if the stored canonical command is identical.
+
+The adapter accepts an already-configured etcd3gw-compatible client. It does not create TLS sessions, manage JWT refresh, store signing keys, or provide a background lease-renewal scheduler. Callers must renew before TTL expiry and stop protected work whenever renewal cannot be confirmed. Lease handles are process-local; a restarted coordinator must reacquire a new epoch.
+
+The contract still needs:
 - acquire_leadership(coordinator_id, expected_epoch, lease_parameters)
-- renew_leadership(leader_record)
 - revoke_or_expire_leadership(leader_record)
 - read_commands(group_id, after_cursor, limit)
 - read_checkpoint(group_id, consumer_id) and acknowledge_checkpoint(...)
@@ -193,3 +196,16 @@ Official references:
 ## Client compatibility decision gate
 
 The Python-first candidate is OpenStack `etcd3gw==2.8.0` (released 2026-11-23, Python >=3.11). It must pass an isolated v3.7.5 compatibility spike for atomic compare-and-append, lease renewal/expiry, mTLS, RBAC authentication, timeout ambiguity, and quorum-loss fail-closed behavior before a runtime dependency is added. The official Go `etcd/client/v3` remains the fallback. See `docs/etcd-client-compatibility.md` for the evaluation matrix. No client has been installed or selected.
+
+
+## Etcd adapter implementation checkpoint — 2026-12-29
+
+- [x] Add an etcd-backed adapter with a persistent per-group epoch register and a lease-attached leader key.
+- [x] Atomically acquire leadership by comparing both the expected epoch and absent leader key, then writing the next epoch and leader record in one transaction.
+- [x] Bind the lease ID into the leader record and compare the full record on every protected append.
+- [x] Add explicit lease renewal and fail-closed behavior when the process has no lease handle, renewal fails, or the leader record is stale.
+- [x] Append command records with canonical JSON, SHA-256-derived command key paths, and idempotent retry resolution using the key's create revision.
+- [x] Add unit tests for lease loss, process restart, epoch monotonicity, concurrent claims, duplicate retry, and payload conflicts.
+- [x] Add live tests in the three-member etcd pilot for claim, renew, append, idempotency, stale epoch rejection, and concurrent leadership claim.
+- [x] Latest live three-member CI pilot: 10 tests passed; standard CI: 185 tests passed, 2 optional integration modules skipped before the latest dispatcher-renewal additions.
+- [~] Same-host containers only; independent hosts, network partitions, key/token lifecycle, production destination fencing, and operational security remain release gates.
