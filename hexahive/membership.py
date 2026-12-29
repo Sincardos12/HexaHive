@@ -276,7 +276,12 @@ class MembershipLedger:
     def commit_from_barrier(
         self, revision_id: str, *, actor: str, barrier: object, leader: object
     ) -> dict[str, object]:
-        """Commit only while the matching destination barrier is still live."""
+        """Revalidate the live barrier before commit (not cross-store atomic).
+
+        A takeover can still race between the barrier read and this ledger's
+        SQLite transaction. Production must move both under one consensus-
+        backed serialization boundary.
+        """
         self.mark_ready_from_barrier(revision_id, barrier, leader)
         return self.commit(revision_id, actor=actor)
 
