@@ -49,6 +49,19 @@ class CoordinationAdapter(Protocol):
     def renew_leadership(self, record: LeaderRecord) -> None:
         """Renew the active leader lease or fail closed."""
 
+    def read_commands(
+        self, group_id: str = "default", *, after_event_id: int = 0, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        """Read a bounded, ordered page after the durable revision cursor."""
+
+    def read_checkpoint(self, consumer_id: str, group_id: str = "default") -> int:
+        """Read the last acknowledged command revision for a consumer."""
+
+    def acknowledge_checkpoint(
+        self, consumer_id: str, event_id: int, *, group_id: str = "default"
+    ) -> int:
+        """Advance a consumer checkpoint monotonically after successful handling."""
+
     def append_if_leader(
         self, record: LeaderRecord, command_id: str, payload: dict[str, Any]
     ) -> int:
@@ -87,6 +100,19 @@ class SQLiteCoordinationAdapter:
         # The local SQLite prototype has no time-based lease; it can only
         # confirm that the same fencing record remains current.
         self.assert_leader(record)
+
+    def read_commands(
+        self, group_id: str = "default", *, after_event_id: int = 0, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        return self._store.commands(group_id, after_event_id=after_event_id, limit=limit)
+
+    def read_checkpoint(self, consumer_id: str, group_id: str = "default") -> int:
+        return self._store.checkpoint(consumer_id, group_id)
+
+    def acknowledge_checkpoint(
+        self, consumer_id: str, event_id: int, *, group_id: str = "default"
+    ) -> int:
+        return self._store.acknowledge(consumer_id, event_id, group_id=group_id)
 
     def append_if_leader(
         self, record: LeaderRecord, command_id: str, payload: dict[str, Any]
