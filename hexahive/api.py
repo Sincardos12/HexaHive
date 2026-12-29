@@ -90,6 +90,13 @@ def create_app() -> FastAPI:
             if key:
                 previous = store.get_by_idempotency_key(key)
                 if previous is not None:
+                    if not verify_payload_hash(
+                        previous["payload_json"], previous["payload_hash"]
+                    ):
+                        raise HTTPException(
+                            status_code=500,
+                            detail="Stored transaction integrity check failed",
+                        )
                     if previous["payload_hash"] == result.payload_hash:
                         response.status_code = 200
                         return previous
