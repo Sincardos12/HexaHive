@@ -140,3 +140,13 @@ The current journal retains command keys indefinitely. A production retention, a
 ## Membership integration
 
 The live three-member cluster pilot now exercises `MembershipLedger.commit_via_dispatcher` using the etcd-backed dispatcher, local multi-destination fencing barrier, and local SQLite destination stores. It then simulates a crash after the second authoritative command append and verifies that `CoordinationCommandConsumer` replays the journal, completes the membership projection, and advances the durable checkpoint. The latest live run passed 13 tests. This is still a same-host integration: the destination fence stores and membership ledger are local SQLite, not independent remote destinations.
+
+
+
+## Network-partition recovery result — 2026-12-29
+
+The three-member etcd v3.7.5 pilot now includes a real Docker-bridge network isolation test. One follower is disconnected from the peer network while its etcd process remains running. The isolated member cannot commit a write without quorum; the connected two-member majority continues to commit and read a write. The isolated member is then reattached using its original static IP address, preserving the peer-name mappings in the disposable test topology.
+
+The corrected live run completed successfully: **14 integration tests passed**. This includes the new minority-isolation, majority-write, and full-cluster recovery case. The first run exposed a recovery failure because Docker could assign a different address on reattachment while the pilot uses fixed peer-name mappings; the harness now explicitly restores the original address. The standard CI run for the same commit also passed: **189 passed, 2 skipped**.
+
+Scope remains limited: all three etcd members run as containers on one GitHub-hosted CI machine and share its physical host and network infrastructure. This is not independent-host fault tolerance, production deployment, or proof of HexaHive application-level distributed consensus. Destination fencing and membership projection still use local SQLite stores in the integration test.
