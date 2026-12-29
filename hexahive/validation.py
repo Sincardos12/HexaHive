@@ -28,10 +28,14 @@ class VoteError(ValueError):
 class ValidatorIdentity:
     validator_id: str
     public_key: Ed25519PublicKey
+    roles: frozenset[str]
+    active: bool = True
 
 
 class ValidatorRegistry:
-    """Explicit local validator trust list for development and simulation."""
+    """Explicit local admission list; registration is a trusted administrative action."""
+
+    ALLOWED_ROLES = frozenset({"validator", "guardian", "coordinator", "assessor"})
 
     def __init__(self) -> None:
         self._validators: dict[str, ValidatorIdentity] = {}
@@ -43,12 +47,36 @@ class ValidatorRegistry:
         )
         return hashlib.sha256(b"HexaHive:ValidatorKey:v1\x00" + raw).hexdigest()
 
-    def register(self, validator_id: str, public_key: Ed25519PublicKey) -> str:
-        if not validator_id or len(validator_id) > 128:
+    def register(
+        self,
+        validator_id: str,
+        public_key: Ed25519PublicKey,
+        *,
+        roles: set[str] | frozenset[str] = frozenset({"validator"}),
+    ) -> str:
+        if not isinstance(validator_id, str) or not validator_id or len(validator_id) > 128:
             raise ValueError("validator_id must contain 1..128 characters")
+        if not isinstance(public_key, Ed25519PublicKey):
+            raise TypeError("public_key must be an Ed25519 public key")
+        if not roles or not roles.issubset(self.ALLOWED_ROLES):
+            raise ValueError("roles must be a non-empty subset of allowed roles")
         key_id = self.key_id(public_key)
-        self._validators[key_id] = ValidatorIdentity(validator_id, public_key)
+        existing = self._validators.get(key_id)
+        if existing and existing.validator_id != validator_id:
+            raise ValueError("Key is already registered to another validator identity")
+        self._validators[key_id] = ValidatorIdentity(
+            validator_id, public_key, frozenset(roles), True
+        )
         return key_id
+
+    def revoke(self, key_id: str) -> bool:
+        identity = self._validators.get(key_id)
+        if identity is None:
+            return False
+        self._validators[key_id] = ValidatorIdentity(
+            identity.validator_id, identity.public_key, identity.roles, False
+        )
+        return True
 
     def resolve(self, key_id: str) -> ValidatorIdentity | None:
         return self._validators.get(key_id)
@@ -144,6 +172,10 @@ def verify_vote(
     identity = registry.resolve(vote["validator_key_id"])
     if identity is None:
         raise VoteError("Unknown validator key")
+    if not identity.active:
+        raise VoteError("Validator key has been revoked")
+    if "validator" not in identity.roles:
+        raise VoteError("Validator identity lacks validator role")
     try:
         identity.public_key.verify(signature, _vote_body(vote))
     except InvalidSignature as exc:
