@@ -69,6 +69,9 @@ def _decode_b64url(value: str, pattern: re.Pattern[str], expected_bytes: int) ->
         raise EnvelopeError("Invalid base64url encoding") from exc
     if len(decoded) != expected_bytes:
         raise EnvelopeError("Invalid decoded field length")
+    canonical = base64.urlsafe_b64encode(decoded).decode("ascii").rstrip("=")
+    if canonical != value:
+        raise EnvelopeError("Non-canonical base64url encoding")
     return decoded
 
 
