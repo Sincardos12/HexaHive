@@ -67,3 +67,14 @@ The barrier's readiness check now compares every destination's current
 `(epoch, coordinator_id)` with the requested leader, in addition to checking
 the durable acknowledgement journal. This prevents a delayed old acknowledgement
 from making an obsolete epoch appear ready after a newer epoch has taken over.
+
+
+**Atomicity limitation:** `commit_from_barrier` revalidates the live destination
+fences immediately before the local SQLite membership commit, but the
+revalidation and membership write are still two separate database operations.
+A takeover can theoretically occur in the narrow interval between them.
+Therefore this is a useful fail-closed prototype guard, not a proof of
+linearizable membership commit. Production must serialize leadership,
+membership revision, and the authoritative commit in one consensus-backed
+state machine/transaction boundary, or use an equivalent protocol with a
+formally reviewed fencing guarantee.
