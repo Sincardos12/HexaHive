@@ -250,6 +250,76 @@ def test_live_etcd_adapter_rejects_stale_epoch_after_lease_revoke(cluster_config
     assert adapter.append_if_leader(new, "new-command", {"accepted": True}) > 0
 
 
+
+def test_live_etcd_lease_expiry_takeover_fences_resumed_old_coordinator(cluster_config):
+    """An unrenewed coordinator lease expires; resumed old process cannot append."""
+    group_id = f"crash-takeover-{uuid.uuid4().hex}"
+    old_adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=5)
+    old_leader = old_adapter.acquire_leadership(
+        "coordinator-before-crash", expected_epoch=0, group_id=group_id
+    )
+
+    # Simulate abrupt process death: do not call revoke or renew. A separate
+    # adapter instance represents the replacement process after lease expiry.
+    deadline = time.monotonic() + 25
+    inactive = None
+    last_error = None
+    while time.monotonic() < deadline:
+        try:
+            observed = old_adapter.read_leader(group_id)
+            if observed.coordinator_id is None and observed.epoch == old_leader.epoch:
+                inactive = observed
+                break
+        except Exception as exc:
+            last_error = exc
+        time.sleep(0.5)
+    assert inactive is not None, (
+        f"old coordinator lease did not expire; last_error={last_error!r}"
+    )
+
+    new_adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
+    new_leader = new_adapter.acquire_leadership(
+        "replacement-coordinator", expected_epoch=old_leader.epoch, group_id=group_id
+    )
+    assert new_leader.epoch == old_leader.epoch + 1
+    assert new_adapter.read_leader(group_id) == new_leader
+
+    def stale_attempt(index):
+        try:
+            return old_adapter.append_if_leader(
+                old_leader,
+                f"stale-after-restart-{index}",
+                {"origin": "old-process", "index": index},
+            )
+        except StaleEpochError:
+            return "FENCED"
+
+    def replacement_append(index):
+        return new_adapter.append_if_leader(
+            new_leader,
+            f"replacement-command-{index}",
+            {"origin": "replacement-process", "index": index},
+        )
+
+    # Race old in-memory credentials against the replacement's valid epoch.
+    # No command from the old coordinator may enter the authoritative journal.
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        stale_results = list(pool.map(stale_attempt, range(6)))
+        new_revisions = list(pool.map(replacement_append, range(6)))
+
+    assert stale_results == ["FENCED"] * 6
+    assert len(set(new_revisions)) == 6
+    journal = new_adapter.read_commands(group_id, after_event_id=0, limit=100)
+    assert len(journal) == 6
+    assert {event["command_id"] for event in journal} == {
+        f"replacement-command-{index}" for index in range(6)
+    }
+    assert all(event["coordinator_id"] == new_leader.coordinator_id for event in journal)
+    assert all(event["epoch"] == new_leader.epoch for event in journal)
+
+    new_adapter.revoke_leadership(new_leader)
+
+
 def test_live_etcd_adapter_serializes_concurrent_claims(cluster_config):
     group_id = f"race-{uuid.uuid4().hex}"
     start = __import__("threading").Barrier(5)
