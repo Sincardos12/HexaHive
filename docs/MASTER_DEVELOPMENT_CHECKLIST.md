@@ -336,6 +336,7 @@ authority and destination-side atomic fencing for every protected external write
 
 - [x] Add an isolated CI script for three independent etcd v3.7.5 processes with separate client/peer ports, data directories, and mutual TLS peer certificates.
 - [x] Add a loopback mTLS edge proxy and etcd RBAC setup for the three-member test cluster.
+- [x] Configure stateless RS256 JWT auth consistently on all members; avoid etcd's development-only simple tokens for multi-member routing.
 - [x] Add integration tests for three-member membership/leader agreement, leader stop and re-election, majority-preserving writes, former-leader restart, no-quorum write rejection, and recovery.
-- [~] First three-member GitHub Actions execution is pending; inspect logs and fix any startup, election, or test assumptions before calling the cluster pilot successful.
+- [~] First three-member execution exposed a cross-member `Unauthorized` response with etcd's default simple tokens. The pilot now uses a shared RS256 JWT signing key across members; rerun and verify authentication, elections, and quorum behavior before calling the cluster pilot successful.
 - [ ] Keep this CI pilot separate from production deployment and from any cloud-cost authorization.
