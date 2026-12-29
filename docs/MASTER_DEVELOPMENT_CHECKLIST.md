@@ -428,3 +428,19 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Standard CI: 189 passed, 2 skipped.
 - [~] Same-host etcd cluster and local test clients; no throughput claim or independent-host/production availability proof.
 - [ ] Repeat the takeover race across independent hosts with real network latency and asymmetric partitions.
+
+
+
+## etcd-backed destination commit-boundary checkpoint — 2026-12-29
+
+- [x] Add an etcd-backed destination fence store with separate logical destination keyspaces.
+- [x] Require the active lease-bound coordinator record when installing a destination epoch; compare leader and previous destination fence atomically.
+- [x] Require both the installed destination epoch and active global coordinator record in the same transaction as each destination write.
+- [x] Verify old-coordinator writes fail immediately after takeover, including before the new epoch has reached each destination.
+- [x] Verify new-coordinator writes fail closed until the destination's new epoch barrier is installed.
+- [x] Verify staged barrier installation, idempotent retry, command-ID conflict, stale epoch rejection, and successful post-barrier writes.
+- [x] Live etcd v3.7.5 pilot: 21 integration tests passed in 45.11 seconds.
+- [x] Standard CI: 189 passed, 2 skipped.
+- [~] Logical destination data and control authority share one etcd cluster in this CI proof; this is not independent destination infrastructure or production Hexagon storage.
+- [ ] Implement and validate production destination adapters that enforce global leader and local epoch checks atomically in each destination's own storage engine.
+- [ ] Repeat fencing and takeover tests across independent destination hosts, storage systems, and network paths.
