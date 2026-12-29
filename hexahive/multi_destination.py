@@ -18,6 +18,7 @@ from .coordination import LeaderRecord
 
 class FencingDestination(Protocol):
     def install_epoch(self, coordinator_id: str, epoch: int) -> None: ...
+    def current_fence(self) -> dict[str, object]: ...
 
 
 class BarrierIncomplete(RuntimeError):
@@ -199,7 +200,20 @@ class MultiDestinationFenceBarrier:
                 "WHERE group_id=? AND epoch=? AND status='INSTALLED'",
                 (self.group_id, leader.epoch),
             ).fetchone()[0]
-        return count == len(self.destinations)
+        if count != len(self.destinations):
+            return False
+        # The journal is only an acknowledgement record. Re-read each
+        # authoritative destination so a delayed old coordinator cannot
+        # appear ready after a newer epoch has already fenced it out.
+        for destination in self.destinations.values():
+            try:
+                fence = destination.current_fence()
+            except Exception:
+                return False
+            if (fence.get("epoch") != leader.epoch
+                or fence.get("coordinator_id") != leader.coordinator_id):
+                return False
+        return True
 
     def status(self, epoch: int) -> dict[str, object]:
         with closing(self._connect()) as conn:
