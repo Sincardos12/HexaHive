@@ -385,3 +385,15 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Live three-member pilot remains green: 14 passed; standard CI: 189 passed, 2 skipped.
 - [~] This is a client-side 401 recovery test, not proof of server-side expiry/revocation timing or signing-key rotation.
 - [ ] Test actual server-side JWT expiry, user revocation, RBAC policy changes, and RS256 key rotation across all members.
+
+
+## Asymmetric etcd egress partition checkpoint — 2026-12-29
+
+- [x] Add a live test that blocks all outbound packets from one etcd follower while leaving inbound traffic available.
+- [x] Verify the connected two-member majority retains leadership and can commit/read a value.
+- [x] Verify the impaired minority member cannot commit a value without quorum.
+- [x] Remove the impairment using the persistent network sidecar and verify all three members converge and accept a recovery write.
+- [x] Live etcd v3.7.5 pilot: 15 integration tests passed.
+- [x] Standard CI for the same commit: 189 passed, 2 skipped.
+- [~] Same-host Docker bridge test only; independent hosts, physical network paths, and cross-region behavior remain unverified.
+- [ ] Add controlled latency/jitter and partial packet-loss profiles with explicit quorum, recovery, and data-consistency assertions.
