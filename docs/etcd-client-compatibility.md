@@ -150,3 +150,10 @@ The three-member etcd v3.7.5 pilot now includes a real Docker-bridge network iso
 The corrected live run completed successfully: **14 integration tests passed**. This includes the new minority-isolation, majority-write, and full-cluster recovery case. The first run exposed a recovery failure because Docker could assign a different address on reattachment while the pilot uses fixed peer-name mappings; the harness now explicitly restores the original address. The standard CI run for the same commit also passed: **189 passed, 2 skipped**.
 
 Scope remains limited: all three etcd members run as containers on one GitHub-hosted CI machine and share its physical host and network infrastructure. This is not independent-host fault tolerance, production deployment, or proof of HexaHive application-level distributed consensus. Destination fencing and membership projection still use local SQLite stores in the integration test.
+
+
+### JWT 401 recovery regression — 2026-12-29
+
+The live JWT session test now also deliberately replaces the cached bearer token with an invalid value. The next etcd request receives HTTP 401; EtcdJWTSession must invalidate the cached token, authenticate again, and retry the original request once. The request succeeded after re-authentication, and the refresh counter advanced exactly once. The three-member live pilot passed all 14 tests with this regression included; standard CI passed 189 tests with 2 optional integration modules skipped.
+
+This validates the client's 401 recovery path, not actual server-side expiry timing, user revocation propagation, signing-key rotation, or auth-policy changes. Those remain explicit release gates.
