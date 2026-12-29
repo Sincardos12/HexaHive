@@ -415,3 +415,16 @@ authority and destination-side atomic fencing for every protected external write
 - [~] The etcd control plane is three containers on one hosted CI machine; destination stores, barrier, and membership projection remain local SQLite. Independent-host durability and distributed destination fencing remain unproven.
 - [ ] Repeat coordinator expiry/takeover and stale membership fencing across independent hosts and network paths.
 - [ ] Add actual server-side JWT expiry/revocation, signing-key rotation, and certificate rotation tests.
+
+
+
+### Concurrent coordinator takeover race checkpoint — 2026-12-29
+
+- [x] Release twelve independent old-epoch appenders simultaneously while revoking the old coordinator lease and acquiring the next epoch.
+- [x] Verify every old append either committed before revocation or was rejected as stale.
+- [x] Verify all accepted old-epoch journal revisions precede the first new-epoch command; no stale writer appends after takeover.
+- [x] Verify the replacement coordinator can append under the new epoch.
+- [x] Live etcd v3.7.5 pilot: 20 integration tests passed in 43.96 seconds.
+- [x] Standard CI: 189 passed, 2 skipped.
+- [~] Same-host etcd cluster and local test clients; no throughput claim or independent-host/production availability proof.
+- [ ] Repeat the takeover race across independent hosts with real network latency and asymmetric partitions.
