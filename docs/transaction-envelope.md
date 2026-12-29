@@ -1,4 +1,6 @@
-# Versioned transaction envelope — design gate (draft v0.1)
+# Versioned transaction envelope — implementation contract (v0.2)
+
+**Prototype status:** Ed25519 verification, RFC 8785 canonicalization, local trusted-key lookup, network/time checks, duplicate-key rejection, and durable sender-scoped replay protection are implemented. The replay claim and transaction insert are atomic in SQLite. This remains a single-process/local-storage prototype, not a distributed trust or consensus system.
 
 ## Purpose
 
