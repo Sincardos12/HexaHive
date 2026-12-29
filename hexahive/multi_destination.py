@@ -6,11 +6,12 @@ every configured destination has installed the requested epoch.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from typing import Protocol, Iterable
+from typing import Protocol
 
 from .coordination import LeaderRecord
 
@@ -64,9 +65,13 @@ class MultiDestinationFenceBarrier:
                     epoch INTEGER NOT NULL,
                     coordinator_id TEXT NOT NULL,
                     status TEXT NOT NULL,
+                    membership_hash TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY(group_id, epoch)
                 )
             """)
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(barrier_runs)")}
+            if "membership_hash" not in columns:
+                conn.execute("ALTER TABLE barrier_runs ADD COLUMN membership_hash TEXT NOT NULL DEFAULT ''")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS barrier_destinations (
                     group_id TEXT NOT NULL,
@@ -79,6 +84,10 @@ class MultiDestinationFenceBarrier:
                         REFERENCES barrier_runs(group_id, epoch)
                 )
             """)
+
+    def _membership_hash(self) -> str:
+        manifest = json.dumps(sorted(self.destinations), separators=(",", ":"), ensure_ascii=True)
+        return hashlib.sha256(manifest.encode("utf-8")).hexdigest()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.journal_path, timeout=15, isolation_level=None)
@@ -102,19 +111,24 @@ class MultiDestinationFenceBarrier:
         if isinstance(leader.epoch, bool) or not isinstance(leader.epoch, int) or leader.epoch < 1:
             raise ValueError("leader epoch must be a positive integer")
 
+        membership_hash = self._membership_hash()
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT coordinator_id FROM barrier_runs WHERE group_id=? AND epoch=?"
+                "SELECT coordinator_id, membership_hash FROM barrier_runs WHERE group_id=? AND epoch=?",
                 (self.group_id, leader.epoch),
             ).fetchone()
             if row is not None and row["coordinator_id"] != leader.coordinator_id:
                 conn.rollback()
                 raise ValueError("epoch is already assigned to another coordinator")
+            if row is not None and row["membership_hash"] != membership_hash:
+                conn.rollback()
+                raise ValueError("destination membership changed for this epoch; start a controlled new epoch")
             conn.execute(
-                "INSERT OR IGNORE INTO barrier_runs(group_id, epoch, coordinator_id, status) "
-                "VALUES (?, ?, ?, 'PENDING')",
-                (self.group_id, leader.epoch, leader.coordinator_id),
+                "INSERT OR IGNORE INTO barrier_runs"
+                "(group_id, epoch, coordinator_id, status, membership_hash) "
+                "VALUES (?, ?, ?, 'PENDING', ?)",
+                (self.group_id, leader.epoch, leader.coordinator_id, membership_hash),
             )
             for destination_id in self.destinations:
                 conn.execute(
@@ -173,10 +187,12 @@ class MultiDestinationFenceBarrier:
             return False
         with closing(self._connect()) as conn:
             row = conn.execute(
-                "SELECT status, coordinator_id FROM barrier_runs WHERE group_id=? AND epoch=?",
+                "SELECT status, coordinator_id, membership_hash FROM barrier_runs WHERE group_id=? AND epoch=?",
                 (self.group_id, leader.epoch),
             ).fetchone()
-            if row is None or row["status"] != "COMPLETE" or row["coordinator_id"] != leader.coordinator_id:
+            if (row is None or row["status"] != "COMPLETE"
+                or row["coordinator_id"] != leader.coordinator_id
+                or row["membership_hash"] != self._membership_hash()):
                 return False
             count = conn.execute(
                 "SELECT COUNT(*) FROM barrier_destinations "
@@ -188,7 +204,7 @@ class MultiDestinationFenceBarrier:
     def status(self, epoch: int) -> dict[str, object]:
         with closing(self._connect()) as conn:
             run = conn.execute(
-                "SELECT coordinator_id, status FROM barrier_runs WHERE group_id=? AND epoch=?",
+                "SELECT coordinator_id, status, membership_hash FROM barrier_runs WHERE group_id=? AND epoch=?",
                 (self.group_id, epoch),
             ).fetchone()
             rows = conn.execute(
@@ -199,6 +215,7 @@ class MultiDestinationFenceBarrier:
         return {
             "coordinator_id": run["coordinator_id"] if run else None,
             "status": run["status"] if run else "UNKNOWN",
+            "membership_hash": run["membership_hash"] if run else None,
             "destinations": [
                 {"id": r["destination_id"], "status": r["status"], "error": r["error"]}
                 for r in rows
