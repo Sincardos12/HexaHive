@@ -94,7 +94,7 @@ class EtcdCoordinationAdapter:
             if end[index] < 0xFF:
                 end[index] += 1
                 return bytes(end[: index + 1])
-        return b"\\x00"
+        return b"\x00"
 
     def _checkpoint_key(self, group_id: str, consumer_id: str) -> bytes:
         self._validate_id(consumer_id, "consumer_id")
