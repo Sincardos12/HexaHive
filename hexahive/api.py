@@ -134,29 +134,20 @@ def create_app(
         if len(payload_bytes) > MAX_PAYLOAD_BYTES:
             raise HTTPException(status_code=413, detail=f"Payload exceeds {MAX_PAYLOAD_BYTES} byte limit")
 
-        try:
-            claimed = store.claim_nonce(
-                active_network, envelope["sender_key_id"], envelope["nonce"], envelope["expires_at"]
-            )
-        except sqlite3.Error as exc:
-            raise HTTPException(status_code=503, detail="Replay protection storage unavailable") from exc
-        if not claimed:
-            raise HTTPException(status_code=409, detail="Transaction nonce has already been used")
-
         payload_json = payload_bytes.decode("utf-8")
         payload_hash = hashlib.sha256(payload_bytes).hexdigest()
         hexagon_id = router.route(payload_hash)
         try:
-            record = store.save(
+            record = store.save_signed(
                 str(uuid.uuid4()), payload_json, payload_hash, hexagon_id,
-                sender_key_id=envelope["sender_key_id"], network_id=active_network,
-                nonce=envelope["nonce"],
+                network_id=active_network, sender_key_id=envelope["sender_key_id"],
+                nonce=envelope["nonce"], expires_at=envelope["expires_at"],
                 envelope_json=json.dumps(envelope, sort_keys=True, separators=(",", ":")),
             )
         except sqlite3.Error as exc:
-            # The nonce remains consumed: retrying the same signed envelope must never
-            # become a second accepted transaction after an ambiguous storage failure.
-            raise HTTPException(status_code=503, detail="Transaction storage failed; nonce remains consumed") from exc
+            raise HTTPException(status_code=503, detail="Transaction storage failed") from exc
+        if record is None:
+            raise HTTPException(status_code=409, detail="Transaction nonce has already been used")
         return {key: value for key, value in record.items() if key != "envelope_json"}
 
     @app.get("/transactions/{transaction_id}")
