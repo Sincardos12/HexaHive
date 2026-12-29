@@ -1,0 +1,65 @@
+"""SQLite-backed local storage. Hexagons are storage partitions, never validators."""
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+
+class HexagonStore:
+    def __init__(self, db_path: str) -> None:
+        self.db_path = db_path
+        if db_path != ":memory:":
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS transactions (
+                    transaction_id TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL,
+                    payload_hash TEXT NOT NULL,
+                    hexagon_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_transactions_hexagon
+                ON transactions(hexagon_id)
+            """)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def save(self, transaction_id: str, payload_json: str,
+             payload_hash: str, hexagon_id: str) -> dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO transactions
+                   (transaction_id, payload_json, payload_hash, hexagon_id)
+                   VALUES (?, ?, ?, ?)""",
+                (transaction_id, payload_json, payload_hash, hexagon_id),
+            )
+            row = conn.execute(
+                "SELECT * FROM transactions WHERE transaction_id = ?",
+                (transaction_id,),
+            ).fetchone()
+            return dict(row)
+
+    def get(self, transaction_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM transactions WHERE transaction_id = ?",
+                (transaction_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def audit(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT transaction_id, payload_hash, hexagon_id, created_at
+                   FROM transactions ORDER BY created_at DESC, transaction_id
+                   LIMIT ?""",
+                (limit,),
+            ).fetchall()
+            return [dict(row) for row in rows]
