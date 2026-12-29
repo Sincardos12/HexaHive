@@ -101,3 +101,13 @@ def test_signature_must_be_exactly_64_bytes():
     envelope["signature"] = b64(b"short")
     with pytest.raises(EnvelopeError, match="length"):
         verify_envelope(envelope, registry, network_id="testnet", now=1000)
+
+
+def test_noncanonical_base64url_nonce_is_rejected():
+    private_key, registry, key_id = setup_registry()
+    envelope = signed_envelope(private_key, key_id)
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    last = alphabet.index(envelope["nonce"][-1])
+    envelope["nonce"] = envelope["nonce"][:-1] + alphabet[(last & 0b110000) | ((last & 0b001111) ^ 1)]
+    with pytest.raises(EnvelopeError, match="Non-canonical"):
+        verify_envelope(envelope, registry, network_id="testnet", now=1000)
