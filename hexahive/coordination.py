@@ -137,6 +137,7 @@ class DeterministicFakeCoordinationAdapter:
         self._lock = RLock()
         self._leaders: dict[str, LeaderRecord] = {}
         self._commands: dict[tuple[str, str], tuple[str, int, str, int]] = {}
+        self._checkpoints: dict[tuple[str, str], int] = {}
         self._next_event_id = 1
         self.available = True
 
@@ -185,6 +186,61 @@ class DeterministicFakeCoordinationAdapter:
 
     def renew_leadership(self, record: LeaderRecord) -> None:
         self.assert_leader(record)
+
+    def read_commands(
+        self, group_id: str = "default", *, after_event_id: int = 0, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        import json
+
+        if not isinstance(group_id, str) or not group_id.strip() or len(group_id) > 128:
+            raise ValueError("group_id must be a non-empty string of at most 128 characters")
+        if isinstance(after_event_id, bool) or not isinstance(after_event_id, int) or after_event_id < 0:
+            raise ValueError("after_event_id must be a non-negative integer")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit must be an integer between 1 and 1000")
+        with self._lock:
+            self._ensure_available()
+            rows = []
+            for (stored_group, command_id), (serialized, event_id, coordinator_id, epoch) in self._commands.items():
+                if stored_group == group_id and event_id > after_event_id:
+                    rows.append({
+                        "event_id": event_id,
+                        "epoch": epoch,
+                        "coordinator_id": coordinator_id,
+                        "command_id": command_id,
+                        "payload": json.loads(serialized),
+                    })
+            return sorted(rows, key=lambda row: row["event_id"])[:limit]
+
+    def read_checkpoint(self, consumer_id: str, group_id: str = "default") -> int:
+        if not isinstance(consumer_id, str) or not consumer_id.strip() or len(consumer_id) > 256:
+            raise ValueError("consumer_id must be a non-empty string of at most 256 characters")
+        if not isinstance(group_id, str) or not group_id.strip() or len(group_id) > 128:
+            raise ValueError("group_id must be a non-empty string of at most 128 characters")
+        with self._lock:
+            self._ensure_available()
+            return self._checkpoints.get((group_id, consumer_id), 0)
+
+    def acknowledge_checkpoint(
+        self, consumer_id: str, event_id: int, *, group_id: str = "default"
+    ) -> int:
+        if not isinstance(consumer_id, str) or not consumer_id.strip() or len(consumer_id) > 256:
+            raise ValueError("consumer_id must be a non-empty string of at most 256 characters")
+        if not isinstance(group_id, str) or not group_id.strip() or len(group_id) > 128:
+            raise ValueError("group_id must be a non-empty string of at most 128 characters")
+        if isinstance(event_id, bool) or not isinstance(event_id, int) or event_id < 1:
+            raise ValueError("event_id must be a positive integer")
+        with self._lock:
+            self._ensure_available()
+            exists = any(
+                stored_group == group_id and stored_event == event_id
+                for (stored_group, _), (_, stored_event, _, _) in self._commands.items()
+            )
+            if not exists:
+                raise ValueError("event_id does not exist in this command group")
+            key = (group_id, consumer_id)
+            self._checkpoints[key] = max(self._checkpoints.get(key, 0), event_id)
+            return self._checkpoints[key]
 
     def append_if_leader(
         self, record: LeaderRecord, command_id: str, payload: dict[str, Any]
