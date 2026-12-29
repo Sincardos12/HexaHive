@@ -1,4 +1,4 @@
-# Prototype architecture (v0.2)
+# Prototype architecture (v0.3)
 
 ## Data path
 
@@ -33,8 +33,8 @@ The SQLite store adds the optional idempotency-key column using a backward-compa
 1. [Implemented prototype] Define and verify a versioned Ed25519 transaction envelope using RFC 8785 canonicalization and a local trusted-key registry.
 2. [Implemented prototype] Enforce network/time bounds, reject duplicate JSON keys, and persist sender-scoped nonce claims in SQLite before acceptance.
 3. [Implemented prototype] Claim the replay nonce and persist the signed transaction atomically in one SQLite transaction.
-3. Specify distributed HexaUnit identity and admission, including Sybil resistance.
-4. Define a formal validation protocol independently of storage layout.
-5. Model safety/liveness/finality and partition behavior before implementation.
-6. Add multi-process and multi-host integration tests.
-7. Benchmark with documented hardware, workload, concurrency, and failure conditions.
+4. Specify distributed HexaUnit identity and admission, including Sybil resistance.
+5. Define and review the validation protocol independently of storage layout.
+6. Model safety/liveness/finality and partition behavior before implementation.
+7. Add multi-process and multi-host integration tests.
+8. Benchmark with documented hardware, workload, concurrency, and failure conditions.
