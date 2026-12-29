@@ -19,19 +19,24 @@ class HexagonStore:
                     payload_hash TEXT NOT NULL,
                     hexagon_id TEXT NOT NULL,
                     idempotency_key TEXT UNIQUE,
+                    sender_key_id TEXT,
+                    network_id TEXT,
+                    nonce TEXT,
+                    envelope_json TEXT,
                     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
                 )
             """)
-            # Backward-compatible migration for databases created by prototype v0.1.
-            columns = {
-                row["name"] for row in conn.execute("PRAGMA table_info(transactions)")
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(transactions)")}
+            migrations = {
+                "idempotency_key": "TEXT",
+                "sender_key_id": "TEXT",
+                "network_id": "TEXT",
+                "nonce": "TEXT",
+                "envelope_json": "TEXT",
             }
-            if "idempotency_key" not in columns:
-                conn.execute(
-                    "ALTER TABLE transactions ADD COLUMN idempotency_key TEXT"
-                )
-            # ALTER TABLE cannot add a UNIQUE constraint; this index gives legacy
-            # databases the same duplicate-key protection as fresh installations.
+            for name, sql_type in migrations.items():
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE transactions ADD COLUMN {name} {sql_type}")
             conn.execute("""
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_idempotency_key
                 ON transactions(idempotency_key)
@@ -39,6 +44,16 @@ class HexagonStore:
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_transactions_hexagon
                 ON transactions(hexagon_id)
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS seen_nonces (
+                    network_id TEXT NOT NULL,
+                    sender_key_id TEXT NOT NULL,
+                    nonce TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    PRIMARY KEY (network_id, sender_key_id, nonce)
+                )
             """)
 
     def _connect(self) -> sqlite3.Connection:
@@ -53,42 +68,61 @@ class HexagonStore:
         payload_hash: str,
         hexagon_id: str,
         idempotency_key: str | None = None,
+        *,
+        sender_key_id: str | None = None,
+        network_id: str | None = None,
+        nonce: str | None = None,
+        envelope_json: str | None = None,
     ) -> dict[str, Any]:
         with self._connect() as conn:
             conn.execute(
                 """INSERT INTO transactions
-                   (transaction_id, payload_json, payload_hash, hexagon_id, idempotency_key)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (transaction_id, payload_json, payload_hash, hexagon_id, idempotency_key),
+                   (transaction_id, payload_json, payload_hash, hexagon_id, idempotency_key,
+                    sender_key_id, network_id, nonce, envelope_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (transaction_id, payload_json, payload_hash, hexagon_id, idempotency_key,
+                 sender_key_id, network_id, nonce, envelope_json),
             )
             row = conn.execute(
-                "SELECT * FROM transactions WHERE transaction_id = ?",
-                (transaction_id,),
+                "SELECT * FROM transactions WHERE transaction_id = ?", (transaction_id,)
             ).fetchone()
             return dict(row)
+
+    def claim_nonce(
+        self, network_id: str, sender_key_id: str, nonce: str, expires_at: int
+    ) -> bool:
+        """Atomically claim a replay identity. A claimed nonce is never silently reused."""
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """INSERT INTO seen_nonces (network_id, sender_key_id, nonce, expires_at)
+                       VALUES (?, ?, ?, ?)""",
+                    (network_id, sender_key_id, nonce, expires_at),
+                )
+            return True
+        except sqlite3.IntegrityError:
+            return False
 
     def get_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT * FROM transactions WHERE idempotency_key = ?",
-                (idempotency_key,),
+                "SELECT * FROM transactions WHERE idempotency_key = ?", (idempotency_key,)
             ).fetchone()
             return dict(row) if row else None
 
     def get(self, transaction_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT * FROM transactions WHERE transaction_id = ?",
-                (transaction_id,),
+                "SELECT * FROM transactions WHERE transaction_id = ?", (transaction_id,)
             ).fetchone()
             return dict(row) if row else None
 
     def audit(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                """SELECT transaction_id, payload_hash, hexagon_id, created_at
-                   FROM transactions ORDER BY created_at DESC, transaction_id
-                   LIMIT ?""",
+                """SELECT transaction_id, payload_hash, hexagon_id, sender_key_id,
+                          network_id, created_at
+                   FROM transactions ORDER BY created_at DESC, transaction_id LIMIT ?""",
                 (limit,),
             ).fetchall()
             return [dict(row) for row in rows]
