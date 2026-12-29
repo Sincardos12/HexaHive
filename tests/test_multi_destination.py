@@ -16,6 +16,9 @@ class FailsOnce:
             raise OSError("temporary destination outage")
         self.wrapped.install_epoch(coordinator_id, epoch)
 
+    def current_fence(self):
+        return self.wrapped.current_fence()
+
 
 def test_all_destinations_must_install_before_barrier_is_ready(tmp_path):
     a = DestinationFenceStore(str(tmp_path / "a.db"))
@@ -114,6 +117,9 @@ class InstallsThenLosesAck:
             self.lose_ack = False
             raise OSError("destination installed epoch but acknowledgement was lost")
 
+    def current_fence(self):
+        return self.wrapped.current_fence()
+
 
 def test_lost_install_ack_is_reconciled_idempotently_after_restart(tmp_path):
     a = DestinationFenceStore(str(tmp_path / "a.db"))
@@ -136,3 +142,24 @@ def test_lost_install_ack_is_reconciled_idempotently_after_restart(tmp_path):
     assert resumed.install(leader) == ("a", "b")
     assert resumed.is_ready(leader)
     assert resumed.status(31)["status"] == "COMPLETE"
+
+
+
+def test_old_barrier_is_not_ready_after_newer_epoch_fences_destination(tmp_path):
+    destination = DestinationFenceStore(str(tmp_path / "destination.db"))
+    journal = str(tmp_path / "barrier.db")
+    old_leader = LeaderRecord("default", "coord-old", 40)
+    new_leader = LeaderRecord("default", "coord-new", 41)
+
+    old_barrier = MultiDestinationFenceBarrier(journal, {"dest": destination})
+    assert old_barrier.install(old_leader) == ("dest",)
+    assert old_barrier.is_ready(old_leader)
+
+    new_barrier = MultiDestinationFenceBarrier(journal, {"dest": destination})
+    assert new_barrier.install(new_leader) == ("dest",)
+    assert new_barrier.is_ready(new_leader)
+
+    # Old journal acknowledgement remains COMPLETE, but destination authority
+    # has moved forward. The old coordinator must no longer be considered ready.
+    assert old_barrier.status(40)["status"] == "COMPLETE"
+    assert old_barrier.is_ready(old_leader) is False
