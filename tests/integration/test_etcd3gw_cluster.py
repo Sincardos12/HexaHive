@@ -568,8 +568,8 @@ def test_live_etcd_takeover_blocks_stale_membership_commit(cluster_config, tmp_p
     old_adapter.revoke_leadership(old_leader)
     new_adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
     new_dispatcher = FencedCommandDispatcher(new_adapter, group_id=group_id)
-    new_leader = new_dispatcher.acquire(
-        "membership-coordinator-new", expected_epoch=old_leader.epoch
+    new_leader = new_adapter.acquire_leadership(
+        "membership-coordinator-new", expected_epoch=old_leader.epoch, group_id=group_id
     )
     assert new_leader.epoch == old_leader.epoch + 1
 
