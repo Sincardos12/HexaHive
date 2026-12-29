@@ -257,7 +257,7 @@ def test_old_ready_membership_revision_cannot_commit_after_new_epoch(tmp_path):
 
 def test_membership_commit_is_ordered_by_fenced_command_journal(tmp_path):
     control = CoordinatorFenceStore(str(tmp_path / "control.db"))
-    dispatcher = FencedCommandDispatcher(SQLiteCoordinationAdapter(control), control)
+    dispatcher = FencedCommandDispatcher(SQLiteCoordinationAdapter(control))
     leader = dispatcher.acquire("coord-a")
     destination = DestinationFenceStore(str(tmp_path / "dest.db"))
     barrier = MultiDestinationFenceBarrier(str(tmp_path / "barrier.db"), {"dest": destination})
@@ -287,7 +287,7 @@ def test_membership_commit_is_ordered_by_fenced_command_journal(tmp_path):
 
 def test_stale_coordinator_cannot_commit_membership_after_leadership_takeover(tmp_path):
     control = CoordinatorFenceStore(str(tmp_path / "control.db"))
-    dispatcher = FencedCommandDispatcher(SQLiteCoordinationAdapter(control), control)
+    dispatcher = FencedCommandDispatcher(SQLiteCoordinationAdapter(control))
     old_leader = dispatcher.acquire("coord-old")
     destination = DestinationFenceStore(str(tmp_path / "dest.db"))
     barrier = MultiDestinationFenceBarrier(str(tmp_path / "barrier.db"), {"dest": destination})
@@ -317,7 +317,7 @@ def test_stale_coordinator_cannot_commit_membership_after_leadership_takeover(tm
 
 def test_membership_commit_retry_projects_existing_command_after_crash(tmp_path):
     control = CoordinatorFenceStore(str(tmp_path / "control.db"))
-    dispatcher = FencedCommandDispatcher(SQLiteCoordinationAdapter(control), control)
+    dispatcher = FencedCommandDispatcher(SQLiteCoordinationAdapter(control))
     leader = dispatcher.acquire("coord-a")
     destination = DestinationFenceStore(str(tmp_path / "dest.db"))
     barrier = MultiDestinationFenceBarrier(str(tmp_path / "barrier.db"), {"dest": destination})
