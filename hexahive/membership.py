@@ -273,6 +273,13 @@ class MembershipLedger:
             raise MembershipError("unknown revision")
         return self.get_revision(row["revision"])
 
+    def commit_from_barrier(
+        self, revision_id: str, *, actor: str, barrier: object, leader: object
+    ) -> dict[str, object]:
+        """Commit only while the matching destination barrier is still live."""
+        self.mark_ready_from_barrier(revision_id, barrier, leader)
+        return self.commit(revision_id, actor=actor)
+
     def commit(self, revision_id: str, *, actor: str) -> dict[str, object]:
         if not isinstance(actor, str) or not actor.strip() or len(actor) > 256:
             raise ValueError("actor must be a non-empty string of at most 256 characters")
