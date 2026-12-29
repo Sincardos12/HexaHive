@@ -204,3 +204,11 @@ Important scope limitation: both logical destination prefixes and the coordinato
 The live pilot now exercises `MultiDestinationFenceBarrier` and `MembershipLedger.commit_via_dispatcher` end to end using two `EtcdDestinationFenceStore` instances. The first coordinator installs both destination epochs, obtains barrier readiness, and commits a membership revision through the etcd command journal. After leadership transfer, the old barrier is not ready for the new leader; old writes and new writes before barrier installation are rejected. The barrier then installs the new epoch at both destinations, becomes ready, and only then are new-epoch writes accepted. The previous epoch is no longer considered ready. The live three-member pilot passed **22 integration tests in 46.11 seconds**; standard CI passed **189 tests, 2 skipped**.
 
 This confirms the orchestration contract against etcd-backed logical destinations, but the barrier's operational journal and membership projection remain local SQLite, while both logical destination keyspaces still reside in the same etcd cluster as the control plane. Independent destination hosts and production storage adapters remain required before production claims.
+
+
+
+### Partial etcd destination barrier recovery — 2026-12-29
+
+The live pilot now injects a transient failure at the second etcd-backed destination during epoch installation. The first destination is durably acknowledged; the barrier reports the second as pending and remains not ready. The test reconstructs `MultiDestinationFenceBarrier` from the same journal path to simulate process restart. Recovery skips the already installed destination, retries the pending destination, verifies both live fences, and only then permits a membership revision to become READY and commit through the etcd command journal. The live three-member pilot passed **23 integration tests in 47.86 seconds**; standard CI passed **189 tests, 2 skipped**.
+
+This validates restart recovery of the local barrier journal against etcd-backed logical destinations. The barrier journal and membership ledger still use local SQLite, and the two logical destination keyspaces share the same etcd cluster; independent-host and production storage recovery remain open.
