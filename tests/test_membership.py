@@ -227,7 +227,7 @@ def test_barrier_backed_readiness_rejects_manifest_mismatch(tmp_path):
 
 
 
-def test_old_membership_revision_cannot_be_readied_after_new_epoch(tmp_path):
+def test_old_ready_membership_revision_cannot_commit_after_new_epoch(tmp_path):
     destination = DestinationFenceStore(str(tmp_path / "dest.db"))
     journal = str(tmp_path / "barrier.db")
     old_leader = LeaderRecord("default", "coord-old", 51)
