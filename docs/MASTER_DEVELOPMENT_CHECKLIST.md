@@ -397,3 +397,21 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Standard CI for the same commit: 189 passed, 2 skipped.
 - [~] Same-host Docker bridge test only; independent hosts, physical network paths, and cross-region behavior remain unverified.
 - [ ] Add controlled latency/jitter and partial packet-loss profiles with explicit quorum, recovery, and data-consistency assertions.
+
+
+
+## Coordinator lease expiry and membership takeover checkpoint — 2026-12-29
+
+- [x] Simulate abrupt coordinator loss by withholding lease renewal until the etcd lease-attached leader key expires.
+- [x] Acquire the next coordinator epoch through a separate adapter instance after expiry.
+- [x] Verify six concurrent appends using the old coordinator record are all rejected as stale.
+- [x] Verify six replacement-coordinator commands commit and the command journal contains only the new coordinator/epoch.
+- [x] Live etcd v3.7.5 pilot: 18 integration tests passed for lease expiry and stale-writer fencing.
+- [x] Prepare a READY membership revision with a complete local destination barrier, then transfer etcd leadership.
+- [x] Verify the stale coordinator cannot commit that revision even while its old local barrier still reports ready.
+- [x] Verify the stale membership projection remains READY and no stale command is appended; a new-epoch command is accepted.
+- [x] Final live etcd pilot after correcting the test's adapter invocation: 19 passed in 45.55 seconds.
+- [x] Standard CI for the final test commit: 189 passed, 2 skipped.
+- [~] The etcd control plane is three containers on one hosted CI machine; destination stores, barrier, and membership projection remain local SQLite. Independent-host durability and distributed destination fencing remain unproven.
+- [ ] Repeat coordinator expiry/takeover and stale membership fencing across independent hosts and network paths.
+- [ ] Add actual server-side JWT expiry/revocation, signing-key rotation, and certificate rotation tests.
