@@ -12,6 +12,12 @@ def canonical_json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+def verify_payload_hash(payload_json: str, expected_hash: str) -> bool:
+    """Verify that stored canonical JSON still matches its recorded SHA-256 digest."""
+    actual_hash = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+    return actual_hash == expected_hash
+
+
 @dataclass(frozen=True)
 class IntakeResult:
     payload_json: str
