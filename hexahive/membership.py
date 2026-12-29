@@ -247,6 +247,8 @@ class MembershipLedger:
         if revision["coordinator_epoch"] != leader.epoch:
             raise MembershipError("leader epoch does not match membership revision")
         status = barrier.status(leader.epoch)
+        if status.get("status") == "UNKNOWN":
+            raise MembershipError("destination fencing barrier is not complete")
         barrier_coordinator = status.get("coordinator_id")
         if barrier_coordinator is not None and barrier_coordinator != leader.coordinator_id:
             raise MembershipError("barrier coordinator does not match leader")
