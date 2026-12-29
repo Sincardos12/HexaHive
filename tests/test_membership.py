@@ -224,3 +224,33 @@ def test_barrier_backed_readiness_rejects_manifest_mismatch(tmp_path):
     )
     with pytest.raises(MembershipError, match="destination set differs"):
         store.mark_ready_from_barrier("mismatch", barrier, leader)
+
+
+
+def test_old_membership_revision_cannot_be_readied_after_new_epoch(tmp_path):
+    destination = DestinationFenceStore(str(tmp_path / "dest.db"))
+    journal = str(tmp_path / "barrier.db")
+    old_leader = LeaderRecord("default", "coord-old", 51)
+    new_leader = LeaderRecord("default", "coord-new", 52)
+    old_barrier = MultiDestinationFenceBarrier(journal, {"dest": destination})
+    assert old_barrier.install(old_leader) == ("dest",)
+
+    store = ledger(tmp_path)
+    store.propose(
+        "old-epoch", coordinator_epoch=51, active_destinations=["dest"],
+        fencing_destinations=["dest"], actor="operator", reason="old epoch attempt",
+    )
+    assert store.mark_ready_from_barrier("old-epoch", old_barrier, old_leader)["status"] == "READY"
+
+    new_barrier = MultiDestinationFenceBarrier(journal, {"dest": destination})
+    assert new_barrier.install(new_leader) == ("dest",)
+    store.commit("old-epoch", actor="reviewer")
+
+    # A subsequent revision using the stale leader must not pass READY, even
+    # though its old journal row still says COMPLETE.
+    store.propose(
+        "stale-attempt", coordinator_epoch=51, active_destinations=["dest"],
+        fencing_destinations=["dest"], actor="operator", reason="stale coordinator",
+    )
+    with pytest.raises(MembershipError, match="not complete"):
+        store.mark_ready_from_barrier("stale-attempt", old_barrier, old_leader)
