@@ -82,3 +82,48 @@ def test_tcp_transport_rejects_oversized_client_message(tmp_path):
             assert "size limit" in str(exc)
         else:
             raise AssertionError("Oversized vote was sent")
+
+
+def _raw_exchange(address, payload):
+    with socket.create_connection(address, timeout=3) as connection:
+        connection.settimeout(3)
+        connection.sendall(payload)
+        with connection.makefile("rb") as stream:
+            return stream.readline(4096)
+
+
+def test_tcp_transport_rejects_duplicate_json_keys(tmp_path):
+    members, service = _setup(tmp_path)
+    vote = _vote(members[0])
+    import json
+    encoded = json.dumps(vote, separators=(",", ":"))
+    duplicate = encoded[:-1] + ',"decision":"REJECT"}' + chr(10)
+    with LocalTcpVoteCoordinator(service) as coordinator:
+        response = _raw_exchange(coordinator.address, duplicate.encode("utf-8"))
+    assert b'"status":"REJECTED"' in response
+    assert service.journal.events("tcp-testnet", "tcp-round") == []
+
+
+def test_tcp_transport_rejects_invalid_utf8_without_crashing_server(tmp_path):
+    members, service = _setup(tmp_path)
+    with LocalTcpVoteCoordinator(service) as coordinator:
+        response = _raw_exchange(coordinator.address, bytes([255]) + bytes([10]))
+        follow_up = send_vote(coordinator.address, _vote(members[0]))
+    assert b'"status":"REJECTED"' in response
+    assert follow_up["status"] == "ACCEPTED"
+
+
+def test_tcp_transport_rejects_non_finite_json_values(tmp_path):
+    members, service = _setup(tmp_path)
+    with LocalTcpVoteCoordinator(service) as coordinator:
+        response = _raw_exchange(coordinator.address, b'{"value":NaN}' + bytes([10]))
+    assert b'"status":"REJECTED"' in response
+    assert service.journal.events("tcp-testnet", "tcp-round") == []
+
+
+def test_tcp_transport_rejects_non_object_json(tmp_path):
+    members, service = _setup(tmp_path)
+    with LocalTcpVoteCoordinator(service) as coordinator:
+        response = _raw_exchange(coordinator.address, b'[]' + bytes([10]))
+    assert b'"status":"REJECTED"' in response
+
