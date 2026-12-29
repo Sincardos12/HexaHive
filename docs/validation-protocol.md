@@ -1,6 +1,6 @@
 # HexaHive validation protocol — design baseline v0.1
 
-**Status:** design specification plus initial signed-vote evidence primitives in `hexahive/validation.py`. Vote signing and verification are implemented for a local explicit validator registry. Distributed validation, quorum decisions, consensus, finality, and peer-to-peer networking are not implemented.
+**Status:** design specification plus initial signed-vote evidence primitives in `hexahive/validation.py`. Vote signing and verification, local role admission, and local key revocation are implemented for an explicit in-process validator registry. The registry remains an administrative trust root, not decentralized membership. Distributed validation, quorum decisions, consensus, finality, and peer-to-peer networking are not implemented.
 
 ## 1. Non-negotiable architecture boundaries
 
@@ -100,12 +100,13 @@ These choices must be compared using threat analysis, formal properties, simulat
 ## 9. Implementation gates
 
 1. Turn lifecycle and invariants into state-machine tests.
-2. Extend signed vote objects with explicit validator admission, key lifecycle, and protocol-round validation.
-3. Build deterministic semantic validation predicates.
-4. Build a local multi-HexaUnit simulator with explicit membership.
-5. Add adversarial schedules for partitions, delays, equivocation, and crashes.
-6. Compare candidate quorum protocols against the stated adversary model.
-7. Only then implement a network protocol and multi-host test harness.
-8. Publish reproducible safety, liveness, latency, throughput, and resource measurements.
+2. Add persistent, auditable validator admission and key lifecycle management; the current registry is in-memory only.
+3. Add protocol-round validation and duplicate-vote/equivocation tracking.
+4. Build deterministic semantic validation predicates.
+5. Build a local multi-HexaUnit simulator with explicit membership.
+6. Add adversarial schedules for partitions, delays, equivocation, and crashes.
+7. Compare candidate quorum protocols against the stated adversary model.
+8. Only then implement a network protocol and multi-host test harness.
+9. Publish reproducible safety, liveness, latency, throughput, and resource measurements.
 
 Passing unit tests or a local simulator is not proof of production safety. Production claims require independent review and multi-host fault-injection evidence.
