@@ -80,7 +80,14 @@ class EtcdDestinationFenceStore:
         """Install a strictly newer epoch with compare-and-set semantics."""
         self._validate_identity(coordinator_id, epoch)
         desired = self._fence_value(coordinator_id, epoch)
+        _, leader_key, _ = self._authority._keys(self.group_id)
         for _ in range(16):
+            current_leader = self._authority.read_leader(self.group_id)
+            if (
+                current_leader.coordinator_id != coordinator_id
+                or current_leader.epoch != epoch
+            ):
+                raise StaleEpochError("only the active coordinator may install a destination epoch")
             current = self.current_fence()
             current_epoch = current["epoch"]
             current_id = current["coordinator_id"]
@@ -91,7 +98,7 @@ class EtcdDestinationFenceStore:
                     raise StaleEpochError("epoch is already bound to another coordinator")
                 return
 
-            compare = (
+            fence_compare = (
                 {
                     "key": self._authority._b64(self._fence_key),
                     "target": "CREATE",
@@ -109,7 +116,17 @@ class EtcdDestinationFenceStore:
                 }
             )
             result = self._authority._transaction({
-                "compare": [compare],
+                "compare": [
+                    {
+                        "key": self._authority._b64(leader_key),
+                        "target": "VALUE",
+                        "result": "EQUAL",
+                        "value": self._authority._b64(
+                            self._authority._leader_value(current_leader)
+                        ),
+                    },
+                    fence_compare,
+                ],
                 "success": [{"request_put": {
                     "key": self._authority._b64(self._fence_key),
                     "value": self._authority._b64(desired),
@@ -118,6 +135,8 @@ class EtcdDestinationFenceStore:
             })
             if result.get("succeeded", False):
                 return
+            if self._authority.read_leader(self.group_id) != current_leader:
+                raise StaleEpochError("destination epoch installation raced coordinator takeover")
         from .etcd_coordination import CoordinationUnavailable
         raise CoordinationUnavailable("destination fence changed repeatedly during epoch installation")
 
