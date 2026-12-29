@@ -97,7 +97,9 @@ The preferred local commit path is now `commit_via_dispatcher`:
 If the process stops after the command append but before the local projection
 update, retrying uses the same command ID and payload; the command journal's
 idempotency behavior returns the existing event rather than creating a second
-commit. The local projection can then be completed.
+commit. The local projection can then be completed. A regression test simulates
+this exact crash window and verifies that only one authoritative command exists
+and the audit projection records its event ID.
 
 This gives the local prototype a clear ordering authority: a coordinator
 takeover that wins before the command append rejects the old coordinator; a
