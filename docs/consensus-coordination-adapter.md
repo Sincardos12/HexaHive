@@ -62,11 +62,15 @@ All unavailable, ambiguous, stale, unauthorized, or non-linearizable outcomes mu
 
 ## 5. etcd pilot requirements
 
-The provisional candidate is etcd v3 with its Raft-backed keyspace and transactional compare/put operations. This is a pilot recommendation, not a deployment decision.
+The provisional candidate is etcd v3.7.5 (latest stable patch listed on 2026-12-29) with its Raft-backed keyspace and transactional compare/put operations. Recheck and repin the latest supported patch immediately before the pilot. This is a pilot recommendation, not a deployment decision.
 
-A pilot adapter should use a single etcd transaction to compare the leader key's value/modification revision and put the command record (and any event-sequence key) together. Leadership acquisition must compare the previously observed epoch/revision and atomically increment the epoch while creating/attaching the lease. Lease keepalive is performed only while the client can communicate with the authority; the coordinator must stop protected work when renewal cannot be confirmed.
+A pilot adapter should use a single etcd transaction to compare the leader key's existence, value (coordinator ID, epoch, lease ID), and modification revision, then put the command record and per-group event sequence together. Leadership acquisition must compare the previously observed epoch/revision and atomically increment the epoch while creating/attaching the lease. A lease-expiry deletion and a protected append must be ordered by the authority: if the leader key no longer matches, the append fails. Lease keepalive is performed only while the client can communicate with the authority; the coordinator must stop protected work when renewal cannot be confirmed.
 
-Before implementation, pin a supported etcd release and verify exact transaction, lease, watch, compaction, authentication, and client-library semantics against that release's official documentation. Do not rely on this design text as a substitute for version-specific verification.
+The etcd v3.7 KV API documents strict serializability and atomic transactions. Watch operations are not linearizable, so watches may wake consumers but cannot be the source of truth; recovery uses a linearizable range read from a durable revision/cursor. Timeouts and connection loss after a transaction create an unknown outcome; retry the same group/command ID and canonical payload to resolve idempotently.
+
+The current official integrations list identifies the Go `etcd/client/v3` as the maintained official client. Python clients listed by etcd are third-party. The language/client choice remains open until maintenance, API compatibility, and security support are assessed.
+
+Before implementation, provisionally target etcd v3.7.5 (release listed on 2026-12-29) and verify exact transaction, lease, watch, compaction, authentication, and client-library semantics against that release's official documentation. Recheck the latest supported patch and security advisories immediately before pilot setup. Do not rely on this design text as a substitute for version-specific verification.
 
 ## 6. Destination fencing boundary
 
@@ -95,7 +99,8 @@ A multi-destination rollout is complete only when every destination in the immut
 ## 8. Security and operations
 
 Pilot and production gates:
-- TLS for all client/server and peer traffic; mTLS for service identity where supported.
+- TLS for all client/server and peer traffic; mTLS for service identity on both client and peer connections.
+- Explicitly enable RBAC; etcd does not enable RBAC or transport authentication by default.
 - Least-privilege RBAC: coordinators cannot administer cluster membership or read unrelated secrets.
 - Separate operator/admin identities from runtime identities.
 - Rotate certificates and credentials; document revocation and emergency rotation.
@@ -165,3 +170,21 @@ This closes the interface gap in the local prototype; it does not make the fake 
 The local CI suite validates the above code paths. It does not validate Raft,
 lease expiry, quorum-loss behavior, independent-host partitions, or production
 availability. The etcd pilot remains a separate, unstarted infrastructure gate.
+
+
+## Version-specific evidence — reviewed 2026-12-29
+
+- Release baseline: etcd v3.7.5 is the latest stable patch listed on the official releases page at the review date. Recheck before pilot; do not treat this as a permanent pin.
+- Atomicity: v3.7 transactions atomically evaluate comparisons and apply the success branch. The KV API documents strict serializability.
+- Watches: etcd explicitly does not guarantee linearizability for watch operations. Use watches only as hints; use linearizable reads and durable revisions for recovery.
+- Security: TLS/client-certificate authentication and RBAC are not enabled by default. Both client-to-server and peer-to-peer security must be explicitly configured and tested.
+- Client: the official maintained v3 client is Go `etcd/client/v3`; Python alternatives listed by etcd are third-party. No client dependency has been selected or installed.
+
+Official references:
+- https://github.com/etcd-io/etcd/releases
+- https://etcd.io/docs/v3.7/learning/api/
+- https://etcd.io/docs/v3.7/learning/api_guarantees/
+- https://etcd.io/docs/v3.7/op-guide/security/
+- https://etcd.io/docs/v3.7/op-guide/authentication/rbac/
+- https://etcd.io/docs/v3.7/integrations/
+- https://go.etcd.io/etcd/client/v3
