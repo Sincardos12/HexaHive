@@ -1,4 +1,4 @@
-# Initial threat model (prototype v0.2)
+# Initial threat model (prototype v0.3)
 
 This is a first-pass checklist, not a completed security assessment.
 
@@ -10,7 +10,7 @@ This is a first-pass checklist, not a completed security assessment.
 | Replay by a malicious party | Signed endpoint verifies Ed25519, network/time bounds, and durable `(network_id, sender_key_id, nonce)` uniqueness; legacy unsigned endpoint remains separate | Atomic nonce + transaction commit; bounded retention/cleanup and distributed replay protection |
 | Spoofed sender | Signed endpoint verifies against an explicitly injected local trusted-key registry | Decentralized key admission, rotation/revocation governance, production key custody |
 | Sybil identities | Not addressed | Admission and resource/reputation model with adversarial analysis |
-| Malicious or oversized payload | Strict JSON serialization and 256 KiB payload cap; no domain schema yet | Domain schema, depth/field limits, abuse controls |
+| Malicious or oversized payload | Strict JSON serialization, UTF-8 wire decoding, duplicate-key and non-finite-number rejection, and 256 KiB payload cap; no domain schema yet | Domain schema, depth/field limits, abuse controls |
 | DoS/resource exhaustion | No rate limiting or quotas | Limits, backpressure, isolation, monitoring |
 | Storage host compromise | SQLite host can rewrite records | Replication, independent verification, protected audit |
 | Network partition/equivocation | No peer network or consensus exists | Protocol design and fault-injection tests |
@@ -18,11 +18,11 @@ This is a first-pass checklist, not a completed security assessment.
 
 ## Current implementation caveats
 
-The signed endpoint uses RFC 8785 canonicalization, rejects duplicate JSON keys and non-canonical base64url encodings, and atomically persists the replay claim with the transaction in SQLite. Its local key registry is injected by the embedding application and is not decentralized identity. Replay rows are not yet garbage-collected. The unsigned legacy endpoint remains available for compatibility and does not provide sender authentication or replay protection.
+The signed endpoint uses RFC 8785 canonicalization, strict UTF-8 decoding, rejects duplicate JSON keys and non-canonical base64url encodings, and atomically persists the replay claim with the transaction in SQLite. Its local key registry is injected by the embedding application and is not decentralized identity. Replay rows are not yet garbage-collected. The unsigned legacy endpoint remains available for compatibility and does not provide sender authentication or replay protection.
 
 ## Next security design gate
 
-The proposed signed-envelope contract, replay tuple, time-window rules, trust bootstrap, and required test cases are documented in [transaction-envelope.md](transaction-envelope.md). These are design requirements only; signatures, sender authentication, and replay protection are not implemented yet.
+The signed-envelope contract, replay tuple, time-window rules, trust bootstrap, and required test cases are documented in [transaction-envelope.md](transaction-envelope.md). Signature verification and local sender authentication are implemented for the prototype; distributed trust and consensus are not.
 
 ## Non-claims
 
