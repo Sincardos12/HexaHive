@@ -142,3 +142,43 @@ def test_fake_adapter_does_not_replay_command_across_leader_epochs():
     with pytest.raises(CommandConflictError):
         adapter.append_if_leader(new, "stable-command", {"value": 1})
     assert adapter.append_if_leader(new, "new-command", {"value": 2}) > event_id
+
+
+def test_sqlite_append_and_takeover_race_never_accepts_post_takeover_stale_write(tmp_path):
+    """An old command may commit before takeover or be rejected after it, never after."""
+    for index in range(8):
+        store = CoordinatorFenceStore(str(tmp_path / f"append-race-{index}.db"))
+        adapter = SQLiteCoordinationAdapter(store)
+        old = adapter.acquire_leadership("coord-old", expected_epoch=0)
+        start = threading.Barrier(3)
+
+        def append_old():
+            start.wait(timeout=5)
+            try:
+                return adapter.append_if_leader(old, "old-race-command", {"index": index})
+            except StaleEpochError:
+                return None
+
+        def acquire_new():
+            start.wait(timeout=5)
+            return adapter.acquire_leadership("coord-new", expected_epoch=1)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            append_future = pool.submit(append_old)
+            takeover_future = pool.submit(acquire_new)
+            start.wait(timeout=5)
+            old_event_id = append_future.result(timeout=10)
+            new = takeover_future.result(timeout=10)
+
+        assert new == LeaderRecord("default", "coord-new", 2)
+        commands = store.commands()
+        if old_event_id is None:
+            assert commands == []
+        else:
+            assert [item["command_id"] for item in commands] == ["old-race-command"]
+            assert commands[0]["event_id"] == old_event_id
+
+        with pytest.raises(StaleEpochError):
+            adapter.append_if_leader(old, "late-old-command", {"index": index})
+        assert len(store.commands()) == (1 if old_event_id is not None else 0)
+        adapter.append_if_leader(new, "new-command", {"index": index})
