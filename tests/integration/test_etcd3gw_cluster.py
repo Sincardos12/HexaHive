@@ -302,6 +302,12 @@ def test_jwt_session_refreshes_before_local_token_deadline(cluster_config):
     time.sleep(0.9)
     assert client.get(key) == [b"before-refresh"]
     assert session.refresh_count == 2
+
+    # Simulate a server-rejected cached token. The session must re-authenticate
+    # once on HTTP 401 and retry the original request with the new JWT.
+    session._token = "deliberately-invalid-stale-token"
+    assert client.get(key) == [b"before-refresh"]
+    assert session.refresh_count == 3
     session.clear_credentials()
 
 
