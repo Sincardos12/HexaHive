@@ -534,6 +534,69 @@ def test_live_etcd_membership_commit_and_projection_replay(cluster_config, tmp_p
     assert consumer.run_once() == 0
 
 
+
+def test_live_etcd_takeover_blocks_stale_membership_commit(cluster_config, tmp_path):
+    """An old READY membership revision cannot commit after etcd leadership moves."""
+    group_id = f"membership-takeover-{uuid.uuid4().hex}"
+    old_adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
+    old_dispatcher = FencedCommandDispatcher(old_adapter, group_id=group_id)
+    old_leader = old_dispatcher.acquire("membership-coordinator-old")
+
+    destinations = {
+        "destination-a": DestinationFenceStore(str(tmp_path / "takeover-a.db")),
+        "destination-b": DestinationFenceStore(str(tmp_path / "takeover-b.db")),
+    }
+    barrier = MultiDestinationFenceBarrier(
+        str(tmp_path / "takeover-barrier.db"), destinations, group_id=group_id
+    )
+    barrier.install(old_leader)
+    ledger = MembershipLedger(str(tmp_path / "takeover-membership.db"), group_id=group_id)
+    revision_id = "revision-held-by-old-coordinator"
+    ledger.propose(
+        revision_id,
+        coordinator_epoch=old_leader.epoch,
+        active_destinations=["destination-a", "destination-b"],
+        fencing_destinations=["destination-a", "destination-b"],
+        actor="operator",
+        reason="verify stale coordinator cannot commit READY membership",
+    )
+    ledger.mark_ready_from_barrier(revision_id, barrier, old_leader)
+    assert barrier.is_ready(old_leader)
+
+    # Move the authoritative etcd leader epoch while the old local barrier
+    # remains ready. The old coordinator must still be rejected at append.
+    old_adapter.revoke_leadership(old_leader)
+    new_adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
+    new_dispatcher = FencedCommandDispatcher(new_adapter, group_id=group_id)
+    new_leader = new_dispatcher.acquire(
+        "membership-coordinator-new", expected_epoch=old_leader.epoch
+    )
+    assert new_leader.epoch == old_leader.epoch + 1
+
+    with pytest.raises(StaleEpochError):
+        ledger.commit_via_dispatcher(
+            revision_id,
+            actor="stale-old-coordinator",
+            dispatcher=old_dispatcher,
+            barrier=barrier,
+            leader=old_leader,
+        )
+
+    assert ledger.get_revision_by_id(revision_id)["status"] == "READY"
+    assert new_adapter.read_commands(group_id, after_event_id=0, limit=20) == []
+    accepted = new_dispatcher.dispatch(
+        new_leader, "new-coordinator-health-check", {"epoch": new_leader.epoch}
+    )
+    assert accepted > 0
+    journal = new_adapter.read_commands(group_id, after_event_id=0, limit=20)
+    assert len(journal) == 1
+    assert journal[0]["coordinator_id"] == new_leader.coordinator_id
+    assert journal[0]["epoch"] == new_leader.epoch
+    assert journal[0]["command_id"] == "new-coordinator-health-check"
+    new_adapter.revoke_leadership(new_leader)
+
+
+
 def _docker_result(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["docker", *args], check=False, capture_output=True, text=True, timeout=15)
 
