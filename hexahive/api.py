@@ -110,8 +110,11 @@ def create_app(
             raise ValueError(f"Non-standard JSON numeric constant: {value}")
 
         try:
+            # The wire format is UTF-8 only. json.loads(bytes) also accepts
+            # UTF-16/UTF-32, which would violate the envelope's canonical wire contract.
+            decoded_body = raw_body.decode("utf-8")
             parsed_body = json.loads(
-                raw_body,
+                decoded_body,
                 object_pairs_hook=reject_duplicate_keys,
                 parse_constant=reject_non_finite,
             )
