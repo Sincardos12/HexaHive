@@ -90,18 +90,36 @@ class FakeEtcdGateway:
 
     def _range(self, request: dict) -> dict:
         key = self._decode(request["key"])
-        current = self.kvs.get(key)
-        if current is None:
-            return {"response_range": {"kvs": []}}
+        if "range_end" in request:
+            range_end = self._decode(request["range_end"])
+            items = [
+                (stored_key, value)
+                for stored_key, value in self.kvs.items()
+                if key <= stored_key < range_end
+            ]
+        else:
+            current = self.kvs.get(key)
+            items = [] if current is None else [(key, current)]
+        minimum = int(request.get("min_mod_revision", 0))
+        maximum = int(request.get("max_mod_revision", 0))
+        if minimum:
+            items = [(k, v) for k, v in items if v["mod_revision"] >= minimum]
+        if maximum:
+            items = [(k, v) for k, v in items if v["mod_revision"] <= maximum]
+        if request.get("sort_target") == "CREATE":
+            items.sort(key=lambda item: item[1]["create_revision"])
+        limit = int(request.get("limit", 0))
+        if limit:
+            items = items[:limit]
         return {
             "response_range": {
                 "kvs": [{
-                    "key": self._encode(key),
-                    "value": self._encode(current["value"]),
-                    "create_revision": str(current["create_revision"]),
-                    "mod_revision": str(current["mod_revision"]),
-                    "lease": str(current["lease"]),
-                }]
+                    "key": self._encode(stored_key),
+                    "value": self._encode(value["value"]),
+                    "create_revision": str(value["create_revision"]),
+                    "mod_revision": str(value["mod_revision"]),
+                    "lease": str(value["lease"]),
+                } for stored_key, value in items]
             }
         }
 
