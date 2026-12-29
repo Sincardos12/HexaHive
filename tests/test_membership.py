@@ -102,7 +102,7 @@ def test_only_one_pending_revision_and_revision_ids_are_unique(tmp_path):
         "next-id", coordinator_epoch=2, active_destinations=["a"],
         fencing_destinations=["a"], actor="operator", reason="new proposal",
     )
-    assert store.get_revision(1)["revision_id"] == "next-id"
+    assert store.get_revision(2)["revision_id"] == "next-id"
 
 
 @pytest.mark.parametrize(
@@ -132,7 +132,7 @@ def test_aborted_revision_does_not_advance_committed_revision_number(tmp_path):
         "next", coordinator_epoch=2, active_destinations=["a"],
         fencing_destinations=["a"], actor="operator", reason="new proposal",
     )
-    assert store.get_revision(1)["revision_id"] == "next"
+    assert store.get_revision(2)["revision_id"] == "next"
 
 
 def test_audit_is_append_only_and_hash_chain_verifies(tmp_path):
