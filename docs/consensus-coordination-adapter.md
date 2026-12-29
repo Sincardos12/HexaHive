@@ -54,12 +54,11 @@ The Python contract now also includes explicit lease renewal. The code prototype
 
 The adapter accepts an already-configured etcd3gw-compatible client. It does not create TLS sessions, manage JWT refresh, store signing keys, or provide a background lease-renewal scheduler. Callers must renew before TTL expiry and stop protected work whenever renewal cannot be confirmed. Lease handles are process-local; a restarted coordinator must reacquire a new epoch.
 
-The contract still needs:
-- acquire_leadership(coordinator_id, expected_epoch, lease_parameters)
-- revoke_or_expire_leadership(leader_record)
-- read_commands(group_id, after_cursor, limit)
-- read_checkpoint(group_id, consumer_id) and acknowledge_checkpoint(...)
-- install_or_confirm_membership_manifest(...)
+The broader control-plane contract still needs:
+- read_commands(group_id, after_cursor, limit) with a durable revision cursor;
+- read_checkpoint(group_id, consumer_id) and acknowledge_checkpoint(...);
+- install_or_confirm_membership_manifest(...);
+- explicit graceful release in the shared adapter protocol (the etcd prototype currently exposes revoke_leadership as an adapter-specific operation).
 
 All unavailable, ambiguous, stale, unauthorized, or non-linearizable outcomes must be explicit errors. Callers must not treat timeouts as success. A timeout after an append is an unknown outcome; retry with the same command ID and payload to resolve idempotently.
 
@@ -207,5 +206,5 @@ The Python-first candidate is OpenStack `etcd3gw==2.8.0` (released 2026-11-23, P
 - [x] Append command records with canonical JSON, SHA-256-derived command key paths, and idempotent retry resolution using the key's create revision.
 - [x] Add unit tests for lease loss, process restart, epoch monotonicity, concurrent claims, duplicate retry, and payload conflicts.
 - [x] Add live tests in the three-member etcd pilot for claim, renew, append, idempotency, stale epoch rejection, and concurrent leadership claim.
-- [x] Latest live three-member CI pilot: 10 tests passed; standard CI: 185 tests passed, 2 optional integration modules skipped before the latest dispatcher-renewal additions.
+- [x] Latest live three-member CI pilot: 10 tests passed; standard CI: 186 tests passed, 2 optional integration modules skipped.
 - [~] Same-host containers only; independent hosts, network partitions, key/token lifecycle, production destination fencing, and operational security remain release gates.
