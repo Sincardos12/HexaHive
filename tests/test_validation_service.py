@@ -81,3 +81,17 @@ def test_duplicate_retry_survives_restart(tmp_path):
     assert service.submit(vote) == "DUPLICATE"
     restarted = ValidationService(policy, registry, journal)
     assert restarted.result().accepted == 1
+
+
+def test_concurrent_submissions_keep_journal_and_round_state_consistent(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    registry, members, policy, journal = setup(tmp_path)
+    service = ValidationService(policy, registry, journal)
+    votes = [make_vote(*member) for member in members]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        outcomes = list(pool.map(service.submit, votes))
+
+    assert outcomes == ["RECORDED", "RECORDED", "RECORDED"]
+    assert service.result().status == "QUORUM_ACCEPT"
+    assert len(journal.events("testnet", "round-1")) == 3
