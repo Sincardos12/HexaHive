@@ -78,3 +78,31 @@ linearizable membership commit. Production must serialize leadership,
 membership revision, and the authoritative commit in one consensus-backed
 state machine/transaction boundary, or use an equivalent protocol with a
 formally reviewed fencing guarantee.
+
+
+## Authoritative membership commit through the fenced command journal
+
+The preferred local commit path is now `commit_via_dispatcher`:
+
+1. It rechecks the live destination barrier and exact fencing manifest.
+2. It creates a deterministic command ID from the group and revision ID.
+3. It submits a `MEMBERSHIP_COMMIT` command through
+   `FencedCommandDispatcher`.
+4. The coordinator command journal atomically checks the current coordinator
+   identity/epoch and appends the membership command in the same SQLite
+   transaction.
+5. The local membership ledger records the command event ID in its COMMITTED
+   audit event as a projection of that authoritative command.
+
+If the process stops after the command append but before the local projection
+update, retrying uses the same command ID and payload; the command journal's
+idempotency behavior returns the existing event rather than creating a second
+commit. The local projection can then be completed.
+
+This gives the local prototype a clear ordering authority: a coordinator
+takeover that wins before the command append rejects the old coordinator; a
+membership command appended before takeover is ordered before the takeover.
+The command journal and SQLite adapter are still single-host prototypes. A
+production implementation must place the same compare-and-append rule inside
+the selected consensus-backed control-plane state machine, and consumers must
+project committed membership events idempotently.
