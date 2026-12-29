@@ -128,12 +128,12 @@ can resume after the last event it successfully handled without loading the
 entire journal into memory. The page size is bounded (1–1000), and cursors
 must be non-negative integer event IDs.
 
-This is a journal-reading primitive, not an exactly-once execution engine.
+This is not an exactly-once execution engine. The local prototype now
+includes durable per-consumer checkpoints and a bounded command consumer.
 If a consumer performs an external side effect and crashes before persisting
-its own checkpoint, it may receive the same event again. Consumers must make
-their effects idempotent and maintain checkpoints in a design whose atomicity
-and failure semantics are explicitly specified. No external side effects or
-consumer checkpoints are implemented by this prototype.
+its checkpoint, it may receive the same event again. Handlers must therefore
+make effects idempotent. The checkpoint and external side effect are not one
+atomic transaction; delivery is at-least-once.
 
 
 ### Consumer checkpoints (local prototype)
