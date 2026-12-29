@@ -15,10 +15,9 @@ from .fencing import CoordinatorFenceStore
 class FencedCommandDispatcher:
     """Acquire coordinator authority and append only atomically fenced commands.
 
-    This composes the adapter contract with the local SQLite fence journal.
-    It is not distributed HA: the adapter and authoritative store must share
-    a coherent authority model. In this prototype SQLiteCoordinationAdapter
-    uses the same CoordinatorFenceStore instance/database for both operations.
+    The adapter owns the atomic leader-check plus append boundary. The SQLite
+    implementation uses one SQLite transaction; a future distributed adapter
+    must implement the same operation inside its consensus-backed authority.
     """
 
     def __init__(
@@ -51,13 +50,7 @@ class FencedCommandDispatcher:
         """Append a command; final authority check occurs inside the store txn."""
         if not isinstance(leader, LeaderRecord) or leader.group_id != self.group_id:
             raise ValueError("leader record belongs to a different command group")
-        # Advisory early rejection only. Safety comes from append_command's
-        # epoch + coordinator check in the same transaction as the insert.
-        self.adapter.assert_leader(leader)
-        return self.store.append_command(
-            leader.coordinator_id or "",
-            leader.epoch,
-            command_id,
-            payload,
-            group_id=self.group_id,
-        )
+        # This is one adapter operation, not a read/assert followed by a
+        # separate append. Production adapters must make the check and append
+        # linearizable within the same authoritative consensus state machine.
+        return self.adapter.append_if_leader(leader, command_id, payload)
