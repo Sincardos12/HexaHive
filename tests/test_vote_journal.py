@@ -63,3 +63,22 @@ def test_journal_rejects_missing_vote_identity_fields(tmp_path):
         assert "requires" in str(exc)
     else:
         raise AssertionError("Expected malformed vote to be rejected")
+
+
+
+def test_concurrent_duplicate_submissions_are_serialized(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    vote, registry = create_vote()
+    journal = VoteJournal(str(tmp_path / "concurrent-votes.db"))
+
+    def submit(_):
+        return journal.record(vote, registry, expected_network_id="testnet")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        outcomes = list(pool.map(submit, range(16)))
+
+    assert outcomes.count("RECORDED") == 1
+    assert outcomes.count("DUPLICATE") == 15
+    events = journal.events("testnet", "round-1")
+    assert len(events) == 16
