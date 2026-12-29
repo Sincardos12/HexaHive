@@ -23,7 +23,7 @@ def test_dispatcher_acquires_and_atomically_fences_commands(tmp_path):
 def test_dispatcher_rejects_stale_leader_after_takeover(tmp_path):
     store = CoordinatorFenceStore(str(tmp_path / "fence.db"))
     adapter = SQLiteCoordinationAdapter(store)
-    dispatcher = FencedCommandDispatcher(adapter, store)
+    dispatcher = FencedCommandDispatcher(adapter)
 
     old = dispatcher.acquire("coord-old")
     new = dispatcher.acquire("coord-new")
@@ -47,7 +47,7 @@ def test_dispatcher_fails_closed_when_coordination_is_unavailable(tmp_path):
 def test_dispatcher_rejects_wrong_group_leader_record(tmp_path):
     store = CoordinatorFenceStore(str(tmp_path / "fence.db"))
     adapter = SQLiteCoordinationAdapter(store)
-    dispatcher = FencedCommandDispatcher(adapter, store)
+    dispatcher = FencedCommandDispatcher(adapter)
     leader = dispatcher.acquire("coord-a")
 
     from hexahive.coordination import LeaderRecord
