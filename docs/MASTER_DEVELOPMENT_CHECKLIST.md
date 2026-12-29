@@ -444,3 +444,18 @@ authority and destination-side atomic fencing for every protected external write
 - [~] Logical destination data and control authority share one etcd cluster in this CI proof; this is not independent destination infrastructure or production Hexagon storage.
 - [ ] Implement and validate production destination adapters that enforce global leader and local epoch checks atomically in each destination's own storage engine.
 - [ ] Repeat fencing and takeover tests across independent destination hosts, storage systems, and network paths.
+
+
+
+### End-to-end etcd destination membership barrier checkpoint — 2026-12-29
+
+- [x] Run MultiDestinationFenceBarrier against two etcd-backed logical destination stores.
+- [x] Verify barrier readiness gates MembershipLedger.commit_via_dispatcher and the etcd command journal commit.
+- [x] Transfer coordinator leadership and verify old barrier readiness is invalid for the new epoch.
+- [x] Verify old writes and new writes before destination epoch installation are rejected.
+- [x] Install the new epoch at all destinations; verify barrier readiness and post-barrier writes.
+- [x] Live etcd v3.7.5 pilot: 22 integration tests passed in 46.11 seconds.
+- [x] Standard CI: 189 passed, 2 skipped.
+- [~] Barrier journal and membership projection remain local SQLite; both logical destinations share the same etcd cluster as the control plane.
+- [ ] Move barrier journal/projection to a durable replicated control plane and validate recovery on independent hosts.
+- [ ] Validate destination adapters backed by separate production storage systems and independent network paths.
