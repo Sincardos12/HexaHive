@@ -108,3 +108,27 @@ The command journal and SQLite adapter are still single-host prototypes. A
 production implementation must place the same compare-and-append rule inside
 the selected consensus-backed control-plane state machine, and consumers must
 project committed membership events idempotently.
+
+
+## At-least-once membership projection consumer
+
+`MembershipProjectionConsumer` reads the ordered fenced command journal in
+bounded pages. It applies only `MEMBERSHIP_COMMIT` payloads to the local
+membership ledger; unrelated command types are acknowledged so the consumer
+can share the journal without blocking on other subsystems. Membership events
+are checked against the stored revision ID, revision number/hash, coordinator
+epoch, group, active/fencing manifests, deterministic command ID, and actor
+field before the projection changes.
+
+The consumer persists a checkpoint only after the handler succeeds. A malformed
+or mismatched membership event therefore blocks this consumer at that event;
+it does not skip ahead. Processing is at-least-once, so the projection handler
+is idempotent and a repeated event does not append a second COMMITTED audit
+entry. A restarted consumer using the same consumer ID resumes from its durable
+checkpoint, and reads no more than its configured page size per call.
+
+These guarantees are demonstrated against the local SQLite journal and local
+membership ledger only. The checkpoint and projection are separate SQLite
+transactions: a crash between projection and acknowledgement can redeliver the
+event, which is why idempotency is mandatory. This is not a distributed
+exactly-once guarantee or a multi-host recovery proof.
