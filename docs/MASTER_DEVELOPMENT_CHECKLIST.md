@@ -262,3 +262,14 @@ the authoritative state store or consensus state machine.
 - [x] Verify writes succeed before takeover, then old coordinator commands and destination writes are rejected after the new epoch is installed.
 - [x] Verify the new coordinator can write after the barrier completes.
 - [~] Same-host multi-database integration only; real etcd quorum, lease expiry, network partitions, TLS/mTLS, and independent-host behavior remain untested.
+
+
+## Membership commit ordering
+
+- [x] Add a `MEMBERSHIP_COMMIT` command with a deterministic idempotency key derived from group and revision.
+- [x] Append the commit through the coordinator's fenced command journal, where epoch validation and command insertion share one local SQLite transaction.
+- [x] Record the authoritative command event ID in the membership audit projection.
+- [x] Test that stale coordinators cannot commit membership after a leadership change, even before the new destination barrier has finished installing.
+- [~] Local SQLite command journal is the ordering authority only in this prototype; production requires the equivalent atomic compare-and-append inside the selected consensus-backed control plane.
+- [ ] Add crash/retry test for process termination after command append but before local membership projection update.
+- [ ] Implement idempotent membership-event projection/consumer and replay from the authoritative log.
