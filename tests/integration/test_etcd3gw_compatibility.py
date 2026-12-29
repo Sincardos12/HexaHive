@@ -77,15 +77,22 @@ def _b64(value: bytes) -> str:
     return base64.b64encode(value).decode("ascii")
 
 
+def _transaction(client: Etcd3Client, payload: dict) -> dict:
+    # etcd3gw 2.8.0's transaction() passes a JSON string as "data" without
+    # setting Content-Type. Use its public post() with json= so the gRPC
+    # gateway receives an explicit application/json request.
+    return client.post(client.get_url("/kv/txn"), json=payload)
+
+
 def test_mtls_and_rbac_are_enforced_and_scoped(pilot_config):
-    # The edge proxy must reject a TLS client that presents no client cert.
-    with pytest.raises(requests.exceptions.SSLError):
-        requests.post(
-            pilot_config["endpoint"] + "/v3/auth/authenticate",
-            json={"name": "hexahive", "password": "hh-app-ci-password"},
-            verify=pilot_config["ca"],
-            timeout=5,
-        )
+    # Nginx rejects a TLS client that presents no client cert at the HTTP layer.
+    response = requests.post(
+        pilot_config["endpoint"] + "/v3/auth/authenticate",
+        json={"name": "hexahive", "password": "hh-app-ci-password"},
+        verify=pilot_config["ca"],
+        timeout=5,
+    )
+    assert response.status_code == 400
 
     client = _client(pilot_config)
     key = f"/hexahive/integration/{uuid.uuid4().hex}".encode()
@@ -136,13 +143,13 @@ def test_atomic_compare_and_append_and_idempotent_retry(pilot_config):
         "failure": [],
     }
 
-    first = client.transaction(txn)
+    first = _transaction(client, txn)
     assert first["succeeded"] is True
     assert int(first["header"]["revision"]) > 0
     assert client.get(command_key) == [command_value]
 
     # Repeating the exact compare-and-create cannot append a duplicate.
-    retry = client.transaction(txn)
+    retry = _transaction(client, txn)
     assert retry["succeeded"] is False
     assert client.get(command_key) == [command_value]
 
@@ -183,7 +190,7 @@ def test_stale_coordinator_compare_is_rejected_after_epoch_change(pilot_config):
         ],
         "failure": [],
     }
-    result = client.transaction(stale_txn)
+    result = _transaction(client, stale_txn)
     assert result["succeeded"] is False
     assert client.get(command_key) == []
 
