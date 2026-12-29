@@ -743,6 +743,97 @@ def test_live_etcd_destinations_fence_writes_at_the_commit_boundary(cluster_conf
 
 
 
+
+def test_live_membership_barrier_orchestrates_etcd_destinations_end_to_end(cluster_config, tmp_path):
+    """Run membership commit and coordinator takeover through real etcd destinations."""
+    group_id = f"etcd-destination-barrier-{uuid.uuid4().hex}"
+    adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
+    dispatcher = FencedCommandDispatcher(adapter, group_id=group_id)
+    leader = adapter.acquire_leadership(
+        "barrier-coordinator-one", expected_epoch=0, group_id=group_id
+    )
+    destinations = {
+        name: EtcdDestinationFenceStore(
+            _client(cluster_config), group_id=group_id, destination_id=name
+        )
+        for name in ("hexagon-a", "hexagon-b")
+    }
+    barrier = MultiDestinationFenceBarrier(
+        str(tmp_path / "etcd-destination-barrier.db"), destinations, group_id=group_id
+    )
+    assert barrier.install(leader) == ("hexagon-a", "hexagon-b")
+    assert barrier.is_ready(leader)
+
+    ledger = MembershipLedger(
+        str(tmp_path / "etcd-destination-membership.db"), group_id=group_id
+    )
+    revision = ledger.propose(
+        "etcd-destination-revision-1",
+        coordinator_epoch=leader.epoch,
+        active_destinations=["hexagon-a", "hexagon-b"],
+        fencing_destinations=["hexagon-a", "hexagon-b"],
+        actor="operator",
+        reason="activate etcd-backed destination stores",
+    )
+    ledger.mark_ready_from_barrier("etcd-destination-revision-1", barrier, leader)
+    committed = ledger.commit_via_dispatcher(
+        "etcd-destination-revision-1",
+        actor="guardian-review",
+        dispatcher=dispatcher,
+        barrier=barrier,
+        leader=leader,
+    )
+    assert committed["status"] == "COMMITTED"
+    assert committed["revision_hash"] == revision["revision_hash"]
+
+    for name, destination in destinations.items():
+        destination.write(
+            leader.coordinator_id, leader.epoch, f"before-takeover-{name}",
+            {"membership_revision": 1, "destination": name},
+        )
+
+    adapter.revoke_leadership(leader)
+    next_adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
+    next_dispatcher = FencedCommandDispatcher(next_adapter, group_id=group_id)
+    next_leader = next_adapter.acquire_leadership(
+        "barrier-coordinator-two", expected_epoch=leader.epoch, group_id=group_id
+    )
+
+    assert not barrier.is_ready(next_leader)
+    for name, destination in destinations.items():
+        with pytest.raises(StaleEpochError):
+            destination.write(
+                leader.coordinator_id, leader.epoch, f"stale-after-takeover-{name}",
+                {"must": "be-rejected"},
+            )
+        with pytest.raises(StaleEpochError):
+            destination.write(
+                next_leader.coordinator_id, next_leader.epoch, f"new-before-barrier-{name}",
+                {"must": "wait-for-barrier"},
+            )
+
+    assert barrier.install(next_leader) == ("hexagon-a", "hexagon-b")
+    assert barrier.is_ready(next_leader)
+    assert not barrier.is_ready(leader)
+    for name, destination in destinations.items():
+        destination.write(
+            next_leader.coordinator_id, next_leader.epoch, f"after-takeover-{name}",
+            {"membership_revision": 1, "destination": name},
+        )
+        writes = destination.writes()
+        assert [item["command_id"] for item in writes] == [
+            f"before-takeover-{name}", f"after-takeover-{name}"
+        ]
+        assert writes[0]["epoch"] == leader.epoch
+        assert writes[1]["epoch"] == next_leader.epoch
+
+    next_dispatcher.dispatch(
+        next_leader, "post-barrier-control-command", {"barrier_ready": True}
+    )
+    next_adapter.revoke_leadership(next_leader)
+
+
+
 def _docker_result(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["docker", *args], check=False, capture_output=True, text=True, timeout=15)
 
