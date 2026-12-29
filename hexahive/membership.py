@@ -227,6 +227,49 @@ class MembershipLedger:
             conn.commit()
         return self.get_revision(row["revision"])
 
+    def mark_ready_from_barrier(self, revision_id: str, barrier: object, leader: object) -> dict[str, object]:
+        """Mark READY only from a matching, fully installed destination barrier.
+
+        The barrier must expose status(epoch) and is_ready(leader). Its
+        destination IDs must exactly match this revision's fencing manifest.
+        This binds the local membership workflow to the existing barrier
+        implementation instead of trusting an arbitrary ID list.
+        """
+        from .coordination import LeaderRecord
+
+        if not isinstance(leader, LeaderRecord) or leader.group_id != self.group_id:
+            raise MembershipError("leader group does not match membership ledger")
+        if not callable(getattr(barrier, "status", None)) or not callable(
+            getattr(barrier, "is_ready", None)
+        ):
+            raise ValueError("barrier must expose status(epoch) and is_ready(leader)")
+        revision = self.get_revision_by_id(revision_id)
+        if revision["coordinator_epoch"] != leader.epoch:
+            raise MembershipError("leader epoch does not match membership revision")
+        status = barrier.status(leader.epoch)
+        if status.get("coordinator_id") != leader.coordinator_id:
+            raise MembershipError("barrier coordinator does not match leader")
+        configured = tuple(sorted(item["id"] for item in status.get("destinations", [])))
+        expected = tuple(revision["fencing_destinations"])
+        if configured != expected:
+            raise MembershipError("barrier destination set differs from revision fencing manifest")
+        if status.get("status") != "COMPLETE" or not barrier.is_ready(leader):
+            raise MembershipError("destination fencing barrier is not complete")
+        installed = tuple(sorted(
+            item["id"] for item in status["destinations"] if item.get("status") == "INSTALLED"
+        ))
+        return self.mark_ready(revision_id, installed_fencing_destinations=installed)
+
+    def get_revision_by_id(self, revision_id: str) -> dict[str, object]:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT revision FROM membership_revisions WHERE group_id=? AND revision_id=?",
+                (self.group_id, revision_id),
+            ).fetchone()
+        if row is None:
+            raise MembershipError("unknown revision")
+        return self.get_revision(row["revision"])
+
     def commit(self, revision_id: str, *, actor: str) -> dict[str, object]:
         if not isinstance(actor, str) or not actor.strip() or len(actor) > 256:
             raise ValueError("actor must be a non-empty string of at most 256 characters")
