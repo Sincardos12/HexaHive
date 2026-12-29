@@ -1,15 +1,14 @@
 """Coordinator command dispatch with an authoritative atomic fencing check.
 
-The adapter supplies leadership metadata; CoordinatorFenceStore remains the
-authoritative local commit boundary and atomically checks epoch + identity
-while appending each command.
+The coordination adapter is the single authority for leadership and command
+append. The dispatcher deliberately accepts no second store handle: passing a
+different store could split leadership state from command state.
 """
 from __future__ import annotations
 
 from typing import Any
 
 from .coordination import CoordinationAdapter, LeaderRecord
-from .fencing import CoordinatorFenceStore
 
 
 class FencedCommandDispatcher:
@@ -23,13 +22,12 @@ class FencedCommandDispatcher:
     def __init__(
         self,
         adapter: CoordinationAdapter,
-        store: CoordinatorFenceStore,
         *,
         group_id: str = "default",
     ) -> None:
-        store._validate_id(group_id, "group_id", 128)
+        if not isinstance(group_id, str) or not group_id.strip() or len(group_id) > 128:
+            raise ValueError("group_id must be a non-empty string of at most 128 characters")
         self.adapter = adapter
-        self.store = store
         self.group_id = group_id
 
     def acquire(self, coordinator_id: str) -> LeaderRecord:
