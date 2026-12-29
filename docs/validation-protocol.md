@@ -1,6 +1,6 @@
 # HexaHive validation protocol — design baseline v0.1
 
-**Status:** design specification for review and simulation. This document does not claim that distributed validation, consensus, finality, or a peer-to-peer network has been implemented.
+**Status:** design specification plus initial signed-vote evidence primitives in `hexahive/validation.py`. Vote signing and verification are implemented for a local explicit validator registry. Distributed validation, quorum decisions, consensus, finality, and peer-to-peer networking are not implemented.
 
 ## 1. Non-negotiable architecture boundaries
 
@@ -100,11 +100,12 @@ These choices must be compared using threat analysis, formal properties, simulat
 ## 9. Implementation gates
 
 1. Turn lifecycle and invariants into state-machine tests.
-2. Build deterministic validation predicates and signed vote objects.
-3. Build a local multi-HexaUnit simulator with explicit membership.
-4. Add adversarial schedules for partitions, delays, equivocation, and crashes.
-5. Compare candidate quorum protocols against the stated adversary model.
-6. Only then implement a network protocol and multi-host test harness.
-7. Publish reproducible safety, liveness, latency, throughput, and resource measurements.
+2. Extend signed vote objects with explicit validator admission, key lifecycle, and protocol-round validation.
+3. Build deterministic semantic validation predicates.
+4. Build a local multi-HexaUnit simulator with explicit membership.
+5. Add adversarial schedules for partitions, delays, equivocation, and crashes.
+6. Compare candidate quorum protocols against the stated adversary model.
+7. Only then implement a network protocol and multi-host test harness.
+8. Publish reproducible safety, liveness, latency, throughput, and resource measurements.
 
 Passing unit tests or a local simulator is not proof of production safety. Production claims require independent review and multi-host fault-injection evidence.
