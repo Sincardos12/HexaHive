@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from threading import RLock
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from .fencing import (
     CoordinatorFenceStore,
@@ -45,6 +45,11 @@ class CoordinationAdapter(Protocol):
     def assert_leader(self, record: LeaderRecord) -> None:
         """Reject unavailable, stale, or mismatched leadership metadata."""
 
+    def append_if_leader(
+        self, record: LeaderRecord, command_id: str, payload: dict[str, Any]
+    ) -> int:
+        """Atomically verify leadership and append a command at this authority."""
+
 
 class SQLiteCoordinationAdapter:
     """Adapter over the existing single-host SQLite fencing prototype.
@@ -74,6 +79,18 @@ class SQLiteCoordinationAdapter:
         if current != record:
             raise StaleEpochError("Leadership record is no longer current")
 
+    def append_if_leader(
+        self, record: LeaderRecord, command_id: str, payload: dict[str, Any]
+    ) -> int:
+        if not isinstance(record, LeaderRecord):
+            raise ValueError("record must be a LeaderRecord")
+        if record.coordinator_id is None:
+            raise StaleEpochError("A coordinator identity is required")
+        return self._store.append_command(
+            record.coordinator_id, record.epoch, command_id, payload,
+            group_id=record.group_id,
+        )
+
 
 class DeterministicFakeCoordinationAdapter:
     """Thread-safe deterministic fake for adapter contract and failure tests.
@@ -84,6 +101,8 @@ class DeterministicFakeCoordinationAdapter:
     def __init__(self) -> None:
         self._lock = RLock()
         self._leaders: dict[str, LeaderRecord] = {}
+        self._commands: dict[tuple[str, str], tuple[str, int]] = {}
+        self._next_event_id = 1
         self.available = True
 
     def _ensure_available(self) -> None:
@@ -128,3 +147,33 @@ class DeterministicFakeCoordinationAdapter:
             )
             if current != record:
                 raise StaleEpochError("Leadership record is no longer current")
+
+    def append_if_leader(
+        self, record: LeaderRecord, command_id: str, payload: dict[str, Any]
+    ) -> int:
+        import json
+
+        if not isinstance(record, LeaderRecord) or record.coordinator_id is None:
+            raise ValueError("record must identify a coordinator")
+        if not isinstance(command_id, str) or not command_id.strip() or len(command_id) > 256:
+            raise ValueError("command_id must be a non-empty string of at most 256 characters")
+        if not isinstance(payload, dict):
+            raise ValueError("payload must be a JSON object")
+        serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+        with self._lock:
+            self._ensure_available()
+            current = self._leaders.get(record.group_id, LeaderRecord(record.group_id, None, 0))
+            if current != record:
+                raise StaleEpochError("Coordinator identity or fencing epoch is not current")
+            key = (record.group_id, command_id)
+            existing = self._commands.get(key)
+            if existing is not None:
+                old_payload, old_event_id = existing
+                if old_payload != serialized:
+                    from .fencing import CommandConflictError
+                    raise CommandConflictError("command_id was already used for a different command")
+                return old_event_id
+            event_id = self._next_event_id
+            self._next_event_id += 1
+            self._commands[key] = (serialized, event_id)
+            return event_id
