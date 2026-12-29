@@ -247,7 +247,8 @@ class MembershipLedger:
         if revision["coordinator_epoch"] != leader.epoch:
             raise MembershipError("leader epoch does not match membership revision")
         status = barrier.status(leader.epoch)
-        if status.get("coordinator_id") != leader.coordinator_id:
+        barrier_coordinator = status.get("coordinator_id")
+        if barrier_coordinator is not None and barrier_coordinator != leader.coordinator_id:
             raise MembershipError("barrier coordinator does not match leader")
         configured = tuple(sorted(item["id"] for item in status.get("destinations", [])))
         expected = tuple(revision["fencing_destinations"])
