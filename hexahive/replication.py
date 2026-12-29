@@ -6,6 +6,7 @@ network replication, consensus, or a durability guarantee across independent hos
 from __future__ import annotations
 
 from dataclasses import dataclass
+import sqlite3
 from typing import Any
 
 from hexahive.core import verify_payload_hash
@@ -76,7 +77,7 @@ class ReplicatedHexagonStore:
                 else:
                     store.save(transaction_id, payload_json, payload_hash, hexagon_id)
                 acknowledgements.append(replica_id)
-            except Exception:
+            except (sqlite3.Error, OSError):
                 # A failed replica does not count toward the fixed write quorum.
                 continue
         if len(acknowledgements) < self.write_quorum:
@@ -87,24 +88,33 @@ class ReplicatedHexagonStore:
         )
 
     def get(self, transaction_id: str) -> dict[str, Any] | None:
-        valid: dict[str, Any] | None = None
+        valid_records: list[dict[str, Any]] = []
+        observed: list[tuple[HexagonStore, dict[str, Any] | None]] = []
         for store in self.replicas.values():
             try:
                 record = store.get(transaction_id)
-            except Exception:
+            except (sqlite3.Error, OSError):
                 continue
+            observed.append((store, record))
             if record and verify_payload_hash(record["payload_json"], record["payload_hash"]):
-                valid = record
-                break
-        if valid is None:
+                valid_records.append(record)
+        if not valid_records:
             return None
 
-        # Best-effort repair: restore missing/corrupt copies from verified data.
-        for store in self.replicas.values():
+        # Two different but individually hash-valid values are an unresolved conflict.
+        identities = {
+            (r["payload_json"], r["payload_hash"], r["hexagon_id"])
+            for r in valid_records
+        }
+        if len(identities) != 1:
+            return None
+        valid = valid_records[0]
+
+        # Best-effort repair is allowed only for missing or hash-corrupt copies.
+        for store, current in observed:
             try:
-                current = store.get(transaction_id)
-                if current is not None and self._same_record(
-                    current, valid["payload_json"], valid["payload_hash"], valid["hexagon_id"]
+                if current is not None and verify_payload_hash(
+                    current["payload_json"], current["payload_hash"]
                 ):
                     continue
                 if current is None:
@@ -129,6 +139,6 @@ class ReplicatedHexagonStore:
                              valid.get("network_id"), valid.get("nonce"),
                              valid.get("envelope_json"), transaction_id),
                         )
-            except Exception:
+            except (sqlite3.Error, OSError):
                 continue
         return valid
