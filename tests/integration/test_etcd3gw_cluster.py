@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 import time
 import uuid
 
@@ -10,7 +11,7 @@ import pytest
 
 from hexahive.etcd_coordination import EtcdCoordinationAdapter
 from hexahive.fencing import CommandConflictError, EpochConflictError, StaleEpochError
-from hexahive.coordination import CoordinationUnavailable, CoordinationAdapter
+from hexahive.coordination import CoordinationAdapter
 
 requests = pytest.importorskip("requests", reason="install requirements-etcd-pilot.txt for live etcd tests")
 etcd3gw_client = pytest.importorskip("etcd3gw.client", reason="install requirements-etcd-pilot.txt for live etcd tests")
