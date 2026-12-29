@@ -38,6 +38,7 @@ make_cert client "/CN=hexahive-ci-client" "clientAuth"
 
 docker run -d --name "$CONTAINER_NAME" --network host \
   -v "$CERT_DIR:/certs:ro" "$ETCD_IMAGE" \
+  etcd \
   --name=etcd0 \
   --data-dir=/tmp/etcd-data \
   --listen-client-urls="$ETCD_ENDPOINT" \
