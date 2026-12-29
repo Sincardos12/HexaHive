@@ -364,3 +364,14 @@ authority and destination-side atomic fencing for every protected external write
 - [ ] Test real server-side JWT expiry/revocation, signing-key rotation, auth policy changes, certificate rotation, backup/restore, and cluster upgrades.
 - [ ] Run security review of Nginx/edge mTLS termination, backend isolation, secret distribution, audit, and operator permissions.
 - [ ] Implement a production adapter only after independent-host conformance passes; no cloud deployment or production spend is authorized by the CI pilot.
+
+
+## etcd-backed membership integration
+
+- [x] Exercise MembershipLedger.commit_via_dispatcher with EtcdCoordinationAdapter through the live three-member cluster.
+- [x] Install coordinator epoch at multiple local destination stores using MultiDestinationFenceBarrier before membership READY.
+- [x] Commit a membership revision through the etcd command journal.
+- [x] Simulate crash after authoritative command append and before projection update; replay via CoordinationCommandConsumer.
+- [x] Verify idempotent replay of an already committed event and checkpoint advancement for the pending revision.
+- [x] Latest live etcd cluster pilot: 13 tests passed; standard CI: 189 tests passed, 2 optional integration modules skipped.
+- [~] Destination stores, barrier journal, and membership projection are still local SQLite on one CI host; distributed destination fencing and independent-host rollout remain unproven.
