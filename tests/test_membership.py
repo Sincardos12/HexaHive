@@ -121,7 +121,7 @@ def test_invalid_destination_manifests_are_rejected(tmp_path, active, fencing):
         )
 
 
-def test_aborted_revision_does_not_advance_committed_revision_number(tmp_path):
+def test_aborted_revision_remains_audited_and_revision_sequence_advances(tmp_path):
     store = ledger(tmp_path)
     store.propose(
         "aborted", coordinator_epoch=1, active_destinations=["a"],
