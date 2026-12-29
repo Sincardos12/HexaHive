@@ -120,9 +120,18 @@ The repository's standard CI also passed: 179 tests passed, 2 optional live inte
 
 The repository now includes `hexahive/etcd_coordination.py`. It implements a persistent epoch key, lease-attached leader key, atomic compare-and-set acquisition, explicit lease renewal, atomic leader-fenced command append, and idempotent retry resolution. The adapter receives an externally configured client; it does not yet manage token refresh, key custody, TLS termination, or background renewal scheduling.
 
-The three-member CI pilot was extended to exercise the adapter through FencedCommandDispatcher and to verify JWT token refresh. The latest live run completed successfully with 12 tests passed, including adapter claim/renew/append, duplicate idempotency, payload conflict, stale-epoch rejection, concurrent claim races, proactive JWT refresh, and fail-closed behavior on invalid credentials. The token-refresh test forces an early refresh using a deliberately short local TTL; it does not wait for or prove server-side token expiration. The standard repository CI completed with 186 tests passed and 2 optional live integration modules skipped in the default job.
+The three-member CI pilot was extended to exercise the adapter through FencedCommandDispatcher and to verify JWT token refresh. The latest live run completed successfully with 12 tests passed, including adapter claim/renew/append, duplicate idempotency, payload conflict, stale-epoch rejection, concurrent claim races, command-journal paging, durable consumer checkpoints, proactive JWT refresh, and fail-closed behavior on invalid credentials. The token-refresh test forces an early refresh using a deliberately short local TTL; it does not wait for or prove server-side token expiration. The standard repository CI completed with 189 tests passed and 2 optional live integration modules skipped in the default job.
 
 
 ## JWT session helper
 
 The optional module `hexahive/etcd_auth.py` now provides `EtcdJWTSession`. It authenticates through the etcd v3 gateway, attaches the raw Authorization token, refreshes before a configured local deadline using monotonic time, and blocks requests if refresh fails. It retries one 401 after re-authentication but does not retry permission-denied responses. The helper keeps credentials only in process memory; production must provide them from an approved secret manager and must test real token expiry/revocation, auth policy changes, and JWT key rotation. It is not added to core application dependencies.
+
+
+## Command journal replay and checkpoints
+
+The coordination protocol and etcd adapter now expose bounded `read_commands`, `read_checkpoint`, and monotonic `acknowledge_checkpoint` operations. The etcd journal uses each immutable command key's create revision as the event cursor; reads are sorted by create revision and resume using a minimum modification revision. Checkpoints are stored per consumer and group, advance through compare-and-set, and are accepted only for an event revision that exists in that group's command prefix.
+
+`CoordinationCommandConsumer` provides at-least-once processing: it acknowledges each event only after the handler returns successfully. Handlers must be idempotent because a crash after a side effect but before checkpoint acknowledgement can redeliver the event. The live three-member cluster test verifies command replay, checkpoint persistence, and that a second run does not repeat acknowledged events.
+
+The current journal retains command keys indefinitely. A production retention, archive, backup, and bounded-storage policy is still required; etcd is not intended to be treated as an unbounded event archive.
