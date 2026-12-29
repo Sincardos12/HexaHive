@@ -53,3 +53,6 @@ The SQLite store adds the optional idempotency-key column using a backward-compa
 `hexahive/process_transport.py` exposes the local vote service over a bounded threaded TCP listener. The default bind address is loopback only; message size, worker count, and socket timeouts are bounded. The wire parser requires strict UTF-8, a single JSON object, unique object keys, and finite JSON numbers. Malformed requests are rejected before reaching the validation journal. This is defense-in-depth for the local integration harness, not a production network edge.
 
 The current TCP tests use independent spawned Python processes on one host. They verify signed-vote exchange and rejection of malformed input, but they do not establish host-to-host communication, peer discovery, TLS, mutual authentication, rate limiting, distributed membership, or coordinator failover.
+
+
+Coordinator redundancy, lease semantics, fencing, failover states, and recovery requirements are specified as a design proposal in [coordinator-failover-design.md](coordinator-failover-design.md). This is not yet implemented; production failover requires an authoritative fencing boundary and a consensus-backed coordination substrate.
