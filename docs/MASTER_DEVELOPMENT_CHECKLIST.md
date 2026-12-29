@@ -280,3 +280,11 @@ the authoritative state store or consensus state machine.
 - [x] Verify membership projection consumer resumes from durable checkpoint after a new consumer instance starts.
 - [x] Verify projection reads are bounded by configured page size and repeated processing does not duplicate COMMITTED audit events.
 - [~] At-least-once replay is proven only with local SQLite stores; cross-host durable checkpoints and consensus-backed log replay remain release gates.
+
+
+## Coordinator and membership crash-recovery injection
+
+- [x] Inject a destination installation failure and verify the barrier remains fail-closed until a successful retry.
+- [x] Inject a crash after membership projection but before consumer checkpoint; verify redelivery is idempotent and audit remains singular.
+- [x] Verify an authorized command appended before takeover remains replayable after the new coordinator epoch is acquired.
+- [~] Fault injection currently uses deterministic exceptions and same-host SQLite stores; hard process termination, power-loss, independent-host partitions, and consensus-backed log recovery remain release gates.
