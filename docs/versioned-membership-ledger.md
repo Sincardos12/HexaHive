@@ -51,3 +51,19 @@ The local READY path is now connected to `MultiDestinationFenceBarrier`
 status. Remaining gates are crash/partition recovery, stronger authenticated
 operator evidence, a consensus-backed membership authority, and multi-host
 testing.
+
+
+## Live-barrier commit guard
+
+A READY record is not a permanent leadership lease. A newer coordinator epoch
+can fence the old coordinator after a revision becomes READY but before it is
+committed. For that reason, the guarded `commit_from_barrier` path re-reads
+the live barrier and authoritative destination fences immediately before the
+membership commit. A stale or unreachable barrier fails closed. The lower-level
+`commit` method is retained for isolated ledger tests and must not be used as
+the production authorization boundary.
+
+The barrier's readiness check now compares every destination's current
+`(epoch, coordinator_id)` with the requested leader, in addition to checking
+the durable acknowledgement journal. This prevents a delayed old acknowledgement
+from making an obsolete epoch appear ready after a newer epoch has taken over.
