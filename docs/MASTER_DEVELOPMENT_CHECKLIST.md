@@ -156,3 +156,13 @@ The adapter's `assert_leader` method is an advisory metadata check. It is not
 safe as a standalone authorization check before an unrelated write. Production
 state changes must carry a fencing epoch to, and be rejected atomically by,
 the authoritative state store or consensus state machine.
+
+
+## Latest development checkpoint — fenced dispatch integration
+
+- [x] Add a coordinator dispatcher that composes the coordination adapter with the authoritative local fence store.
+- [x] Keep the final epoch + coordinator identity check atomic with command-journal insertion.
+- [x] Test successful dispatch, stale coordinator rejection after takeover, unavailable coordination fail-closed behavior, and group mismatch rejection.
+- [~] Local SQLite boundary only; other authoritative stores and external side effects still require their own fencing/idempotency guarantees.
+- [ ] Integrate a real consensus-backed coordination substrate.
+- [ ] Validate fencing across independent hosts, network partitions, and stale process resumption.
