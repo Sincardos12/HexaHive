@@ -68,7 +68,7 @@ A pilot adapter should use a single etcd transaction to compare the leader key's
 
 The etcd v3.7 KV API documents strict serializability and atomic transactions. Watch operations are not linearizable, so watches may wake consumers but cannot be the source of truth; recovery uses a linearizable range read from a durable revision/cursor. Timeouts and connection loss after a transaction create an unknown outcome; retry the same group/command ID and canonical payload to resolve idempotently.
 
-The current official integrations list identifies the Go `etcd/client/v3` as the maintained official client. Python clients listed by etcd are third-party. The language/client choice remains open until maintenance, API compatibility, and security support are assessed.
+The official integrations list identifies Go `etcd/client/v3` as the maintained etcd client. OpenStack's Python `etcd3gw` 2.8.0 is a recently released third-party client for the v3 gateway and is the first Python compatibility-spike candidate. Its RBAC token handling, mTLS behavior, transaction request support, and lease refresh semantics must be verified before adoption; use the official Go client if any critical behavior is unclear. See `docs/etcd-client-compatibility.md`.
 
 Before implementation, provisionally target etcd v3.7.5 (release listed on 2026-12-29) and verify exact transaction, lease, watch, compaction, authentication, and client-library semantics against that release's official documentation. Recheck the latest supported patch and security advisories immediately before pilot setup. Do not rely on this design text as a substitute for version-specific verification.
 
@@ -188,3 +188,8 @@ Official references:
 - https://etcd.io/docs/v3.7/op-guide/authentication/rbac/
 - https://etcd.io/docs/v3.7/integrations/
 - https://go.etcd.io/etcd/client/v3
+
+
+## Client compatibility decision gate
+
+The Python-first candidate is OpenStack `etcd3gw==2.8.0` (released 2026-11-23, Python >=3.11). It must pass an isolated v3.7.5 compatibility spike for atomic compare-and-append, lease renewal/expiry, mTLS, RBAC authentication, timeout ambiguity, and quorum-loss fail-closed behavior before a runtime dependency is added. The official Go `etcd/client/v3` remains the fallback. See `docs/etcd-client-compatibility.md` for the evaluation matrix. No client has been installed or selected.
