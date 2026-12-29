@@ -134,3 +134,44 @@ def test_command_journal_rejects_invalid_pagination(after_event_id, limit, tmp_p
     store = CoordinatorFenceStore(str(tmp_path / "fence.db"))
     with pytest.raises(ValueError):
         store.commands(after_event_id=after_event_id, limit=limit)
+
+
+
+def test_consumer_checkpoint_persists_and_only_moves_forward(tmp_path):
+    path = str(tmp_path / "fence.db")
+    store = CoordinatorFenceStore(path)
+    epoch = store.claim("coord-a", expected_epoch=0)
+    first = store.append_command("coord-a", epoch, "cmd-1", {"n": 1})
+    second = store.append_command("coord-a", epoch, "cmd-2", {"n": 2})
+
+    assert store.checkpoint("worker-a") == 0
+    assert store.acknowledge("worker-a", second) == second
+    assert store.acknowledge("worker-a", first) == second
+    assert CoordinatorFenceStore(path).checkpoint("worker-a") == second
+
+
+def test_consumer_checkpoint_rejects_unknown_or_other_group_event(tmp_path):
+    store = CoordinatorFenceStore(str(tmp_path / "fence.db"))
+    epoch = store.claim("coord-a", expected_epoch=0, group_id="alpha")
+    event_id = store.append_command(
+        "coord-a", epoch, "cmd-1", {"n": 1}, group_id="alpha"
+    )
+    with pytest.raises(ValueError):
+        store.acknowledge("worker-a", event_id, group_id="beta")
+    with pytest.raises(ValueError):
+        store.acknowledge("worker-a", 999)
+
+
+def test_consumer_checkpoint_rejects_invalid_values(tmp_path):
+    store = CoordinatorFenceStore(str(tmp_path / "fence.db"))
+    with pytest.raises(ValueError):
+        store.checkpoint("")
+    with pytest.raises(ValueError):
+        store.acknowledge("worker-a", True)
+    with pytest.raises(ValueError):
+        store.acknowledge("worker-a", 0)
+
+
+def test_plain_in_memory_database_is_rejected_explicitly():
+    with pytest.raises(ValueError, match="file-backed"):
+        CoordinatorFenceStore(":memory:")
