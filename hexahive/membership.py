@@ -1,0 +1,322 @@
+"""Versioned, auditable destination-membership revisions (local prototype).
+
+The ledger separates destinations eligible for new routing (active) from all
+destinations that must participate in coordinator fencing. A revision can be
+committed only after the caller supplies the complete installed fencing set.
+This SQLite ledger is not distributed consensus and its caller-supplied
+installation evidence must be backed by the authoritative destination stores.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from typing import Iterable
+
+
+GENESIS_HASH = "0" * 64
+REVISION_STATES = {"PREPARING", "READY", "COMMITTED", "ABORTED"}
+
+
+class MembershipError(RuntimeError):
+    """Invalid or unsafe membership transition."""
+
+
+class MembershipLedger:
+    """Persistent local membership revision and append-only audit ledger."""
+
+    def __init__(self, database_path: str, *, group_id: str = "default") -> None:
+        if database_path == ":memory:":
+            raise ValueError("membership ledger must be file-backed")
+        if not isinstance(group_id, str) or not group_id.strip() or len(group_id) > 128:
+            raise ValueError("group_id must be a non-empty string of at most 128 characters")
+        self.database_path = database_path
+        self.group_id = group_id
+        Path(database_path).parent.mkdir(parents=True, exist_ok=True)
+        with closing(self._connect()) as conn:
+            conn.executescript("""
+                CREATE TABLE IF NOT EXISTS membership_revisions (
+                    group_id TEXT NOT NULL,
+                    revision INTEGER NOT NULL,
+                    revision_id TEXT NOT NULL,
+                    coordinator_epoch INTEGER NOT NULL,
+                    active_json TEXT NOT NULL,
+                    fencing_json TEXT NOT NULL,
+                    previous_hash TEXT NOT NULL,
+                    revision_hash TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    PRIMARY KEY(group_id, revision),
+                    UNIQUE(group_id, revision_id)
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS one_pending_membership_revision
+                    ON membership_revisions(group_id)
+                    WHERE status IN ('PREPARING', 'READY');
+                CREATE TABLE IF NOT EXISTS membership_audit (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    group_id TEXT NOT NULL,
+                    revision INTEGER NOT NULL,
+                    event_type TEXT NOT NULL,
+                    event_json TEXT NOT NULL,
+                    previous_event_hash TEXT NOT NULL,
+                    event_hash TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    FOREIGN KEY(group_id, revision)
+                        REFERENCES membership_revisions(group_id, revision)
+                );
+                CREATE TRIGGER IF NOT EXISTS membership_audit_no_update
+                    BEFORE UPDATE ON membership_audit
+                    BEGIN SELECT RAISE(ABORT, 'membership audit is append-only'); END;
+                CREATE TRIGGER IF NOT EXISTS membership_audit_no_delete
+                    BEFORE DELETE ON membership_audit
+                    BEGIN SELECT RAISE(ABORT, 'membership audit is append-only'); END;
+            """)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.database_path, timeout=15, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 15000")
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+
+    @staticmethod
+    def _ids(values: Iterable[str], field: str) -> tuple[str, ...]:
+        if isinstance(values, (str, bytes)):
+            raise ValueError(f"{field} must be a collection of destination IDs")
+        try:
+            result = tuple(values)
+        except TypeError as exc:
+            raise ValueError(f"{field} must be iterable") from exc
+        if any(not isinstance(x, str) or not x.strip() or len(x) > 256 for x in result):
+            raise ValueError(f"{field} must contain non-empty destination IDs of at most 256 characters")
+        if len(set(result)) != len(result):
+            raise ValueError(f"{field} contains duplicate destination IDs")
+        return tuple(sorted(result))
+
+    @staticmethod
+    def _json(value: object) -> str:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+
+    def _append_event(
+        self, conn: sqlite3.Connection, revision: int, event_type: str, details: dict[str, object]
+    ) -> None:
+        previous = conn.execute(
+            "SELECT event_hash FROM membership_audit WHERE group_id=? ORDER BY event_id DESC LIMIT 1",
+            (self.group_id,),
+        ).fetchone()
+        previous_hash = previous["event_hash"] if previous else GENESIS_HASH
+        event_json = self._json({"type": event_type, "details": details})
+        event_hash = hashlib.sha256(
+            (previous_hash + event_json).encode("utf-8")
+        ).hexdigest()
+        conn.execute(
+            "INSERT INTO membership_audit(group_id, revision, event_type, event_json, "
+            "previous_event_hash, event_hash) VALUES (?, ?, ?, ?, ?, ?)",
+            (self.group_id, revision, event_type, event_json, previous_hash, event_hash),
+        )
+
+    def _latest_committed(self, conn: sqlite3.Connection) -> sqlite3.Row | None:
+        return conn.execute(
+            "SELECT revision, revision_hash, active_json, fencing_json "
+            "FROM membership_revisions WHERE group_id=? AND status='COMMITTED' "
+            "ORDER BY revision DESC LIMIT 1",
+            (self.group_id,),
+        ).fetchone()
+
+    def propose(
+        self,
+        revision_id: str,
+        *,
+        coordinator_epoch: int,
+        active_destinations: Iterable[str],
+        fencing_destinations: Iterable[str],
+        actor: str,
+        reason: str,
+    ) -> dict[str, object]:
+        if not isinstance(revision_id, str) or not revision_id.strip() or len(revision_id) > 128:
+            raise ValueError("revision_id must be a non-empty string of at most 128 characters")
+        if isinstance(coordinator_epoch, bool) or not isinstance(coordinator_epoch, int) or coordinator_epoch < 1:
+            raise ValueError("coordinator_epoch must be a positive integer")
+        if not isinstance(actor, str) or not actor.strip() or len(actor) > 256:
+            raise ValueError("actor must be a non-empty string of at most 256 characters")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
+            raise ValueError("reason must be a non-empty string of at most 2000 characters")
+        active = self._ids(active_destinations, "active_destinations")
+        fencing = self._ids(fencing_destinations, "fencing_destinations")
+        if not active:
+            raise ValueError("at least one active destination is required")
+        if not set(active).issubset(fencing):
+            raise ValueError("every active destination must be a fencing participant")
+
+        active_json, fencing_json = self._json(active), self._json(fencing)
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            pending = conn.execute(
+                "SELECT revision_id FROM membership_revisions WHERE group_id=? "
+                "AND status IN ('PREPARING','READY')", (self.group_id,)
+            ).fetchone()
+            if pending:
+                conn.rollback()
+                raise MembershipError("another membership revision is still pending")
+            latest = self._latest_committed(conn)
+            revision = (latest["revision"] if latest else 0) + 1
+            previous_hash = latest["revision_hash"] if latest else GENESIS_HASH
+            if latest is not None and coordinator_epoch < 1:
+                conn.rollback()
+                raise MembershipError("invalid coordinator epoch")
+            material = {
+                "group_id": self.group_id, "revision": revision, "revision_id": revision_id,
+                "coordinator_epoch": coordinator_epoch, "active": active,
+                "fencing": fencing, "previous_hash": previous_hash,
+                "actor": actor, "reason": reason,
+            }
+            revision_hash = hashlib.sha256(self._json(material).encode("utf-8")).hexdigest()
+            try:
+                conn.execute(
+                    "INSERT INTO membership_revisions(group_id, revision, revision_id, "
+                    "coordinator_epoch, active_json, fencing_json, previous_hash, "
+                    "revision_hash, actor, reason, status) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREPARING')",
+                    (self.group_id, revision, revision_id, coordinator_epoch, active_json,
+                     fencing_json, previous_hash, revision_hash, actor, reason),
+                )
+            except sqlite3.IntegrityError as exc:
+                conn.rollback()
+                raise MembershipError("revision ID already exists or another revision is pending") from exc
+            self._append_event(conn, revision, "PROPOSED", material)
+            conn.commit()
+        return self.get_revision(revision)
+
+    def mark_ready(self, revision_id: str, *, installed_fencing_destinations: Iterable[str]) -> dict[str, object]:
+        installed = self._ids(installed_fencing_destinations, "installed_fencing_destinations")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT revision, fencing_json, status FROM membership_revisions "
+                "WHERE group_id=? AND revision_id=?", (self.group_id, revision_id)
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                raise MembershipError("unknown revision")
+            expected = tuple(json.loads(row["fencing_json"]))
+            if row["status"] == "READY":
+                if installed != expected:
+                    conn.rollback()
+                    raise MembershipError("installed fencing set differs from revision manifest")
+                conn.commit()
+                return self.get_revision(row["revision"])
+            if row["status"] != "PREPARING":
+                conn.rollback()
+                raise MembershipError("only a PREPARING revision can become READY")
+            if installed != expected:
+                conn.rollback()
+                raise MembershipError("all and only fencing participants must install the epoch")
+            conn.execute(
+                "UPDATE membership_revisions SET status='READY' WHERE group_id=? AND revision=?",
+                (self.group_id, row["revision"]),
+            )
+            self._append_event(conn, row["revision"], "READY", {"installed_fencing_destinations": installed})
+            conn.commit()
+        return self.get_revision(row["revision"])
+
+    def commit(self, revision_id: str, *, actor: str) -> dict[str, object]:
+        if not isinstance(actor, str) or not actor.strip() or len(actor) > 256:
+            raise ValueError("actor must be a non-empty string of at most 256 characters")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT revision, revision_hash, status FROM membership_revisions "
+                "WHERE group_id=? AND revision_id=?", (self.group_id, revision_id)
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                raise MembershipError("unknown revision")
+            if row["status"] != "READY":
+                conn.rollback()
+                raise MembershipError("revision cannot commit before the fencing barrier is READY")
+            conn.execute(
+                "UPDATE membership_revisions SET status='COMMITTED' WHERE group_id=? AND revision=?",
+                (self.group_id, row["revision"]),
+            )
+            self._append_event(conn, row["revision"], "COMMITTED", {
+                "actor": actor, "revision_hash": row["revision_hash"]
+            })
+            conn.commit()
+        return self.get_revision(row["revision"])
+
+    def abort(self, revision_id: str, *, actor: str, reason: str) -> dict[str, object]:
+        if not isinstance(actor, str) or not actor.strip() or len(actor) > 256:
+            raise ValueError("actor must be a non-empty string of at most 256 characters")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
+            raise ValueError("reason must be a non-empty string of at most 2000 characters")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT revision, status FROM membership_revisions "
+                "WHERE group_id=? AND revision_id=?", (self.group_id, revision_id)
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                raise MembershipError("unknown revision")
+            if row["status"] not in {"PREPARING", "READY"}:
+                conn.rollback()
+                raise MembershipError("only a pending revision can be aborted")
+            conn.execute(
+                "UPDATE membership_revisions SET status='ABORTED' WHERE group_id=? AND revision=?",
+                (self.group_id, row["revision"]),
+            )
+            self._append_event(conn, row["revision"], "ABORTED", {"actor": actor, "reason": reason})
+            conn.commit()
+        return self.get_revision(row["revision"])
+
+    def get_revision(self, revision: int) -> dict[str, object]:
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM membership_revisions WHERE group_id=? AND revision=?",
+                (self.group_id, revision),
+            ).fetchone()
+        if row is None:
+            raise MembershipError("unknown revision")
+        return {
+            "group_id": row["group_id"], "revision": row["revision"],
+            "revision_id": row["revision_id"], "coordinator_epoch": row["coordinator_epoch"],
+            "active_destinations": json.loads(row["active_json"]),
+            "fencing_destinations": json.loads(row["fencing_json"]),
+            "previous_hash": row["previous_hash"], "revision_hash": row["revision_hash"],
+            "actor": row["actor"], "reason": row["reason"], "status": row["status"],
+            "created_at": row["created_at"],
+        }
+
+    def current(self) -> dict[str, object] | None:
+        with closing(self._connect()) as conn:
+            row = self._latest_committed(conn)
+        return self.get_revision(row["revision"]) if row else None
+
+    def audit_events(self) -> list[dict[str, object]]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT event_id, revision, event_type, event_json, previous_event_hash, "
+                "event_hash, created_at FROM membership_audit WHERE group_id=? ORDER BY event_id",
+                (self.group_id,),
+            ).fetchall()
+        return [{
+            "event_id": r["event_id"], "revision": r["revision"],
+            "event_type": r["event_type"], "event": json.loads(r["event_json"]),
+            "previous_event_hash": r["previous_event_hash"],
+            "event_hash": r["event_hash"], "created_at": r["created_at"],
+        } for r in rows]
+
+    def verify_audit_chain(self) -> bool:
+        previous = GENESIS_HASH
+        for event in self.audit_events():
+            expected = hashlib.sha256(
+                (previous + self._json(event["event"])).encode("utf-8")
+            ).hexdigest()
+            if event["previous_event_hash"] != previous or event["event_hash"] != expected:
+                return False
+            previous = event["event_hash"]
+        return True
