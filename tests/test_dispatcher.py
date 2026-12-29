@@ -73,3 +73,13 @@ def test_dispatcher_validates_group_without_secondary_store(tmp_path):
     )
     with pytest.raises(ValueError, match="group_id"):
         FencedCommandDispatcher(adapter, group_id="")
+
+
+def test_dispatcher_renews_active_leadership(tmp_path):
+    adapter = SQLiteCoordinationAdapter(
+        CoordinatorFenceStore(str(tmp_path / "renew.db"))
+    )
+    dispatcher = FencedCommandDispatcher(adapter)
+    leader = dispatcher.acquire("coord-renew")
+    dispatcher.renew(leader)
+    assert dispatcher.dispatch(leader, "renewed-command", {"ok": True}) == 1
