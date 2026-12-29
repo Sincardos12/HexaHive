@@ -33,7 +33,7 @@ The authority's native revision/term is recorded for diagnostics, but HexaHive's
 
 ## 4. Adapter contract
 
-The existing CoordinationAdapter.assert_leader() is advisory and cannot authorize a separate database write. The production boundary must add an atomic command-journal operation, conceptually:
+The existing CoordinationAdapter.assert_leader() is advisory and cannot authorize a separate database write. The local Python contract now includes an atomic command-journal operation, conceptually:
 
     append_if_leader(leader_record, command_id, canonical_payload) -> CommandReceipt
 
@@ -42,6 +42,12 @@ The implementation must atomically:
 - verify leadership lease is still valid under the authority's semantics;
 - check idempotency/conflict for command ID;
 - append the command and return its stable receipt.
+
+The local `CoordinationAdapter` now exposes `append_if_leader`; its SQLite
+implementation delegates to one local SQLite transaction and the deterministic
+fake supplies a lock-protected unit-test equivalent. The dispatcher accepts
+only this adapter, avoiding a second independently configured store handle.
+These are local conformance checks, not a distributed lease or consensus proof.
 
 The contract also needs:
 - read_leader(group_id, consistency="linearizable")
@@ -144,3 +150,18 @@ The repository currently has a local SQLite fencing store, local coordination ad
 The Python adapter contract now includes `append_if_leader(leader_record, command_id, payload)`. The local SQLite adapter delegates this operation to the existing SQLite fence store, where leader identity and epoch are checked in the same transaction as command insertion. The deterministic fake implements a lock-protected equivalent for unit tests, including command-ID conflict handling and epoch binding. The dispatcher now calls this single adapter operation rather than performing an advisory assertion followed by a separate append.
 
 This closes the interface gap in the local prototype; it does not make the fake or SQLite adapter distributed. A future etcd adapter must implement the operation with a single linearizable transaction in the etcd authority. Destination-side fencing remains required for mutations in external stores.
+
+
+## Implementation checkpoint — adapter contract and race tests
+
+- [x] Add `append_if_leader` to the typed coordination adapter protocol.
+- [x] Implement the local SQLite adapter operation through the atomic fenced command journal.
+- [x] Implement deterministic fake behavior for idempotency, payload conflicts, and epoch binding.
+- [x] Make the dispatcher use one adapter as its sole coordination and command authority.
+- [x] Add tests for stale-epoch rejection, command retries/conflicts, and command-ID reuse across epochs.
+- [x] Race an old coordinator append against a new leadership acquisition; the old append is either ordered before takeover or rejected, and is always rejected on a later stale retry.
+- [ ] Implement and test the equivalent operation against a real multi-member consensus service.
+
+The local CI suite validates the above code paths. It does not validate Raft,
+lease expiry, quorum-loss behavior, independent-host partitions, or production
+availability. The etcd pilot remains a separate, unstarted infrastructure gate.
