@@ -102,11 +102,11 @@ EOF
 sudo nginx -c "$CERT_DIR/nginx.conf" -p "$CERT_DIR/nginx-prefix"
 
 etcdctl_pilot() {
-  docker exec "${NODES[0]}" etcdctl --endpoints="$ETCD_ENDPOINTS" "$@"
+  docker exec "${NODES[0]}" etcdctl --dial-timeout=2s --command-timeout=3s --endpoints="$ETCD_ENDPOINTS" "$@"
 }
 
 ready=0
-for attempt in $(seq 1 90); do
+for attempt in $(seq 1 45); do
   if etcdctl_pilot endpoint health >/dev/null 2>&1; then
     ready=1
     break
