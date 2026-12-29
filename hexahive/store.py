@@ -30,6 +30,12 @@ class HexagonStore:
                 conn.execute(
                     "ALTER TABLE transactions ADD COLUMN idempotency_key TEXT"
                 )
+            # ALTER TABLE cannot add a UNIQUE constraint; this index gives legacy
+            # databases the same duplicate-key protection as fresh installations.
+            conn.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_idempotency_key
+                ON transactions(idempotency_key)
+            """)
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_transactions_hexagon
                 ON transactions(hexagon_id)
