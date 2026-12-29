@@ -15,6 +15,19 @@ from hexahive.validation import VoteError
 from hexahive.validation_service import ValidationService
 
 
+def _reject_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_non_finite(value: str):
+    raise ValueError(f"Non-finite JSON number is not allowed: {value}")
+
+
 class _VoteHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         coordinator = self.server.coordinator  # type: ignore[attr-defined]
@@ -25,12 +38,13 @@ class _VoteHandler(socketserver.StreamRequestHandler):
             self._reply({"status": "REJECTED", "reason": "Message too large or incomplete"})
             return
         try:
-            message = json.loads(line)
+            decoded = line[:-1].decode("utf-8", errors="strict")
+            message = json.loads(decoded, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_non_finite)
             if not isinstance(message, dict):
                 raise ValueError("Message must be a JSON object")
             outcome = coordinator.service.submit(message)
             self._reply({"status": "ACCEPTED", "outcome": outcome})
-        except (ValueError, TypeError, json.JSONDecodeError, VoteError) as exc:
+        except (ValueError, TypeError, UnicodeError, json.JSONDecodeError, VoteError) as exc:
             self._reply({"status": "REJECTED", "reason": str(exc)})
 
     def _reply(self, response: dict[str, Any]) -> None:
