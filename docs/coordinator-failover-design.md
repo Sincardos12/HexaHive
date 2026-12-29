@@ -104,3 +104,17 @@ Guardian and Coordinator capacity must not be automatically scaled down. Capacit
 ## Explicit non-claims
 
 This proposal does not implement leader election, distributed locking, Raft, BFT, transaction finality, split-brain prevention in a running cluster, or high availability. The current SQLite journal and local TCP harness are not a production authority or distributed coordination system.
+
+
+## Local fencing prototype (implemented, not production failover)
+
+A first local implementation now exists in `hexahive/fencing.py`. It uses a single SQLite database and `BEGIN IMMEDIATE` transactions to:
+- compare-and-increment a coordinator epoch from an explicitly supplied expected epoch;
+- ensure simultaneous candidates using the same expected epoch cannot both claim it;
+- atomically check the current coordinator identity and epoch in the same database transaction that appends a protected command;
+- reject stale coordinator writes after a newer epoch is claimed;
+- make command retries idempotent and reject reuse of a command ID with a different payload.
+
+This is deliberately **not** a time-based lease and does not automatically detect a dead coordinator. A takeover requires an operator or a future trusted coordination adapter to authorize the next expected epoch. It is also not multi-host: every writer must use the same authoritative SQLite database, which is not an acceptable production distributed-storage design. The prototype demonstrates the fencing invariant at one local serialization boundary only.
+
+The automated tests cover restart persistence, compare-and-set contention, stale-writer rejection, idempotent retries, conflicting command IDs, and non-finite JSON rejection. Passing these tests would validate only this local implementation.
