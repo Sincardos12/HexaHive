@@ -9,8 +9,8 @@ import uuid
 from typing import Any, Callable
 
 import rfc8785
-from fastapi import FastAPI, HTTPException, Query, Response
-from pydantic import BaseModel, Field
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .core import IntakeUnit, RoutingUnit, verify_payload_hash
 from .security import EnvelopeError, LocalKeyRegistry, verify_envelope
@@ -25,12 +25,14 @@ class TransactionRequest(BaseModel):
 
 
 class SignedTransactionRequest(BaseModel):
-    schema_version: int
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: int = Field(strict=True)
     network_id: str = Field(..., min_length=1, max_length=128)
     sender_key_id: str = Field(..., min_length=64, max_length=64)
     nonce: str = Field(..., min_length=43, max_length=43)
-    issued_at: int
-    expires_at: int
+    issued_at: int = Field(strict=True)
+    expires_at: int = Field(strict=True)
     payload: dict[str, Any]
     signature: str = Field(..., min_length=86, max_length=86)
 
@@ -91,8 +93,32 @@ def create_app(
             raise HTTPException(status_code=409, detail="Transaction conflicts with stored data")
 
     @app.post("/signed-transactions", status_code=201)
-    def submit_signed_transaction(request: SignedTransactionRequest) -> dict[str, Any]:
-        envelope = request.model_dump()
+    async def submit_signed_transaction(request: Request) -> dict[str, Any]:
+        raw_body = await request.body()
+        if len(raw_body) > MAX_PAYLOAD_BYTES + 16 * 1024:
+            raise HTTPException(status_code=413, detail="Signed envelope exceeds request size limit")
+
+        def reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            parsed: dict[str, Any] = {}
+            for key, value in pairs:
+                if key in parsed:
+                    raise ValueError("Duplicate JSON object key")
+                parsed[key] = value
+            return parsed
+
+        def reject_non_finite(value: str) -> None:
+            raise ValueError(f"Non-standard JSON numeric constant: {value}")
+
+        try:
+            parsed_body = json.loads(
+                raw_body,
+                object_pairs_hook=reject_duplicate_keys,
+                parse_constant=reject_non_finite,
+            )
+            validated = SignedTransactionRequest.model_validate(parsed_body)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError, ValidationError) as exc:
+            raise HTTPException(status_code=422, detail="Malformed or ambiguous signed envelope JSON") from exc
+        envelope = validated.model_dump()
         try:
             trusted = verify_envelope(
                 envelope, registry, network_id=active_network,
