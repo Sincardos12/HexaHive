@@ -144,22 +144,40 @@ class EtcdDestinationFenceStore:
             "group_id": self.group_id,
             "payload": payload,
         }).encode("utf-8")
+        _, leader_key, _ = self._authority._keys(self.group_id)
         for _ in range(4):
+            # Read the lease-bound global leader record, then compare that exact
+            # value in the same transaction as the destination write. The
+            # compare closes the read/commit race if leadership changes.
+            current_leader = self._authority.read_leader(self.group_id)
+            if (
+                current_leader.coordinator_id != coordinator_id
+                or current_leader.epoch != epoch
+            ):
+                raise StaleEpochError("destination rejected a coordinator that is no longer globally active")
+            leader_value = self._authority._leader_value(current_leader)
+            comparisons = [
+                {
+                    "key": self._authority._b64(leader_key),
+                    "target": "VALUE",
+                    "result": "EQUAL",
+                    "value": self._authority._b64(leader_value),
+                },
+                {
+                    "key": self._authority._b64(self._fence_key),
+                    "target": "VALUE",
+                    "result": "EQUAL",
+                    "value": self._authority._b64(expected_fence),
+                },
+                {
+                    "key": self._authority._b64(write_key),
+                    "target": "CREATE",
+                    "result": "EQUAL",
+                    "create_revision": 0,
+                },
+            ]
             result = self._authority._transaction({
-                "compare": [
-                    {
-                        "key": self._authority._b64(self._fence_key),
-                        "target": "VALUE",
-                        "result": "EQUAL",
-                        "value": self._authority._b64(expected_fence),
-                    },
-                    {
-                        "key": self._authority._b64(write_key),
-                        "target": "CREATE",
-                        "result": "EQUAL",
-                        "create_revision": 0,
-                    },
-                ],
+                "compare": comparisons,
                 "success": [{"request_put": {
                     "key": self._authority._b64(write_key),
                     "value": self._authority._b64(serialized),
@@ -173,14 +191,26 @@ class EtcdDestinationFenceStore:
                     from .etcd_coordination import CoordinationUnavailable
                     raise CoordinationUnavailable("etcd omitted destination write revision") from exc
 
-            # Resolve stale fencing separately from an idempotent retry.
+            # If leadership changed after the read, reject even if this
+            # destination has not yet received the new barrier epoch.
+            current_after = self._authority.read_leader(self.group_id)
+            if current_after != current_leader:
+                raise StaleEpochError("destination write raced coordinator takeover")
             fence_check = self._authority._transaction({
-                "compare": [{
-                    "key": self._authority._b64(self._fence_key),
-                    "target": "VALUE",
-                    "result": "EQUAL",
-                    "value": self._authority._b64(expected_fence),
-                }],
+                "compare": [
+                    {
+                        "key": self._authority._b64(leader_key),
+                        "target": "VALUE",
+                        "result": "EQUAL",
+                        "value": self._authority._b64(leader_value),
+                    },
+                    {
+                        "key": self._authority._b64(self._fence_key),
+                        "target": "VALUE",
+                        "result": "EQUAL",
+                        "value": self._authority._b64(expected_fence),
+                    },
+                ],
                 "success": [{"request_range": {
                     "key": self._authority._b64(write_key)
                 }}],
