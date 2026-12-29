@@ -24,6 +24,10 @@ The idempotency key is a retry-safety mechanism, **not replay protection or send
 
 It does not prove decentralization, scalability, fault tolerance, transaction finality, consensus safety, or throughput under distributed load. No TPS figure should be inferred from local unit tests. SHA-256 is not encryption and a privileged database operator can alter both payload and hash.
 
+## Local replica storage prototype
+
+`hexahive/replication.py` provides a fixed local replica set over separate SQLite database files. Writes require an explicit acknowledgement threshold. Reads verify stored payload hashes, repair missing or hash-corrupt copies from a consistent valid copy, and return no value when replicas disagree with different hash-valid payloads. This is a local storage experiment only: it does not provide network replication, independent-host durability, consensus, or cross-region fault tolerance.
+
 ## Compatibility
 
 The SQLite store adds the optional idempotency-key column using a backward-compatible startup migration. Existing prototype databases are retained; no data reset is required.
