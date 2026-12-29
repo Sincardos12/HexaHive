@@ -150,3 +150,23 @@ This is at-least-once replay support, not exactly-once execution.
 The store explicitly rejects SQLite's plain `:memory:` mode because its
 independent per-operation connections would otherwise see different databases.
 Use a file-backed local database. This remains a single-host prototype.
+
+
+## Coordination adapter boundary (local implementation)
+
+The repository now defines a typed `CoordinationAdapter` contract in
+`hexahive/coordination.py` with methods to read the current leader record,
+atomically acquire a new epoch using compare-and-set semantics, and reject
+stale leadership metadata.
+
+Two adapters are provided:
+- `SQLiteCoordinationAdapter`: wraps the existing single-host SQLite fencing
+  prototype.
+- `DeterministicFakeCoordinationAdapter`: a thread-safe in-process fake for
+  deterministic tests, including unavailable-authority behavior.
+
+The fake and SQLite adapters are test scaffolding and do not provide distributed
+leases, leader election, Raft, or high availability. In particular,
+`assert_leader` is an advisory read/check. It must not be used as the sole
+guard before an unrelated write. A production state mutation must enforce the
+fencing epoch atomically at its authoritative commit boundary.
