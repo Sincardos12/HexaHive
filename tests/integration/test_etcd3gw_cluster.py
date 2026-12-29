@@ -415,23 +415,20 @@ def _docker_result(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["docker", *args], check=False, capture_output=True, text=True, timeout=15)
 
 
-def _set_egress_packet_loss(container: str, *, enabled: bool) -> None:
-    """Apply/remove a one-way egress fault inside a member's network namespace.
+def _start_egress_packet_loss(container: str) -> str:
+    """Start a persistent NET_ADMIN sidecar and drop all member egress packets.
 
-    A short-lived Alpine sidecar shares the target network namespace and gets
-    NET_ADMIN; the etcd container itself remains unprivileged.
+    Keeping the sidecar alive preserves its installed iproute2 binary, so
+    cleanup does not need network access while the target is impaired.
     """
-    if enabled:
-        command = "apk add --no-cache iproute2 >/dev/null && tc qdisc replace dev eth0 root netem loss 100%"
-    else:
-        # The cleanup sidecar is a fresh container, so install tc here too.
-        # Do not mask package/tool failures; a false-success cleanup would leave
-        # the member impaired and invalidate the recovery assertion.
-        command = "apk add --no-cache iproute2 >/dev/null && (tc qdisc del dev eth0 root 2>/dev/null || true)"
+    sidecar = f"hexahive-netem-{uuid.uuid4().hex[:12]}"
     result = subprocess.run(
         [
-            "docker", "run", "--rm", "--network", f"container:{container}",
-            "--cap-add=NET_ADMIN", "alpine:3.20", "sh", "-ec", command,
+            "docker", "run", "-d", "--name", sidecar,
+            "--network", f"container:{container}", "--cap-add=NET_ADMIN",
+            "alpine:3.20", "sh", "-ec",
+            "apk add --no-cache iproute2 >/dev/null && "
+            "tc qdisc replace dev eth0 root netem loss 100% && sleep 3600",
         ],
         check=False,
         capture_output=True,
@@ -440,9 +437,36 @@ def _set_egress_packet_loss(container: str, *, enabled: bool) -> None:
     )
     if result.returncode != 0:
         raise RuntimeError(
-            f"could not {'enable' if enabled else 'remove'} egress impairment "
-            f"for {container}: {result.stderr[-2000:]}"
+            f"could not enable egress impairment for {container}: {result.stderr[-2000:]}"
         )
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        state = subprocess.run(
+            ["docker", "inspect", "-f", "{{.State.Running}}", sidecar],
+            check=False, capture_output=True, text=True, timeout=10,
+        )
+        if state.returncode == 0 and state.stdout.strip() == "true":
+            return sidecar
+        time.sleep(0.25)
+    logs = subprocess.run(
+        ["docker", "logs", sidecar], check=False, capture_output=True,
+        text=True, timeout=10,
+    )
+    subprocess.run(["docker", "rm", "-f", sidecar], check=False, capture_output=True)
+    raise RuntimeError(f"egress impairment sidecar did not stay alive: {logs.stderr[-2000:]}")
+
+
+def _stop_egress_packet_loss(sidecar: str) -> None:
+    """Remove qdisc using the already-running sidecar, then remove that sidecar."""
+    try:
+        result = subprocess.run(
+            ["docker", "exec", sidecar, "tc", "qdisc", "del", "dev", "eth0", "root"],
+            check=False, capture_output=True, text=True, timeout=20,
+        )
+        if result.returncode != 0 and "No such file" not in result.stderr:
+            raise RuntimeError(f"could not remove egress impairment: {result.stderr[-2000:]}")
+    finally:
+        subprocess.run(["docker", "rm", "-f", sidecar], check=False, capture_output=True, text=True, timeout=20)
 
 
 def test_isolated_member_cannot_commit_but_majority_keeps_writing_and_recovers(cluster_config):
@@ -496,11 +520,10 @@ def test_asymmetric_egress_partition_preserves_majority_and_recovers(cluster_con
     majority_ports = [port for i, port in enumerate(cluster_config["ports"]) if i != index]
     isolated_key = f"/hexahive/asymmetric/isolated-{uuid.uuid4().hex}".encode()
     majority_key = f"/hexahive/asymmetric/majority-{uuid.uuid4().hex}".encode()
-    impaired = False
+    sidecar = None
 
     try:
-        _set_egress_packet_loss(container, enabled=True)
-        impaired = True
+        sidecar = _start_egress_packet_loss(container)
         time.sleep(5)
 
         # The remaining two members must retain a common leader and commit
@@ -529,8 +552,8 @@ def test_asymmetric_egress_partition_preserves_majority_and_recovers(cluster_con
         assert healthy_client.get(isolated_key) == []
         assert healthy_client.get(majority_key) == [b"majority-survives-one-way-loss"]
     finally:
-        if impaired:
-            _set_egress_packet_loss(container, enabled=False)
+        if sidecar is not None:
+            _stop_egress_packet_loss(sidecar)
 
     recovered, recovered_leader = _wait_for_consistent_leader(
         cluster_config, cluster_config["ports"], timeout=45
