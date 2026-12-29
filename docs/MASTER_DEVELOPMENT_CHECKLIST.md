@@ -325,6 +325,19 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Record the gRPC-gateway Common Name limitation and the internal TLS failure with native client-cert-auth; do not treat the CI proxy topology as a production mTLS decision.
 - [x] Identify the etcd3gw 2.8.0 transaction wrapper content-type issue and use explicit JSON via the public post method in the pilot harness.
 - [x] Add live integration checks for mTLS, authenticated/unauthenticated requests, RBAC scope, atomic compare-and-append, stale leader rejection, and lease refresh/revoke.
-- [~] Harness committed; initial live runs exposed and are correcting gateway TLS and transaction request-shape issues. Re-run the complete pilot and inspect all results before calling the spike successful.
+- [x] Run the one-member etcd v3.7.5 live compatibility pilot; 4 integration tests passed in GitHub Actions.
+- [x] Confirm the standard CI suite remains green with 179 passed and 1 optional integration module skipped.
+- [~] One-member result only; no Raft quorum, leader failover, multi-member partition, or majority-loss claim is made.
 - [ ] Prove multi-member quorum loss, leader change, partition, restart, and recovery; the current one-member pilot cannot satisfy these gates.
 - [ ] Implement token lifecycle refresh and explicit fail-closed behavior before a production adapter can use etcd auth.
+
+
+## Multi-member etcd cluster pilot — next gate
+
+- [ ] Start three independent etcd v3.7.5 processes with separate data directories, client/peer ports, and mutual TLS peer certificates.
+- [ ] Verify all three members join one cluster and report a consistent leader.
+- [ ] Stop the active leader; verify the remaining majority elects a new leader and accepts a write.
+- [ ] Restart the former leader and verify it rejoins without overwriting newer state.
+- [ ] Stop two members; verify writes fail closed without a quorum and no uncommitted write appears after recovery.
+- [ ] Restore all members and verify the cluster becomes healthy again.
+- [ ] Keep this CI pilot separate from production deployment and from any cloud-cost authorization.
