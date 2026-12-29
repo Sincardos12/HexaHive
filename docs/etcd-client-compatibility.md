@@ -1,6 +1,6 @@
 # etcd client compatibility review
 
-Status: one-member compatibility and three-member same-host cluster pilots passed on 2026-12-29; no production client dependency selected or installed. Independent-host, partition, and production security gates remain pending.
+Status: one-member compatibility and three-member same-host cluster pilots passed on 2026-12-29; an etcd adapter code prototype now passes live cluster tests. etcd3gw remains an optional pilot dependency, not an application runtime dependency. Independent-host, partition, and production security gates remain pending.
 Review date: 2026-12-29.
 Server pilot baseline: etcd v3.7.5, subject to patch/security recheck before execution.
 
@@ -114,3 +114,10 @@ The isolated GitHub Actions workflow `etcd three-member cluster pilot` completed
 All three etcd processes ran as separate containers on one GitHub-hosted runner using separate data directories and ports. This is a real multi-process Raft integration test, but not a multi-host deployment: it does not prove behavior under physical host loss, independent network paths, asymmetric partitions, cross-region latency, or independent administrative compromise. Peer TLS and external edge mTLS were enabled in the pilot. JWT authentication used a shared RS256 key pair across all members because etcd documents simple tokens as development-only/stateful and JWT tokens as stateless.
 
 The repository's standard CI also passed: 179 tests passed, 2 optional live integration modules skipped in the default job. The dedicated cluster workflow ran those live tests separately and passed all 7.
+
+
+## EtcdCoordinationAdapter live integration result — 2026-12-29
+
+The repository now includes `hexahive/etcd_coordination.py`. It implements a persistent epoch key, lease-attached leader key, atomic compare-and-set acquisition, explicit lease renewal, atomic leader-fenced command append, and idempotent retry resolution. The adapter receives an externally configured client; it does not yet manage token refresh, key custody, TLS termination, or background renewal scheduling.
+
+The three-member CI pilot was extended to exercise the adapter directly and through FencedCommandDispatcher. The latest live run completed with 10 tests passed, including adapter claim/renew/append, duplicate idempotency, payload conflict, stale-epoch rejection, and concurrent claim races. The standard test suite has 185 passing tests before the most recent dispatcher-renewal test commit; verify the newest CI run for the final count.
