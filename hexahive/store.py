@@ -103,6 +103,42 @@ class HexagonStore:
         except sqlite3.IntegrityError:
             return False
 
+    def save_signed(
+        self,
+        transaction_id: str,
+        payload_json: str,
+        payload_hash: str,
+        hexagon_id: str,
+        *,
+        network_id: str,
+        sender_key_id: str,
+        nonce: str,
+        expires_at: int,
+        envelope_json: str,
+    ) -> dict[str, Any] | None:
+        """Atomically claim a replay nonce and persist its signed transaction."""
+        with self._connect() as conn:
+            try:
+                conn.execute(
+                    """INSERT INTO seen_nonces (network_id, sender_key_id, nonce, expires_at)
+                       VALUES (?, ?, ?, ?)""",
+                    (network_id, sender_key_id, nonce, expires_at),
+                )
+            except sqlite3.IntegrityError:
+                return None
+            conn.execute(
+                """INSERT INTO transactions
+                   (transaction_id, payload_json, payload_hash, hexagon_id, sender_key_id,
+                    network_id, nonce, envelope_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (transaction_id, payload_json, payload_hash, hexagon_id, sender_key_id,
+                 network_id, nonce, envelope_json),
+            )
+            row = conn.execute(
+                "SELECT * FROM transactions WHERE transaction_id = ?", (transaction_id,)
+            ).fetchone()
+            return dict(row)
+
     def get_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
         with self._connect() as conn:
             row = conn.execute(
