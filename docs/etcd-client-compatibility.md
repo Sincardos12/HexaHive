@@ -218,3 +218,9 @@ This validates restart recovery of the local barrier journal against etcd-backed
 ### Bounded etcd destination journal reads — 2026-12-29
 
 The etcd-backed destination store now exposes bounded write-journal pagination using immutable etcd create revisions as cursors. The API validates non-negative cursors and page sizes from 1 to 1000, sorts by create revision, and resumes after the last acknowledged event without loading the entire journal. The live destination integration test reads a two-event history in separate one-record pages and verifies epoch ordering across takeover. The live pilot passed **23 integration tests in 44.64 seconds**; standard CI passed **189 tests, 2 skipped**.
+
+
+
+### Concurrent destination write race at takeover — 2026-12-29
+
+A live concurrency test now releases twelve independent etcd destination clients to write under the old epoch while the coordinator lease is revoked and a new epoch is acquired. Every old write must either commit before revocation or fail as stale. The test verifies accepted old write revisions precede the new-epoch write, verifies new writes remain blocked until the destination barrier is installed, and confirms the destination journal contains no old-epoch writes after takeover. The live pilot passed **24 integration tests in 44.53 seconds**; standard CI passed **189 tests, 2 skipped**.
