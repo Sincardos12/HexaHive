@@ -236,6 +236,17 @@ the authoritative state store or consensus state machine.
 - [x] Require matching coordinator group, epoch, coordinator identity, exact destination manifest, COMPLETE status, and barrier readiness.
 - [x] Fail closed for unknown, incomplete, partial, or mismatched barriers.
 - [x] Verify end-to-end readiness and commit against two independent local SQLite destination files.
+- [x] Re-check every destination's live fencing epoch before reporting barrier readiness.
+- [x] Re-check live barrier readiness at the guarded membership commit boundary; stale READY proposals cannot commit after takeover.
 - [~] Same-host local proof only; barrier journal acknowledgements are not remote attestations or distributed consensus.
 - [ ] Add recovery/chaos tests for process crash between destination installation and journal acknowledgement.
 - [ ] Test stale leader, partition, and membership supersession across independent hosts.
+
+
+## Stale coordinator and barrier TOCTOU hardening
+
+- [x] Make barrier readiness compare live destination fence state, not only journal acknowledgements.
+- [x] Prove an old epoch's journal may remain COMPLETE while live readiness correctly becomes false after a newer epoch.
+- [x] Add a guarded membership commit path that revalidates the live barrier immediately before commit.
+- [x] Test that a revision which was READY before takeover cannot commit using the stale leader after takeover.
+- [~] Local SQLite same-host proof; distributed consensus-backed commit serialization and independent-host race testing remain release gates.
