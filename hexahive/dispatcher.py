@@ -39,6 +39,12 @@ class FencedCommandDispatcher:
             group_id=self.group_id,
         )
 
+    def renew(self, leader: LeaderRecord) -> None:
+        """Renew the active coordinator lease before it expires."""
+        if not isinstance(leader, LeaderRecord) or leader.group_id != self.group_id:
+            raise ValueError("leader record belongs to a different command group")
+        self.adapter.renew_leadership(leader)
+
     def dispatch(
         self,
         leader: LeaderRecord,
