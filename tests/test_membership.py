@@ -5,6 +5,8 @@ import pytest
 from hexahive.membership import GENESIS_HASH, MembershipError, MembershipLedger
 from hexahive.coordination import LeaderRecord
 from hexahive.destination_store import DestinationFenceStore
+from hexahive.dispatcher import FencedCommandDispatcher
+from hexahive.fencing import CoordinatorFenceStore, StaleEpochError
 from hexahive.multi_destination import MultiDestinationFenceBarrier
 
 
@@ -249,3 +251,63 @@ def test_old_ready_membership_revision_cannot_commit_after_new_epoch(tmp_path):
             "old-epoch", actor="reviewer", barrier=old_barrier, leader=old_leader
         )
 
+
+
+
+def test_membership_commit_is_ordered_by_fenced_command_journal(tmp_path):
+    control = CoordinatorFenceStore(str(tmp_path / "control.db"))
+    dispatcher = FencedCommandDispatcher(SQLiteCoordinationAdapter(control), control)
+    leader = dispatcher.acquire("coord-a")
+    destination = DestinationFenceStore(str(tmp_path / "dest.db"))
+    barrier = MultiDestinationFenceBarrier(str(tmp_path / "barrier.db"), {"dest": destination})
+    barrier.install(leader)
+
+    store = ledger(tmp_path)
+    store.propose(
+        "commit-through-log", coordinator_epoch=leader.epoch,
+        active_destinations=["dest"], fencing_destinations=["dest"],
+        actor="operator", reason="authoritative membership commit",
+    )
+    store.mark_ready_from_barrier("commit-through-log", barrier, leader)
+
+    committed = store.commit_via_dispatcher(
+        "commit-through-log", actor="reviewer", dispatcher=dispatcher,
+        barrier=barrier, leader=leader,
+    )
+    assert committed["status"] == "COMMITTED"
+    command = control.commands()[0]
+    assert command["command_id"].startswith("membership-commit-")
+    assert command["payload"]["type"] == "MEMBERSHIP_COMMIT"
+    assert command["payload"]["revision_hash"] == committed["revision_hash"]
+    committed_event = store.audit_events()[-1]
+    assert committed_event["event_type"] == "COMMITTED"
+    assert committed_event["event"]["details"]["command_event_id"] == command["event_id"]
+
+
+def test_stale_coordinator_cannot_commit_membership_after_leadership_takeover(tmp_path):
+    control = CoordinatorFenceStore(str(tmp_path / "control.db"))
+    dispatcher = FencedCommandDispatcher(SQLiteCoordinationAdapter(control), control)
+    old_leader = dispatcher.acquire("coord-old")
+    destination = DestinationFenceStore(str(tmp_path / "dest.db"))
+    barrier = MultiDestinationFenceBarrier(str(tmp_path / "barrier.db"), {"dest": destination})
+    barrier.install(old_leader)
+
+    store = ledger(tmp_path)
+    store.propose(
+        "stale-membership-commit", coordinator_epoch=old_leader.epoch,
+        active_destinations=["dest"], fencing_destinations=["dest"],
+        actor="operator", reason="must be fenced by command journal",
+    )
+    store.mark_ready_from_barrier("stale-membership-commit", barrier, old_leader)
+
+    # Leadership changes, but the new destination barrier has not yet been
+    # installed. The old destination view alone is insufficient authority:
+    # the coordinator command journal must reject the stale epoch atomically.
+    dispatcher.acquire("coord-new")
+    with pytest.raises(StaleEpochError):
+        store.commit_via_dispatcher(
+            "stale-membership-commit", actor="reviewer", dispatcher=dispatcher,
+            barrier=barrier, leader=old_leader,
+        )
+    assert store.get_revision_by_id("stale-membership-commit")["status"] == "READY"
+    assert control.commands() == []
