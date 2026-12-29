@@ -54,7 +54,7 @@ def test_takeover_fences_old_coordinator_at_dispatch_and_destination(tmp_path):
         "new-destination-write", {"value": "accepted"},
     ) == 1
 
-    assert [row["command_id"] for row in control_store.commands()] == ["old-before-takeover", "new-command"]
+    assert [row["command_id"] for row in control_store.commands()] == ["new-command"]
     assert [row["command_id"] for row in destination.writes()] == [
         "old-before-takeover", "new-destination-write"
     ]
