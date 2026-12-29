@@ -12,7 +12,7 @@ from hexahive.multi_destination import MultiDestinationFenceBarrier
 def test_takeover_fences_old_coordinator_at_dispatch_and_destination(tmp_path):
     control_store = CoordinatorFenceStore(str(tmp_path / "control.db"))
     adapter = SQLiteCoordinationAdapter(control_store)
-    dispatcher = FencedCommandDispatcher(adapter, control_store)
+    dispatcher = FencedCommandDispatcher(adapter)
 
     destination = DestinationFenceStore(str(tmp_path / "destination.db"))
     barrier_journal = str(tmp_path / "barrier.db")
