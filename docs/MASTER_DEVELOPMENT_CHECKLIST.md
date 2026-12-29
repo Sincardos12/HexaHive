@@ -334,10 +334,8 @@ authority and destination-side atomic fencing for every protected external write
 
 ## Multi-member etcd cluster pilot — next gate
 
-- [ ] Start three independent etcd v3.7.5 processes with separate data directories, client/peer ports, and mutual TLS peer certificates.
-- [ ] Verify all three members join one cluster and report a consistent leader.
-- [ ] Stop the active leader; verify the remaining majority elects a new leader and accepts a write.
-- [ ] Restart the former leader and verify it rejoins without overwriting newer state.
-- [ ] Stop two members; verify writes fail closed without a quorum and no uncommitted write appears after recovery.
-- [ ] Restore all members and verify the cluster becomes healthy again.
+- [x] Add an isolated CI script for three independent etcd v3.7.5 processes with separate client/peer ports, data directories, and mutual TLS peer certificates.
+- [x] Add a loopback mTLS edge proxy and etcd RBAC setup for the three-member test cluster.
+- [x] Add integration tests for three-member membership/leader agreement, leader stop and re-election, majority-preserving writes, former-leader restart, no-quorum write rejection, and recovery.
+- [~] First three-member GitHub Actions execution is pending; inspect logs and fix any startup, election, or test assumptions before calling the cluster pilot successful.
 - [ ] Keep this CI pilot separate from production deployment and from any cloud-cost authorization.
