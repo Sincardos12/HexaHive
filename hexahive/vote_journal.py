@@ -52,13 +52,13 @@ class VoteJournal:
 
     def record(self, vote: dict[str, Any], registry, *, expected_network_id: str) -> str:
         """Verify cryptographic evidence before persisting it in the journal."""
-        from hexahive.validation import verify_vote
-        verify_vote(vote, registry, expected_network_id=expected_network_id)
         network_id = vote.get("network_id")
         round_id = vote.get("round_id")
         validator_key_id = vote.get("validator_key_id")
         if not all(isinstance(v, str) and v for v in (network_id, round_id, validator_key_id)):
             raise ValueError("vote requires network_id, round_id, and validator_key_id")
+        from hexahive.validation import verify_vote
+        verify_vote(vote, registry, expected_network_id=expected_network_id)
         fingerprint = self._fingerprint(vote)
         serialized = json.dumps(vote, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         with self._connect() as conn:
