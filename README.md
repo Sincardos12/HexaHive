@@ -36,6 +36,10 @@ pytest
 
 The API uses `HEXA_DB_PATH` (default: `./hexahive.db`), `HEXA_COUNT` (default: `16`), and `HEXA_NETWORK_ID` (default: `hexahive-dev`).
 
+## Validation prototype
+
+The repository includes signed validation-vote evidence (`hexahive/validation.py`) and a deterministic in-process round evaluator (`hexahive/rounds.py`). The evaluator checks a fixed, explicitly configured validator set, counts one vote per key, treats identical retries as idempotent, flags conflicting votes as equivocation, and reports provisional quorum outcomes. A quorum result is not consensus or global finality. See [docs/validation-protocol.md](docs/validation-protocol.md).
+
 ## Security status and limitations
 
 Ed25519 verifies that the signer controls the private key corresponding to a trusted public key. The local registry is a test/development trust boundary, not a decentralized identity or Sybil-resistance system. Replay nonces are persisted in SQLite and scoped by network and sender key. Nonce claiming and transaction persistence now occur in one SQLite transaction, so a failed transaction insert rolls back the nonce claim as well.
