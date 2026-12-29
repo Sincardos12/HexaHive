@@ -351,6 +351,7 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Restart the former leader and verify the newer committed state remains intact.
 - [x] Stop two members; verify writes fail closed without quorum and the uncommitted key is absent after recovery.
 - [x] Restore all members and verify the cluster elects a leader and accepts a new committed write.
+- [x] Exercise EtcdCoordinationAdapter through FencedCommandDispatcher, including explicit lease renewal and fenced command append.
 - [~] This is a same-host, three-container integration proof, not independent-host or physical-failure validation.
 - [ ] Keep this CI pilot separate from production deployment and from any cloud-cost authorization.
 
