@@ -246,17 +246,28 @@ class EtcdDestinationFenceStore:
         from .etcd_coordination import CoordinationUnavailable
         raise CoordinationUnavailable("destination write could not be resolved after transaction retries")
 
-    def writes(self) -> list[dict[str, Any]]:
+    def writes(
+        self, *, after_event_id: int = 0, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        """Read a bounded page of immutable destination writes by create revision."""
         import json
+        if isinstance(after_event_id, bool) or not isinstance(after_event_id, int) or after_event_id < 0:
+            raise ValueError("after_event_id must be a non-negative integer")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit must be an integer between 1 and 1000")
         prefix = self._writes_prefix + b"/"
+        request_range = {
+            "key": self._authority._b64(prefix),
+            "range_end": self._authority._b64(self._authority._prefix_end(prefix)),
+            "sort_order": "ASCEND",
+            "sort_target": "CREATE",
+            "limit": str(limit),
+        }
+        if after_event_id:
+            request_range["min_mod_revision"] = str(after_event_id + 1)
         response = self._authority._transaction({
             "compare": [],
-            "success": [{"request_range": {
-                "key": self._authority._b64(prefix),
-                "range_end": self._authority._b64(self._authority._prefix_end(prefix)),
-                "sort_order": "ASCEND",
-                "sort_target": "CREATE",
-            }}],
+            "success": [{"request_range": request_range}],
             "failure": [],
         })
         rows = []
