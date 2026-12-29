@@ -436,7 +436,12 @@ def test_isolated_member_cannot_commit_but_majority_keeps_writing_and_recovers(c
         assert len(majority) == 2
         assert leader in {item["member_id"] for item in majority}
     finally:
-        _docker("network", "connect", network, container)
+        # Reattach with the original static address because peer names resolve
+        # through fixed /etc/hosts entries created by the pilot script.
+        _docker(
+            "network", "connect", "--ip", f"172.29.240.{10 + index}",
+            network, container,
+        )
 
     recovered, leader = _wait_for_consistent_leader(cluster_config, cluster_config["ports"], timeout=45)
     assert len(recovered) == 3
