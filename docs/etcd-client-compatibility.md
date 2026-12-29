@@ -1,6 +1,6 @@
 # etcd client compatibility review
 
-Status: one-member etcd v3.7.5 live compatibility pilot passed on 2026-12-29; no production client dependency selected or installed. Multi-member quorum/failover tests remain pending.
+Status: one-member compatibility and three-member same-host cluster pilots passed on 2026-12-29; no production client dependency selected or installed. Independent-host, partition, and production security gates remain pending.
 Review date: 2026-12-29.
 Server pilot baseline: etcd v3.7.5, subject to patch/security recheck before execution.
 
@@ -99,3 +99,18 @@ The live pilot initially received a transaction response without a `succeeded` f
 The first three-member cluster test reached the cluster and completed the one-member compatibility checks, but direct per-member status requests using the default simple auth token returned `Unauthorized`. etcd's v3.7 authentication design explicitly describes simple tokens as development-only and stateful, while JWT tokens are cryptographically signed and stateless. The cluster pilot now configures the same RS256 JWT key pair on all members so an authenticated request can be routed to any member without relying on per-member simple-token state. This is a test configuration; production key custody, rotation, TTL, and external token lifecycle remain separate security requirements.
 
 Official reference: https://etcd.io/docs/v3.7/learning/design-auth-v3/
+
+
+## Three-member cluster pilot result — 2026-12-29
+
+The isolated GitHub Actions workflow `etcd three-member cluster pilot` completed successfully with 7 live integration tests passed (the 4 client/RBAC/transaction/lease tests plus 3 cluster tests). The cluster tests verified:
+
+- three distinct etcd members formed one cluster and reported a consistent leader;
+- stopping the active leader caused the remaining two-member majority to elect a new leader and accept a committed write;
+- restarting the former leader did not overwrite the newer committed state;
+- stopping two of three members caused writes to fail closed without a quorum;
+- after restoring the stopped members, the cluster converged again and accepted a new committed write.
+
+All three etcd processes ran as separate containers on one GitHub-hosted runner using separate data directories and ports. This is a real multi-process Raft integration test, but not a multi-host deployment: it does not prove behavior under physical host loss, independent network paths, asymmetric partitions, cross-region latency, or independent administrative compromise. Peer TLS and external edge mTLS were enabled in the pilot. JWT authentication used a shared RS256 key pair across all members because etcd documents simple tokens as development-only/stateful and JWT tokens as stateless.
+
+The repository's standard CI also passed: 179 tests passed, 2 optional live integration modules skipped in the default job. The dedicated cluster workflow ran those live tests separately and passed all 7.
