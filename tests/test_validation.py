@@ -93,3 +93,10 @@ def test_registry_rejects_duplicate_key_under_different_identity():
     registry.register("validator-1", private_key.public_key())
     with pytest.raises(ValueError, match="another validator"):
         registry.register("validator-2", private_key.public_key())
+
+
+def test_registry_rejects_non_set_roles():
+    private_key = Ed25519PrivateKey.generate()
+    registry = ValidatorRegistry()
+    with pytest.raises(ValueError, match="roles must be"):
+        registry.register("validator-1", private_key.public_key(), roles=["validator"])
