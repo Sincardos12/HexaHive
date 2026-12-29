@@ -10,9 +10,12 @@ import os
 import uuid
 
 import pytest
-import requests
-from etcd3gw.client import Etcd3Client
-from etcd3gw.exceptions import Etcd3Exception
+
+requests = pytest.importorskip("requests", reason="install requirements-etcd-pilot.txt for live etcd tests")
+etcd3gw_client = pytest.importorskip("etcd3gw.client", reason="install requirements-etcd-pilot.txt for live etcd tests")
+etcd3gw_exceptions = pytest.importorskip("etcd3gw.exceptions", reason="install requirements-etcd-pilot.txt for live etcd tests")
+Etcd3Client = etcd3gw_client.Etcd3Client
+Etcd3Exception = etcd3gw_exceptions.Etcd3Exception
 
 
 def _required(name: str) -> str:
