@@ -361,6 +361,6 @@ authority and destination-side atomic fencing for every protected external write
 - [ ] Repeat three-member quorum/failover tests across at least three independent hosts or VMs with separate network paths.
 - [ ] Inject asymmetric network partitions, packet loss, latency, DNS/service discovery failures, and host reboots.
 - [ ] Verify leader lease/epoch fencing against delayed old coordinators and destination-side commit boundaries.
-- [ ] Test certificate rotation, JWT signing-key rotation, token expiry/refresh, RBAC policy changes, backup/restore, and cluster upgrades.
+- [ ] Test real server-side JWT expiry/revocation, signing-key rotation, auth policy changes, certificate rotation, backup/restore, and cluster upgrades.
 - [ ] Run security review of Nginx/edge mTLS termination, backend isolation, secret distribution, audit, and operator permissions.
 - [ ] Implement a production adapter only after independent-host conformance passes; no cloud deployment or production spend is authorized by the CI pilot.
