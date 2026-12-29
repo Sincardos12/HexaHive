@@ -41,3 +41,7 @@ This is a local SQLite orchestration prototype. It is not a distributed atomic
 commit protocol, not a consensus implementation, and not proof of multi-host
 crash safety. The journal itself must be highly available and consistent in a
 real deployment, or the coordination service must own durable rollout state.
+
+## Membership integrity
+
+Each epoch is bound to a SHA-256 digest of the sorted destination ID manifest. Reusing an epoch with a changed destination set is rejected, and readiness checks the same manifest. This prevents accidental destination additions/removals from making an old barrier appear complete. Membership changes therefore require a separately controlled new epoch and rollout; this prototype does not yet implement that membership-change protocol.
