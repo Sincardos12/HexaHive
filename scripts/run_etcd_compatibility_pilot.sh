@@ -34,7 +34,7 @@ EOF
 }
 make_cert server "/CN=localhost" "serverAuth"
 make_cert peer "/CN=hexahive-etcd-peer" "serverAuth,clientAuth"
-make_cert client "/CN=hexahive-ci-client" "clientAuth"
+make_cert client "/O=HexaHive CI Client" "clientAuth"
 
 docker run -d --name "$CONTAINER_NAME" --network host \
   -v "$CERT_DIR:/certs:ro" "$ETCD_IMAGE" \
