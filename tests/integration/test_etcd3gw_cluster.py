@@ -820,12 +820,16 @@ def test_live_membership_barrier_orchestrates_etcd_destinations_end_to_end(clust
             next_leader.coordinator_id, next_leader.epoch, f"after-takeover-{name}",
             {"membership_revision": 1, "destination": name},
         )
-        writes = destination.writes()
-        assert [item["command_id"] for item in writes] == [
-            f"before-takeover-{name}", f"after-takeover-{name}"
-        ]
-        assert writes[0]["epoch"] == leader.epoch
-        assert writes[1]["epoch"] == next_leader.epoch
+        first_page = destination.writes(limit=1)
+        assert len(first_page) == 1
+        assert first_page[0]["command_id"] == f"before-takeover-{name}"
+        second_page = destination.writes(
+            after_event_id=first_page[0]["event_id"], limit=1
+        )
+        assert len(second_page) == 1
+        assert second_page[0]["command_id"] == f"after-takeover-{name}"
+        assert first_page[0]["epoch"] == leader.epoch
+        assert second_page[0]["epoch"] == next_leader.epoch
 
     next_dispatcher.dispatch(
         next_leader, "post-barrier-control-command", {"barrier_ready": True}
