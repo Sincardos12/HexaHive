@@ -84,7 +84,8 @@ class CoordinatorFenceStore:
             )
 
     def current(self, group_id: str = "default") -> dict[str, Any]:
-        with self._connect() as conn:
+        self._validate_id(group_id, "group_id", 128)
+        with closing(self._connect()) as conn:
             row = conn.execute(
                 "SELECT current_epoch, coordinator_id FROM coordinator_fence WHERE group_id=?",
                 (group_id,),
@@ -100,7 +101,7 @@ class CoordinatorFenceStore:
         self._validate_id(group_id, "group_id", 128)
         if isinstance(expected_epoch, bool) or not isinstance(expected_epoch, int) or expected_epoch < 0:
             raise ValueError("expected_epoch must be a non-negative integer")
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 "INSERT OR IGNORE INTO coordinator_fence "
@@ -144,7 +145,7 @@ class CoordinatorFenceStore:
             payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
             allow_nan=False,
         )
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT current_epoch, coordinator_id FROM coordinator_fence WHERE group_id=?",
@@ -179,7 +180,8 @@ class CoordinatorFenceStore:
             return int(event_id)
 
     def commands(self, group_id: str = "default") -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        self._validate_id(group_id, "group_id", 128)
+        with closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT event_id, epoch, coordinator_id, command_id, payload_json, created_at "
                 "FROM fenced_commands WHERE group_id=? ORDER BY event_id",
