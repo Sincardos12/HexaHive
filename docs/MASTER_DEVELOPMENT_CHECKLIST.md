@@ -314,3 +314,14 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Test append/takeover races: an old command is ordered before takeover or rejected, never accepted on a stale retry.
 - [~] Local adapter contract and race behavior pass CI; this is not distributed consensus or multi-host proof.
 - [ ] Run an approved isolated etcd pilot with TLS/mTLS, RBAC, quorum-loss, partition, restart, and recovery tests.
+
+
+## etcd3gw live compatibility pilot harness
+
+- [x] Add an isolated, opt-in GitHub Actions workflow pinned to etcd v3.7.5 and etcd3gw 2.8.0.
+- [x] Generate disposable CA, server, peer, and client certificates for mTLS in CI; keep private keys outside the repository.
+- [x] Configure etcd RBAC with a root bootstrap identity and a least-privilege HexaHive application role.
+- [x] Add live integration checks for mTLS, authenticated/unauthenticated requests, RBAC scope, atomic compare-and-append, stale leader rejection, and lease refresh/revoke.
+- [~] Harness committed; first live GitHub Actions run must be inspected and any environment/client incompatibilities fixed before calling the spike successful.
+- [ ] Prove multi-member quorum loss, leader change, partition, restart, and recovery; the current one-member pilot cannot satisfy these gates.
+- [ ] Implement token lifecycle refresh and explicit fail-closed behavior before a production adapter can use etcd auth.
