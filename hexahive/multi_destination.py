@@ -105,7 +105,7 @@ class MultiDestinationFenceBarrier:
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT coordinator_id FROM barrier_runs WHERE group_id=? AND epoch=?",
+                "SELECT coordinator_id FROM barrier_runs WHERE group_id=? AND epoch=?"
                 (self.group_id, leader.epoch),
             ).fetchone()
             if row is not None and row["coordinator_id"] != leader.coordinator_id:
