@@ -12,7 +12,7 @@ import pytest
 from hexahive.etcd_coordination import EtcdCoordinationAdapter
 from hexahive.dispatcher import FencedCommandDispatcher
 from hexahive.fencing import CommandConflictError, EpochConflictError, StaleEpochError
-from hexahive.coordination import CoordinationAdapter
+from hexahive.coordination import CoordinationAdapter, CoordinationUnavailable
 
 requests = pytest.importorskip("requests", reason="install requirements-etcd-pilot.txt for live etcd tests")
 etcd3gw_client = pytest.importorskip("etcd3gw.client", reason="install requirements-etcd-pilot.txt for live etcd tests")
@@ -253,3 +253,4 @@ def test_live_etcd_adapter_serializes_concurrent_claims(cluster_config):
     winner_adapter, winner_record = winners[0]
     assert winner_adapter.read_leader(group_id) == winner_record
     winner_adapter.revoke_leadership(winner_record)
+
