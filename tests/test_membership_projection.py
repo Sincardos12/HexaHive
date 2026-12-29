@@ -92,3 +92,31 @@ def test_consumer_ignores_unrelated_commands_and_checkpoints_them(tmp_path):
     assert consumer.run_once() == 2
     assert ledger.get_revision_by_id("replay-me")["status"] == "COMMITTED"
     assert control.checkpoint("projection") == control.commands()[-1]["event_id"]
+
+
+def test_projection_consumer_resumes_after_restart_and_respects_page_limit(tmp_path):
+    control, ledger, event = prepared_membership(tmp_path)
+    control.append_command(
+        event["coordinator_id"], event["epoch"], "after-membership",
+        {"type": "HEALTH_MARKER"}, group_id="default",
+    )
+
+    first_process = MembershipProjectionConsumer(
+        control, ledger, "restartable-projection", batch_size=1
+    )
+    assert first_process.run_once() == 1
+    assert control.checkpoint("restartable-projection") == event["event_id"]
+    assert ledger.get_revision_by_id("replay-me")["status"] == "COMMITTED"
+
+    # A new consumer instance with the same durable identity resumes after
+    # the last acknowledged event; it does not replay the committed event.
+    restarted_process = MembershipProjectionConsumer(
+        control, ledger, "restartable-projection", batch_size=1
+    )
+    assert restarted_process.run_once() == 1
+    assert control.checkpoint("restartable-projection") == event["event_id"] + 1
+    assert restarted_process.run_once() == 0
+    assert len([
+        item for item in ledger.audit_events()
+        if item["event_type"] == "COMMITTED"
+    ]) == 1
