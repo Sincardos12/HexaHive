@@ -104,19 +104,21 @@ class SimulatedVoteNetwork:
         if until is not None and (type(until) is not int or until < self.clock):
             raise ValueError("until must be an integer not earlier than the current clock")
         start = len(self.deliveries)
+        deferred: list[_Message] = []
         while self._queue and (until is None or self._queue[0].deliver_at <= until):
             message = heapq.heappop(self._queue)
-            self.clock = message.deliver_at
-            if message.sender in self.partitioned:
-                outcome = "BLOCKED_BY_PARTITION"
-            elif not self.coordinator_available:
-                outcome = "COORDINATOR_UNAVAILABLE"
-            else:
-                try:
-                    outcome = self.service.submit(message.vote)
-                except VoteError as exc:
-                    outcome = f"REJECTED:{exc}"
+            self.clock = max(self.clock, message.deliver_at)
+            if message.sender in self.partitioned or not self.coordinator_available:
+                # Keep undelivered messages queued; a later run can retry after recovery.
+                deferred.append(message)
+                continue
+            try:
+                outcome = self.service.submit(message.vote)
+            except VoteError as exc:
+                outcome = f"REJECTED:{exc}"
             self.deliveries.append(Delivery(self.clock, message.sender, outcome))
+        for message in deferred:
+            heapq.heappush(self._queue, message)
         if until is not None:
             self.clock = until
         return self.deliveries[start:]
