@@ -57,7 +57,7 @@ for index in 0 1 2; do
     1) client_port=12389; peer_port=12390 ;;
     2) client_port=12399; peer_port=12400 ;;
   esac
-  docker run -d --name "${NODES[$index]}" --network "$NETWORK" --ip "172.29.240.$((10 + index))" \
+  docker run -d --name "${NODES[$index]}" --network "$NETWORK" --add-host="etcd$index:172.29.240.$((10 + index))" --ip "172.29.240.$((10 + index))" \
     -p "127.0.0.1:$client_port:2379" \
     -v "$CERT_DIR:/certs:ro" "$ETCD_IMAGE" \
     etcd \
