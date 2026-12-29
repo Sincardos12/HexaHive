@@ -288,3 +288,15 @@ the authoritative state store or consensus state machine.
 - [x] Inject a crash after membership projection but before consumer checkpoint; verify redelivery is idempotent and audit remains singular.
 - [x] Verify an authorized command appended before takeover remains replayable after the new coordinator epoch is acquired.
 - [~] Fault injection currently uses deterministic exceptions and same-host SQLite stores; hard process termination, power-loss, independent-host partitions, and consensus-backed log recovery remain release gates.
+
+
+## Consensus-backed coordination adapter specification
+
+- [x] Specify required linearizable leader-fenced command append semantics and fail-closed behavior.
+- [x] Define adapter contract requirements, epoch/lease model, command idempotency, and replay cursor expectations.
+- [x] Document destination-side fencing boundary and why an etcd transaction cannot atomically fence unrelated stores.
+- [x] Define partition, lease-loss, recovery, security, and operational requirements.
+- [x] Define multi-member cluster conformance and fault-injection test gates.
+- [~] Design only: no etcd cluster or production adapter is deployed.
+- [ ] Freeze the adapter interface in code and add conformance tests.
+- [ ] Run an approved isolated etcd pilot with TLS/mTLS, RBAC, quorum-loss, partition, restart, and recovery tests.
