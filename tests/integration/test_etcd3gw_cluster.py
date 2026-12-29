@@ -415,6 +415,33 @@ def _docker_result(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["docker", *args], check=False, capture_output=True, text=True, timeout=15)
 
 
+def _set_egress_packet_loss(container: str, *, enabled: bool) -> None:
+    """Apply/remove a one-way egress fault inside a member's network namespace.
+
+    A short-lived Alpine sidecar shares the target network namespace and gets
+    NET_ADMIN; the etcd container itself remains unprivileged.
+    """
+    if enabled:
+        command = "apk add --no-cache iproute2 >/dev/null && tc qdisc replace dev eth0 root netem loss 100%"
+    else:
+        command = "tc qdisc del dev eth0 root 2>/dev/null || true"
+    result = subprocess.run(
+        [
+            "docker", "run", "--rm", "--network", f"container:{container}",
+            "--cap-add=NET_ADMIN", "alpine:3.20", "sh", "-ec", command,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"could not {'enable' if enabled else 'remove'} egress impairment "
+            f"for {container}: {result.stderr[-2000:]}"
+        )
+
+
 def test_isolated_member_cannot_commit_but_majority_keeps_writing_and_recovers(cluster_config):
     statuses, leader_id = _wait_for_consistent_leader(cluster_config, cluster_config["ports"])
     isolated = next(item for item in statuses if item["member_id"] != leader_id)
@@ -455,3 +482,74 @@ def test_isolated_member_cannot_commit_but_majority_keeps_writing_and_recovers(c
     assert client.get(minority_key) == []
     recovery_key = f"/hexahive/partition/recovered-{uuid.uuid4().hex}".encode()
     _wait_for_app_write(cluster_config, recovery_key, b"partition-healed", timeout=20)
+
+
+def test_asymmetric_egress_partition_preserves_majority_and_recovers(cluster_config):
+    """Drop all outbound packets from one follower while inbound packets still arrive."""
+    statuses, leader_id = _wait_for_consistent_leader(cluster_config, cluster_config["ports"])
+    isolated = next(item for item in statuses if item["member_id"] != leader_id)
+    index = cluster_config["ports"].index(isolated["port"])
+    container = cluster_config["containers"][index]
+    majority_ports = [port for i, port in enumerate(cluster_config["ports"]) if i != index]
+    isolated_key = f"/hexahive/asymmetric/isolated-{uuid.uuid4().hex}".encode()
+    majority_key = f"/hexahive/asymmetric/majority-{uuid.uuid4().hex}".encode()
+    impaired = False
+
+    try:
+        _set_egress_packet_loss(container, enabled=True)
+        impaired = True
+        time.sleep(5)
+
+        # The remaining two members must retain a common leader and commit
+        # through a direct healthy-member endpoint, independent of proxy retry.
+        majority, majority_leader = _wait_for_consistent_leader(
+            cluster_config, majority_ports, timeout=25
+        )
+        assert len(majority) == 2
+        assert majority_leader in {item["member_id"] for item in majority}
+
+        healthy_client = _client(
+            cluster_config, root=True, port=majority_ports[0], timeout=4
+        )
+        _wait_for_direct_write(
+            healthy_client, majority_key, b"majority-survives-one-way-loss", timeout=20
+        )
+
+        # A local write on the impaired member cannot reach a quorum. The
+        # client request is loopback-only, so it tests the member's own view.
+        attempt = _docker_result(
+            "exec", container, "etcdctl", "--endpoints=http://127.0.0.1:2379",
+            "--user=root:hh-root-ci-password", "--dial-timeout=2s",
+            "--command-timeout=4s", "put", isolated_key.decode(), "must-not-commit",
+        )
+        assert attempt.returncode != 0, "one-way isolated member accepted a write without quorum"
+        assert healthy_client.get(isolated_key) == []
+        assert healthy_client.get(majority_key) == [b"majority-survives-one-way-loss"]
+    finally:
+        if impaired:
+            _set_egress_packet_loss(container, enabled=False)
+
+    recovered, recovered_leader = _wait_for_consistent_leader(
+        cluster_config, cluster_config["ports"], timeout=45
+    )
+    assert len(recovered) == 3
+    assert all(item["leader_id"] == recovered_leader for item in recovered)
+    recovery_client = _client(
+        cluster_config, root=True, port=cluster_config["ports"][0], timeout=4
+    )
+    recovery_key = f"/hexahive/asymmetric/recovered-{uuid.uuid4().hex}".encode()
+    _wait_for_direct_write(recovery_client, recovery_key, b"one-way-link-restored", timeout=20)
+
+
+def _wait_for_direct_write(client, key: bytes, value: bytes, *, timeout: int) -> None:
+    deadline = time.monotonic() + timeout
+    last_error = None
+    while time.monotonic() < deadline:
+        try:
+            client.put(key, value)
+            if client.get(key) == [value]:
+                return
+        except Exception as exc:
+            last_error = exc
+        time.sleep(1)
+    raise AssertionError(f"healthy member did not commit/read write; last_error={last_error!r}")
