@@ -3,6 +3,9 @@ import sqlite3
 import pytest
 
 from hexahive.membership import GENESIS_HASH, MembershipError, MembershipLedger
+from hexahive.coordination import LeaderRecord
+from hexahive.destination_store import DestinationFenceStore
+from hexahive.multi_destination import MultiDestinationFenceBarrier
 
 
 def ledger(tmp_path):
@@ -180,3 +183,44 @@ def test_revision_idempotent_ready_retry_requires_same_evidence(tmp_path):
     assert store.mark_ready("rev", installed_fencing_destinations=["a"])["status"] == "READY"
     with pytest.raises(MembershipError, match="differs"):
         store.mark_ready("rev", installed_fencing_destinations=["a", "b"])
+
+
+
+def test_ready_is_derived_from_actual_destination_barrier(tmp_path):
+    a = DestinationFenceStore(str(tmp_path / "a.db"))
+    b = DestinationFenceStore(str(tmp_path / "b.db"))
+    barrier = MultiDestinationFenceBarrier(
+        str(tmp_path / "barrier.db"), {"a": a, "b": b}
+    )
+    leader = LeaderRecord("default", "coord-a", 21)
+    store = ledger(tmp_path)
+    store.propose(
+        "barrier-backed", coordinator_epoch=21,
+        active_destinations=["a", "b"], fencing_destinations=["a", "b"],
+        actor="operator", reason="bind readiness to barrier",
+    )
+    with pytest.raises(MembershipError, match="not complete"):
+        store.mark_ready_from_barrier("barrier-backed", barrier, leader)
+
+    assert barrier.install(leader) == ("a", "b")
+    ready = store.mark_ready_from_barrier("barrier-backed", barrier, leader)
+    assert ready["status"] == "READY"
+    assert store.commit("barrier-backed", actor="reviewer")["status"] == "COMMITTED"
+
+
+def test_barrier_backed_readiness_rejects_manifest_mismatch(tmp_path):
+    a = DestinationFenceStore(str(tmp_path / "a.db"))
+    b = DestinationFenceStore(str(tmp_path / "b.db"))
+    barrier = MultiDestinationFenceBarrier(
+        str(tmp_path / "barrier.db"), {"a": a, "b": b}
+    )
+    leader = LeaderRecord("default", "coord-a", 22)
+    barrier.install(leader)
+    store = ledger(tmp_path)
+    store.propose(
+        "mismatch", coordinator_epoch=22,
+        active_destinations=["a"], fencing_destinations=["a"],
+        actor="operator", reason="incorrect manifest should fail",
+    )
+    with pytest.raises(MembershipError, match="destination set differs"):
+        store.mark_ready_from_barrier("mismatch", barrier, leader)
