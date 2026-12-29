@@ -178,6 +178,9 @@ authority and destination-side atomic fencing for every protected external write
 
 - [x] Compare etcd and Consul as maintained Raft-backed coordination candidates.
 - [x] Record a provisional etcd v3.7 pilot recommendation and explicit no-deployment/no-dependency gate.
+- [x] Recheck official etcd release and v3.7 API/security guarantees; record v3.7.5 as the provisional pilot baseline as of 2026-12-29.
+- [x] Record that KV transactions are strictly serializable while watches are not linearizable; recovery must use linearizable reads.
+- [x] Record that TLS/mTLS and RBAC must be explicitly enabled and that the official maintained client is Go; leave client-language choice open pending compatibility review.
 - [x] Document the cross-system fencing gap: an etcd epoch alone cannot atomically fence writes to an unrelated database.
 - [ ] Build and run an isolated etcd pilot with TLS/mTLS, RBAC, quorum-loss, partition, restart, and recovery tests.
 - [ ] Implement destination-side epoch barriers and atomic stale-token rejection for each authoritative write store.
