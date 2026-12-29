@@ -87,6 +87,21 @@ class EtcdCoordinationAdapter:
         prefix = f"{self.key_prefix}/groups/{group_token}".encode("utf-8")
         return prefix + b"/epoch", prefix + b"/leader", prefix + b"/commands"
 
+    @staticmethod
+    def _prefix_end(prefix: bytes) -> bytes:
+        end = bytearray(prefix)
+        for index in range(len(end) - 1, -1, -1):
+            if end[index] < 0xFF:
+                end[index] += 1
+                return bytes(end[: index + 1])
+        return b"\\x00"
+
+    def _checkpoint_key(self, group_id: str, consumer_id: str) -> bytes:
+        self._validate_id(consumer_id, "consumer_id")
+        _, _, commands_prefix = self._keys(group_id)
+        token = base64.urlsafe_b64encode(consumer_id.encode("utf-8")).decode("ascii").rstrip("=")
+        return commands_prefix.rsplit(b"/", 1)[0] + b"/checkpoints/" + token.encode("ascii")
+
     def _transaction(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             url = self._client.get_url("/kv/txn")
@@ -291,6 +306,133 @@ class EtcdCoordinationAdapter:
             # Keep the handle so a transient control-plane failure can be retried.
             raise CoordinationUnavailable("etcd leadership release could not be confirmed") from exc
         self._leases.pop(lease_key, None)
+
+    def read_commands(
+        self, group_id: str = "default", *, after_event_id: int = 0, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        self._validate_id(group_id, "group_id", 128)
+        if isinstance(after_event_id, bool) or not isinstance(after_event_id, int) or after_event_id < 0:
+            raise ValueError("after_event_id must be a non-negative integer")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit must be an integer between 1 and 1000")
+        _, _, commands_prefix = self._keys(group_id)
+        prefix = commands_prefix + b"/"
+        range_request: dict[str, Any] = {
+            "key": self._b64(prefix),
+            "range_end": self._b64(self._prefix_end(prefix)),
+            "sort_order": "ASCEND",
+            "sort_target": "CREATE",
+            "limit": str(limit),
+        }
+        if after_event_id:
+            # Command records are immutable, so mod_revision equals create_revision.
+            range_request["min_mod_revision"] = str(after_event_id + 1)
+        response = self._transaction({
+            "compare": [],
+            "success": [{"request_range": range_request}],
+            "failure": [],
+        })
+        rows = []
+        for kv in self._range_kvs(response, 0):
+            try:
+                envelope = json.loads(self._unb64(kv["value"]).decode("utf-8"))
+                event_id = int(kv["create_revision"])
+                if envelope["group_id"] != group_id or event_id <= after_event_id:
+                    raise ValueError("command record does not match its journal key")
+                rows.append({
+                    "event_id": event_id,
+                    "epoch": int(envelope["epoch"]),
+                    "coordinator_id": envelope["coordinator_id"],
+                    "command_id": envelope["command_id"],
+                    "payload": envelope["payload"],
+                })
+            except (KeyError, ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise CoordinationUnavailable("etcd command journal record is malformed") from exc
+        return rows
+
+    def read_checkpoint(self, consumer_id: str, group_id: str = "default") -> int:
+        key = self._checkpoint_key(group_id, consumer_id)
+        response = self._transaction({
+            "compare": [],
+            "success": [{"request_range": {"key": self._b64(key)}}],
+            "failure": [],
+        })
+        kvs = self._range_kvs(response, 0)
+        if not kvs:
+            return 0
+        try:
+            return int(self._unb64(kvs[0]["value"]).decode("ascii"))
+        except (KeyError, ValueError, UnicodeDecodeError) as exc:
+            raise CoordinationUnavailable("etcd consumer checkpoint is malformed") from exc
+
+    def acknowledge_checkpoint(
+        self, consumer_id: str, event_id: int, *, group_id: str = "default"
+    ) -> int:
+        self._validate_id(group_id, "group_id", 128)
+        self._validate_id(consumer_id, "consumer_id")
+        if isinstance(event_id, bool) or not isinstance(event_id, int) or event_id < 1:
+            raise ValueError("event_id must be a positive integer")
+        _, _, commands_prefix = self._keys(group_id)
+        prefix = commands_prefix + b"/"
+        event_response = self._transaction({
+            "compare": [],
+            "success": [{
+                "request_range": {
+                    "key": self._b64(prefix),
+                    "range_end": self._b64(self._prefix_end(prefix)),
+                    "min_mod_revision": str(event_id),
+                    "max_mod_revision": str(event_id),
+                    "limit": "1",
+                }
+            }],
+            "failure": [],
+        })
+        if not self._range_kvs(event_response, 0):
+            raise ValueError("event_id does not exist in this command group")
+
+        checkpoint_key = self._checkpoint_key(group_id, consumer_id)
+        for _ in range(8):
+            current_response = self._transaction({
+                "compare": [],
+                "success": [{"request_range": {"key": self._b64(checkpoint_key)}}],
+                "failure": [],
+            })
+            current_kvs = self._range_kvs(current_response, 0)
+            current = 0
+            if current_kvs:
+                try:
+                    current = int(self._unb64(current_kvs[0]["value"]).decode("ascii"))
+                except (KeyError, ValueError, UnicodeDecodeError) as exc:
+                    raise CoordinationUnavailable("etcd consumer checkpoint is malformed") from exc
+            if event_id <= current:
+                return current
+            if current_kvs:
+                compare = {
+                    "key": self._b64(checkpoint_key),
+                    "target": "VALUE",
+                    "result": "EQUAL",
+                    "value": self._b64(str(current).encode("ascii")),
+                }
+            else:
+                compare = {
+                    "key": self._b64(checkpoint_key),
+                    "target": "CREATE",
+                    "result": "EQUAL",
+                    "create_revision": 0,
+                }
+            result = self._transaction({
+                "compare": [compare],
+                "success": [{
+                    "request_put": {
+                        "key": self._b64(checkpoint_key),
+                        "value": self._b64(str(event_id).encode("ascii")),
+                    }
+                }],
+                "failure": [],
+            })
+            if result.get("succeeded", False):
+                return event_id
+        raise CoordinationUnavailable("consumer checkpoint could not advance after repeated compare conflicts")
 
     def append_if_leader(
         self,
