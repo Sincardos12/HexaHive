@@ -219,3 +219,17 @@ The Python-first candidate is OpenStack `etcd3gw==2.8.0` (released 2026-11-23, P
 - [x] Retry one HTTP 401 after obtaining a fresh token; do not retry RBAC permission-denied responses.
 - [x] Live-test proactive refresh with a deliberately short local refresh window and verify invalid credentials fail closed.
 - [~] The live test forces a refresh before the server-side token expiry; actual expiry, token revocation, auth-policy revision changes, and signing-key rotation remain separate tests.
+
+
+## Membership command integration checkpoint — 2026-12-29
+
+The three-member etcd live test now exercises the membership workflow end to end:
+
+1. Acquire an etcd-backed coordinator lease through FencedCommandDispatcher.
+2. Install the leader epoch at two local DestinationFenceStore instances through MultiDestinationFenceBarrier.
+3. Propose a versioned MembershipLedger revision and mark it READY only from the completed barrier.
+4. Commit the first revision through MembershipLedger.commit_via_dispatcher, placing the authoritative membership command in the etcd journal.
+5. Simulate a crash after appending a second membership command but before updating its local projection.
+6. Replay both events through CoordinationCommandConsumer; the already-committed first event is idempotent, and the second revision is projected and checkpointed.
+
+The live cluster workflow passed 13 tests including this integration. The destination stores, barrier journal, and membership projection remain local SQLite files on the same CI host; this test does not yet prove distributed destination fencing or cross-host membership rollout.
