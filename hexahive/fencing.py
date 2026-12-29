@@ -75,6 +75,14 @@ class CoordinatorFenceStore:
         conn.execute("PRAGMA busy_timeout = 15000")
         return conn
 
+    @staticmethod
+    def _validate_id(value: str, field: str, max_length: int = 256) -> None:
+        """Validate identifiers before they are used in persistent keys."""
+        if not isinstance(value, str) or not value.strip() or len(value) > max_length:
+            raise ValueError(
+                f"{field} must be a non-empty string of at most {max_length} characters"
+            )
+
     def current(self, group_id: str = "default") -> dict[str, Any]:
         with self._connect() as conn:
             row = conn.execute(
