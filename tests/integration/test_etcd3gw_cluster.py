@@ -6,6 +6,7 @@ import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 import time
+import threading
 import uuid
 
 import pytest
@@ -593,6 +594,63 @@ def test_live_etcd_takeover_blocks_stale_membership_commit(cluster_config, tmp_p
     assert journal[0]["coordinator_id"] == new_leader.coordinator_id
     assert journal[0]["epoch"] == new_leader.epoch
     assert journal[0]["command_id"] == "new-coordinator-health-check"
+    new_adapter.revoke_leadership(new_leader)
+
+
+
+
+def test_live_etcd_concurrent_old_appends_are_linearized_before_or_fenced_by_takeover(cluster_config):
+    """Concurrent old-epoch appends may precede revoke, but never follow new leadership."""
+    group_id = f"takeover-race-{uuid.uuid4().hex}"
+    owner = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
+    old_leader = owner.acquire_leadership(
+        "coordinator-race-old", expected_epoch=0, group_id=group_id
+    )
+    worker_adapters = [
+        EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
+        for _ in range(12)
+    ]
+    start = threading.Barrier(len(worker_adapters) + 1)
+
+    def old_append(index):
+        start.wait(timeout=10)
+        try:
+            event_id = worker_adapters[index].append_if_leader(
+                old_leader,
+                f"racing-old-command-{index}",
+                {"writer": index, "epoch": old_leader.epoch},
+            )
+            return ("COMMITTED", event_id)
+        except StaleEpochError:
+            return ("FENCED", None)
+
+    with ThreadPoolExecutor(max_workers=len(worker_adapters)) as pool:
+        futures = [pool.submit(old_append, index) for index in range(len(worker_adapters))]
+        start.wait(timeout=10)
+        # Revoke while all twelve writers are released from the same barrier.
+        owner.revoke_leadership(old_leader)
+        new_adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
+        new_leader = new_adapter.acquire_leadership(
+            "coordinator-race-new", expected_epoch=old_leader.epoch, group_id=group_id
+        )
+        outcomes = [future.result(timeout=15) for future in futures]
+
+    assert all(status in {"COMMITTED", "FENCED"} for status, _ in outcomes)
+    committed_old_ids = [event_id for status, event_id in outcomes if status == "COMMITTED"]
+    assert len(committed_old_ids) + sum(status == "FENCED" for status, _ in outcomes) == 12
+
+    new_event_id = new_adapter.append_if_leader(
+        new_leader, "new-epoch-after-race", {"epoch": new_leader.epoch}
+    )
+    journal = new_adapter.read_commands(group_id, after_event_id=0, limit=100)
+    assert len(journal) == len(committed_old_ids) + 1
+    old_events = [event for event in journal if event["coordinator_id"] == old_leader.coordinator_id]
+    assert len(old_events) == len(committed_old_ids)
+    assert all(event["epoch"] == old_leader.epoch for event in old_events)
+    assert all(event["event_id"] < new_event_id for event in old_events)
+    assert journal[-1]["command_id"] == "new-epoch-after-race"
+    assert journal[-1]["coordinator_id"] == new_leader.coordinator_id
+    assert journal[-1]["epoch"] == new_leader.epoch
     new_adapter.revoke_leadership(new_leader)
 
 
