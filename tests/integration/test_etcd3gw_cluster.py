@@ -11,6 +11,7 @@ import pytest
 
 from hexahive.etcd_coordination import EtcdCoordinationAdapter
 from hexahive.dispatcher import FencedCommandDispatcher
+from hexahive.consumer import CoordinationCommandConsumer
 from hexahive.fencing import CommandConflictError, EpochConflictError, StaleEpochError
 from hexahive.coordination import CoordinationAdapter, CoordinationUnavailable
 
@@ -213,6 +214,20 @@ def test_live_etcd_adapter_claims_renews_and_appends_atomically(cluster_config):
     assert dispatcher.dispatch(leader, "command-1", {"value": 7}) == event_id
     with pytest.raises(CommandConflictError):
         dispatcher.dispatch(leader, "command-1", {"value": 8})
+
+    # Read the durable command journal after leadership has been released.
+    events = adapter.read_commands(group_id, after_event_id=0, limit=10)
+    assert [event["command_id"] for event in events] == ["command-1"]
+    assert events[0]["event_id"] == event_id
+
+    handled = []
+    consumer = CoordinationCommandConsumer(
+        adapter, "projection-worker", handled.append, group_id=group_id
+    )
+    assert consumer.run_once() == 1
+    assert handled[0]["command_id"] == "command-1"
+    assert adapter.read_checkpoint("projection-worker", group_id) == event_id
+    assert consumer.run_once() == 0
 
     adapter.revoke_leadership(leader)
     assert adapter.read_leader(group_id).coordinator_id is None
