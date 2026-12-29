@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from .core import IntakeUnit, RoutingUnit
+from .core import IntakeUnit, RoutingUnit, verify_payload_hash
 from .store import HexagonStore
 
 
@@ -47,6 +47,11 @@ def create_app() -> FastAPI:
         record = store.get(transaction_id)
         if record is None:
             raise HTTPException(status_code=404, detail="Transaction not found")
+        if not verify_payload_hash(record["payload_json"], record["payload_hash"]):
+            raise HTTPException(
+                status_code=500,
+                detail="Stored transaction integrity check failed",
+            )
         return record
 
     @app.get("/audit")
