@@ -123,3 +123,15 @@ def test_signed_endpoint_rejects_unknown_key(tmp_path, monkeypatch):
     response = client.post("/signed-transactions", json=envelope)
     assert response.status_code == 401
     assert response.json()["detail"] == "Unknown sender key"
+
+
+def test_signed_endpoint_rejects_replayed_nonce_after_atomic_save(tmp_path, monkeypatch):
+    private_key = Ed25519PrivateKey.generate()
+    registry = LocalKeyRegistry()
+    key_id = registry.register("alice", private_key.public_key())
+    client = make_client(tmp_path, monkeypatch, registry)
+    envelope = make_signed_request(private_key, key_id)
+
+    assert client.post("/signed-transactions", json=envelope).status_code == 201
+    assert client.post("/signed-transactions", json=envelope).status_code == 409
+    assert len(client.get("/audit").json()) == 1
