@@ -276,3 +276,7 @@ the authoritative state store or consensus state machine.
 - [x] Recover a READY membership revision when the command append succeeded but local projection did not; retries do not duplicate COMMITTED audit events.
 - [x] Reject mismatched membership event bindings without advancing the consumer checkpoint.
 - [~] Local SQLite journal and projection only; distributed log authority, multi-host replay, and cross-store transactional guarantees remain unproven.
+
+- [x] Verify membership projection consumer resumes from durable checkpoint after a new consumer instance starts.
+- [x] Verify projection reads are bounded by configured page size and repeated processing does not duplicate COMMITTED audit events.
+- [~] At-least-once replay is proven only with local SQLite stores; cross-host durable checkpoints and consensus-backed log replay remain release gates.
