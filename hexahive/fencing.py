@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,7 @@ class CoordinatorFenceStore:
         self.db_path = db_path
         if db_path != ":memory:":
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS coordinator_fence (
                     group_id TEXT PRIMARY KEY,
@@ -87,8 +88,8 @@ class CoordinatorFenceStore:
     def claim(
         self, coordinator_id: str, *, expected_epoch: int, group_id: str = "default"
     ) -> int:
-        if not isinstance(coordinator_id, str) or not coordinator_id.strip():
-            raise ValueError("coordinator_id must be a non-empty string")
+        self._validate_id(coordinator_id, "coordinator_id")
+        self._validate_id(group_id, "group_id", 128)
         if isinstance(expected_epoch, bool) or not isinstance(expected_epoch, int) or expected_epoch < 0:
             raise ValueError("expected_epoch must be a non-negative integer")
         with self._connect() as conn:
@@ -124,8 +125,9 @@ class CoordinatorFenceStore:
         *,
         group_id: str = "default",
     ) -> int:
-        if not isinstance(command_id, str) or not command_id.strip():
-            raise ValueError("command_id must be a non-empty string")
+        self._validate_id(coordinator_id, "coordinator_id")
+        self._validate_id(command_id, "command_id")
+        self._validate_id(group_id, "group_id", 128)
         if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 1:
             raise ValueError("epoch must be a positive integer")
         if not isinstance(payload, dict):
