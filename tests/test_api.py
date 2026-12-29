@@ -132,3 +132,28 @@ def test_missing_transaction_returns_404(tmp_path, monkeypatch):
     monkeypatch.setenv("HEXA_DB_PATH", str(tmp_path / "missing.db"))
     client = TestClient(create_app())
     assert client.get("/transactions/not-real").status_code == 404
+
+
+def test_signed_nonce_and_transaction_commit_are_atomic(tmp_path):
+    from hexahive.store import HexagonStore
+
+    store = HexagonStore(str(tmp_path / "atomic.db"))
+    store.save_signed(
+        "tx-1", "{}", "hash-1", "hexagon-0001",
+        network_id="testnet", sender_key_id="sender-key", nonce="nonce-1",
+        expires_at=2000, envelope_json="{}",
+    )
+
+    with pytest.raises(sqlite3.IntegrityError):
+        store.save_signed(
+            "tx-1", "{}", "hash-2", "hexagon-0002",
+            network_id="testnet", sender_key_id="sender-key", nonce="nonce-2",
+            expires_at=2000, envelope_json="{}",
+        )
+
+    recovered = store.save_signed(
+        "tx-2", "{}", "hash-2", "hexagon-0002",
+        network_id="testnet", sender_key_id="sender-key", nonce="nonce-2",
+        expires_at=2000, envelope_json="{}",
+    )
+    assert recovered["transaction_id"] == "tx-2"
