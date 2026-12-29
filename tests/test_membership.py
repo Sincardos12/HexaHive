@@ -244,7 +244,10 @@ def test_old_membership_revision_cannot_be_readied_after_new_epoch(tmp_path):
 
     new_barrier = MultiDestinationFenceBarrier(journal, {"dest": destination})
     assert new_barrier.install(new_leader) == ("dest",)
-    store.commit("old-epoch", actor="reviewer")
+    with pytest.raises(MembershipError, match="not complete"):
+        store.commit_from_barrier(
+            "old-epoch", actor="reviewer", barrier=old_barrier, leader=old_leader
+        )
 
     # A subsequent revision using the stale leader must not pass READY, even
     # though its old journal row still says COMPLETE.
