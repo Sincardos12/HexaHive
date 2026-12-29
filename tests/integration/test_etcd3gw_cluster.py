@@ -10,6 +10,7 @@ import uuid
 import pytest
 
 from hexahive.etcd_coordination import EtcdCoordinationAdapter
+from hexahive.dispatcher import FencedCommandDispatcher
 from hexahive.fencing import CommandConflictError, EpochConflictError, StaleEpochError
 from hexahive.coordination import CoordinationAdapter
 
@@ -196,19 +197,20 @@ def test_live_etcd_adapter_claims_renews_and_appends_atomically(cluster_config):
     group_id = f"adapter-{uuid.uuid4().hex}"
     adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=10)
     assert isinstance(adapter, CoordinationAdapter)
+    dispatcher = FencedCommandDispatcher(adapter, group_id=group_id)
     assert adapter.read_leader(group_id).epoch == 0
 
-    leader = adapter.acquire_leadership("hexahive-coord-a", expected_epoch=0, group_id=group_id)
+    leader = dispatcher.acquire("hexahive-coord-a")
     assert leader.lease_id is not None
     assert adapter.read_leader(group_id) == leader
     adapter.assert_leader(leader)
-    adapter.renew_leadership(leader)
+    dispatcher.renew(leader)
 
-    event_id = adapter.append_if_leader(leader, "command-1", {"value": 7})
+    event_id = dispatcher.dispatch(leader, "command-1", {"value": 7})
     assert event_id > 0
-    assert adapter.append_if_leader(leader, "command-1", {"value": 7}) == event_id
+    assert dispatcher.dispatch(leader, "command-1", {"value": 7}) == event_id
     with pytest.raises(CommandConflictError):
-        adapter.append_if_leader(leader, "command-1", {"value": 8})
+        dispatcher.dispatch(leader, "command-1", {"value": 8})
 
     adapter.revoke_leadership(leader)
     assert adapter.read_leader(group_id).coordinator_id is None
