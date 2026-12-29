@@ -15,6 +15,7 @@ from hexahive.etcd_coordination import EtcdCoordinationAdapter
 from hexahive.dispatcher import FencedCommandDispatcher
 from hexahive.consumer import CoordinationCommandConsumer
 from hexahive.destination_store import DestinationFenceStore
+from hexahive.etcd_destination_store import EtcdDestinationFenceStore
 from hexahive.membership import MembershipLedger
 from hexahive.multi_destination import MultiDestinationFenceBarrier
 from hexahive.fencing import CommandConflictError, EpochConflictError, StaleEpochError
@@ -652,6 +653,93 @@ def test_live_etcd_concurrent_old_appends_are_linearized_before_or_fenced_by_tak
     assert journal[-1]["coordinator_id"] == new_leader.coordinator_id
     assert journal[-1]["epoch"] == new_leader.epoch
     new_adapter.revoke_leadership(new_leader)
+
+
+
+
+def test_live_etcd_destinations_fence_writes_at_the_commit_boundary(cluster_config):
+    """Destinations reject old writers immediately and require new barrier installation."""
+    group_id = f"remote-destinations-{uuid.uuid4().hex}"
+    authority = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
+    old_leader = authority.acquire_leadership(
+        "destination-coordinator-old", expected_epoch=0, group_id=group_id
+    )
+    destinations = {
+        name: EtcdDestinationFenceStore(
+            _client(cluster_config), group_id=group_id, destination_id=name
+        )
+        for name in ("hexagon-store-a", "hexagon-store-b")
+    }
+
+    for destination in destinations.values():
+        assert destination.current_fence() == {"epoch": 0, "coordinator_id": None}
+        destination.install_epoch(old_leader.coordinator_id, old_leader.epoch)
+
+    first_id = destinations["hexagon-store-a"].write(
+        old_leader.coordinator_id, old_leader.epoch, "old-write-1", {"value": "before-takeover"}
+    )
+    assert first_id > 0
+    assert destinations["hexagon-store-a"].write(
+        old_leader.coordinator_id, old_leader.epoch, "old-write-1", {"value": "before-takeover"}
+    ) == first_id
+    with pytest.raises(CommandConflictError):
+        destinations["hexagon-store-a"].write(
+            old_leader.coordinator_id, old_leader.epoch, "old-write-1", {"value": "changed"}
+        )
+
+    authority.revoke_leadership(old_leader)
+    new_leader = authority.acquire_leadership(
+        "destination-coordinator-new", expected_epoch=old_leader.epoch, group_id=group_id
+    )
+
+    # Even before either destination receives the new barrier, its atomic
+    # global-leader comparison blocks direct writes from the old coordinator.
+    with pytest.raises(StaleEpochError):
+        destinations["hexagon-store-a"].write(
+            old_leader.coordinator_id, old_leader.epoch, "old-write-after-takeover", {"value": "reject"}
+        )
+    # New writes are also blocked until each destination installs the new epoch.
+    with pytest.raises(StaleEpochError):
+        destinations["hexagon-store-a"].write(
+            new_leader.coordinator_id, new_leader.epoch, "new-write-before-barrier", {"value": "wait"}
+        )
+
+    destinations["hexagon-store-a"].install_epoch(
+        new_leader.coordinator_id, new_leader.epoch
+    )
+    new_a = destinations["hexagon-store-a"].write(
+        new_leader.coordinator_id, new_leader.epoch, "new-write-a", {"value": "after-barrier-a"}
+    )
+    assert new_a > first_id
+
+    # A partially installed barrier is not enough to authorize writes elsewhere.
+    with pytest.raises(StaleEpochError):
+        destinations["hexagon-store-b"].write(
+            new_leader.coordinator_id, new_leader.epoch, "new-write-before-b-barrier", {"value": "wait"}
+        )
+    destinations["hexagon-store-b"].install_epoch(
+        new_leader.coordinator_id, new_leader.epoch
+    )
+    new_b = destinations["hexagon-store-b"].write(
+        new_leader.coordinator_id, new_leader.epoch, "new-write-b", {"value": "after-barrier-b"}
+    )
+    assert new_b > 0
+
+    for destination in destinations.values():
+        with pytest.raises(StaleEpochError):
+            destination.install_epoch(old_leader.coordinator_id, old_leader.epoch)
+        with pytest.raises(StaleEpochError):
+            destination.write(
+                old_leader.coordinator_id, old_leader.epoch,
+                f"late-old-{destination.destination_id}", {"must": "be-rejected"}
+            )
+
+    writes_a = destinations["hexagon-store-a"].writes()
+    writes_b = destinations["hexagon-store-b"].writes()
+    assert [item["command_id"] for item in writes_a] == ["old-write-1", "new-write-a"]
+    assert [item["command_id"] for item in writes_b] == ["new-write-b"]
+    assert all(item["epoch"] == new_leader.epoch for item in writes_a[1:] + writes_b)
+    authority.revoke_leadership(new_leader)
 
 
 
