@@ -109,3 +109,28 @@ def test_fence_groups_have_independent_epochs(tmp_path):
     assert store.claim("coord-b", expected_epoch=0, group_id="beta") == 1
     assert store.current("alpha")["coordinator_id"] == "coord-a"
     assert store.current("beta")["coordinator_id"] == "coord-b"
+
+
+
+def test_command_journal_paginates_without_skipping_events(tmp_path):
+    store = CoordinatorFenceStore(str(tmp_path / "fence.db"))
+    epoch = store.claim("coord-a", expected_epoch=0)
+    first = store.append_command("coord-a", epoch, "cmd-1", {"n": 1})
+    second = store.append_command("coord-a", epoch, "cmd-2", {"n": 2})
+    third = store.append_command("coord-a", epoch, "cmd-3", {"n": 3})
+
+    page_one = store.commands(limit=2)
+    assert [row["event_id"] for row in page_one] == [first, second]
+    page_two = store.commands(after_event_id=page_one[-1]["event_id"], limit=2)
+    assert [row["event_id"] for row in page_two] == [third]
+    assert store.commands(after_event_id=third) == []
+
+
+@pytest.mark.parametrize(
+    ("after_event_id", "limit"),
+    [(-1, 10), (True, 10), (0, 0), (0, 1001), (0, True)],
+)
+def test_command_journal_rejects_invalid_pagination(after_event_id, limit, tmp_path):
+    store = CoordinatorFenceStore(str(tmp_path / "fence.db"))
+    with pytest.raises(ValueError):
+        store.commands(after_event_id=after_event_id, limit=limit)
