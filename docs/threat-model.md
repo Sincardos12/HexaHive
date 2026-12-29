@@ -14,7 +14,11 @@ This is a first-pass checklist, not a completed security assessment.
 | DoS/resource exhaustion | No rate limiting or quotas | Limits, backpressure, isolation, monitoring |
 | Storage host compromise | SQLite host can rewrite records | Replication, independent verification, protected audit |
 | Network partition/equivocation | No peer network or consensus exists | Protocol design and fault-injection tests |
-| Key compromise | No signing keys are implemented | HSM/KMS design, rotation, revocation, recovery |
+| Key compromise | No signing keys are implemented | Envelope v1 design specifies Ed25519 and key lifecycle; implement registry, rotation, revocation, and reviewed key custody |
+
+## Next security design gate
+
+The proposed signed-envelope contract, replay tuple, time-window rules, trust bootstrap, and required test cases are documented in [transaction-envelope.md](transaction-envelope.md). These are design requirements only; signatures, sender authentication, and replay protection are not implemented yet.
 
 ## Non-claims
 
