@@ -8,8 +8,14 @@ from typing import Any
 
 
 def canonical_json(payload: dict[str, Any]) -> str:
-    """Serialize a JSON object deterministically for hashing and persistence."""
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    """Serialize a JSON object deterministically; reject non-standard NaN/Infinity."""
+    return json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
 
 
 def verify_payload_hash(payload_json: str, expected_hash: str) -> bool:
