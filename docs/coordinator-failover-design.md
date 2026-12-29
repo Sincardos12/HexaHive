@@ -134,3 +134,19 @@ its own checkpoint, it may receive the same event again. Consumers must make
 their effects idempotent and maintain checkpoints in a design whose atomicity
 and failure semantics are explicitly specified. No external side effects or
 consumer checkpoints are implemented by this prototype.
+
+
+### Consumer checkpoints (local prototype)
+
+The command journal now supports durable per-consumer checkpoints scoped by
+coordinator group and consumer ID. A consumer reads events after its stored
+cursor and calls `acknowledge` only after it has successfully handled an event.
+Checkpoint updates are monotonic and are accepted only for an event that exists
+in that group. A checkpoint is persisted independently of any external side
+effect; therefore a crash between performing the side effect and acknowledging
+the event can cause redelivery. Consumers must make side effects idempotent.
+This is at-least-once replay support, not exactly-once execution.
+
+The store explicitly rejects SQLite's plain `:memory:` mode because its
+independent per-operation connections would otherwise see different databases.
+Use a file-backed local database. This remains a single-host prototype.
