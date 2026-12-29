@@ -137,3 +137,10 @@ No cloud resources, paid services, or production deployment are authorized by th
 ## 11. Current implementation boundary
 
 The repository currently has a local SQLite fencing store, local coordination adapter/fake, destination fencing prototypes, multi-destination barrier orchestration, membership ledger, dispatcher, and replay tests. These validate local code paths and ordering invariants under the tested setup. They do not prove Raft, distributed leases, multi-host fencing, partition safety, decentralization, transaction finality, or production availability.
+
+
+## Implementation checkpoint — atomic append contract
+
+The Python adapter contract now includes `append_if_leader(leader_record, command_id, payload)`. The local SQLite adapter delegates this operation to the existing SQLite fence store, where leader identity and epoch are checked in the same transaction as command insertion. The deterministic fake implements a lock-protected equivalent for unit tests, including command-ID conflict handling and epoch binding. The dispatcher now calls this single adapter operation rather than performing an advisory assertion followed by a separate append.
+
+This closes the interface gap in the local prototype; it does not make the fake or SQLite adapter distributed. A future etcd adapter must implement the operation with a single linearizable transaction in the etcd authority. Destination-side fencing remains required for mutations in external stores.
