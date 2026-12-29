@@ -210,5 +210,21 @@ the authoritative state store or consensus state machine.
 - [x] Specify staged add/remove flows with active vs fencing-participant sets.
 - [x] Define fail-closed recovery for partial revisions and superseded epochs.
 - [x] Define required audit evidence and release gates.
-- [ ] Implement versioned membership revisions and append-only audit events.
-- [ ] Test add/remove, drain, unreachable destination, restart, and superseding an incomplete revision.
+- [x] Implement local versioned membership revisions with PREPARING/READY/COMMITTED/ABORTED states.
+- [x] Separate active destinations from fencing participants; require exact fencing-set evidence before READY.
+- [x] Add hash-linked append-only audit events with SQLite UPDATE/DELETE guards and chain verification.
+- [x] Test addition, staged retirement, removal after drain, partial evidence rejection, restart recovery, unique revision IDs, and audit immutability.
+- [~] Local SQLite ledger only; READY evidence is caller-supplied and must be wired directly to the destination barrier before use.
+- [ ] Integrate barrier acknowledgements directly; test unreachable destination, restart, and superseding an incomplete revision.
+- [ ] Move membership authority and audit commitments into the consensus-backed coordination substrate.
+
+
+## Versioned membership ledger
+
+- [x] Add monotonic committed membership revisions with a previous-revision hash chain.
+- [x] Keep retiring destinations in the fencing set while removing them from new routing.
+- [x] Require exact all-destination epoch-install evidence before a revision can become READY.
+- [x] Make audit events append-only at the SQLite schema level and verify the SHA-256 event chain.
+- [~] Operator-supplied READY evidence is not yet a direct read of MultiDestinationFenceBarrier or remote destination state.
+- [ ] Integrate READY gating with barrier journal and destination acknowledgements.
+- [ ] Add crash/partition recovery and multi-host membership-change tests.
