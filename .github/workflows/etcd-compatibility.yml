@@ -25,6 +25,6 @@ jobs:
       - name: Install pinned pilot client
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements-etcd-pilot.txt
+          python -m pip install -r requirements-dev.txt -r requirements-etcd-pilot.txt
       - name: Start disposable mTLS etcd and test RBAC, transactions, and leases
         run: bash scripts/run_etcd_compatibility_pilot.sh
