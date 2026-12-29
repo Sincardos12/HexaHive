@@ -57,3 +57,39 @@ def test_vote_rejects_extra_fields():
     vote["hexagon_id"] = "hexagon-3"
     with pytest.raises(VoteError, match="fields"):
         verify_vote(vote, registry, expected_network_id="testnet")
+
+
+def test_key_without_validator_role_cannot_submit_vote():
+    private_key = Ed25519PrivateKey.generate()
+    registry = ValidatorRegistry()
+    key_id = registry.register("guardian-1", private_key.public_key(), roles={"guardian"})
+    vote = sign_vote(
+        private_key,
+        network_id="testnet",
+        transaction_id="tx-123",
+        payload_hash="a" * 64,
+        round_id="round-7",
+        validator_key_id=key_id,
+        decision="ACCEPT",
+        reason_codes=[],
+        state_version="state-12",
+        issued_at=1000,
+    )
+    with pytest.raises(VoteError, match="lacks validator role"):
+        verify_vote(vote, registry, expected_network_id="testnet")
+
+
+def test_revoked_validator_key_cannot_submit_vote():
+    _, registry, vote = setup_vote()
+    key_id = vote["validator_key_id"]
+    assert registry.revoke(key_id) is True
+    with pytest.raises(VoteError, match="revoked"):
+        verify_vote(vote, registry, expected_network_id="testnet")
+
+
+def test_registry_rejects_duplicate_key_under_different_identity():
+    private_key = Ed25519PrivateKey.generate()
+    registry = ValidatorRegistry()
+    registry.register("validator-1", private_key.public_key())
+    with pytest.raises(ValueError, match="another validator"):
+        registry.register("validator-2", private_key.public_key())
