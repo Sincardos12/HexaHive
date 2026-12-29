@@ -39,4 +39,6 @@ The SQLite store adds the optional idempotency-key column using a backward-compa
 7. Specify distributed HexaUnit identity and admission, including Sybil resistance.
 8. Formally compare quorum/finality protocols under explicit fault and network assumptions.
 9. Add multi-process and multi-host integration tests.
-10. Benchmark with documented hardware, workload, concurrency, and failure conditions.
+10. [Local simulation] Exercise delayed, duplicated, dropped, and reordered vote messages; participant crash/recovery; network partitions; and coordinator outages (`hexahive/simulation.py`). Messages blocked by a partition or unavailable coordinator remain queued for retry after recovery. This is a deterministic single-process event simulator, not a multi-process or multi-host network.
+11. Build actual multi-process and multi-host integration tests.
+12. Benchmark with documented hardware, workload, concurrency, and failure conditions.
