@@ -428,7 +428,7 @@ def _start_egress_packet_loss(container: str) -> str:
             "--network", f"container:{container}", "--cap-add=NET_ADMIN",
             "alpine:3.20", "sh", "-ec",
             "apk add --no-cache iproute2 >/dev/null && "
-            "tc qdisc replace dev eth0 root netem loss 100% && sleep 3600",
+            f"tc qdisc replace dev eth0 root netem {profiles[profile]} && sleep 3600",
         ],
         check=False,
         capture_output=True,
@@ -523,7 +523,7 @@ def test_asymmetric_egress_partition_preserves_majority_and_recovers(cluster_con
     sidecar = None
 
     try:
-        sidecar = _start_egress_packet_loss(container)
+        sidecar = _start_egress_netem(container, profile="total_loss")
         time.sleep(5)
 
         # The remaining two members must retain a common leader and commit
@@ -565,6 +565,49 @@ def test_asymmetric_egress_partition_preserves_majority_and_recovers(cluster_con
     )
     recovery_key = f"/hexahive/asymmetric/recovered-{uuid.uuid4().hex}".encode()
     _wait_for_direct_write(recovery_client, recovery_key, b"one-way-link-restored", timeout=20)
+
+
+def test_delayed_jittery_follower_with_packet_loss_preserves_majority_and_recovers(cluster_config):
+    """Apply bounded delay/jitter and random loss to one follower's egress."""
+    statuses, leader_id = _wait_for_consistent_leader(cluster_config, cluster_config["ports"])
+    impaired = next(item for item in statuses if item["member_id"] != leader_id)
+    index = cluster_config["ports"].index(impaired["port"])
+    container = cluster_config["containers"][index]
+    majority_ports = [port for i, port in enumerate(cluster_config["ports"]) if i != index]
+    sidecar = None
+    value = f"committed-during-jitter-{uuid.uuid4().hex}".encode()
+    key = f"/hexahive/netem/jitter-{uuid.uuid4().hex}".encode()
+
+    try:
+        sidecar = _start_egress_netem(container, profile="delay_jitter_loss")
+        time.sleep(8)
+
+        majority, majority_leader = _wait_for_consistent_leader(
+            cluster_config, majority_ports, timeout=25
+        )
+        assert len(majority) == 2
+        assert majority_leader in {item["member_id"] for item in majority}
+
+        # Commit through a healthy majority endpoint, then verify read-after-write.
+        majority_client = _client(
+            cluster_config, root=True, port=majority_ports[0], timeout=5
+        )
+        _wait_for_direct_write(majority_client, key, value, timeout=25)
+        assert majority_client.get(key) == [value]
+    finally:
+        if sidecar is not None:
+            _stop_egress_packet_loss(sidecar)
+
+    recovered, recovered_leader = _wait_for_consistent_leader(
+        cluster_config, cluster_config["ports"], timeout=45
+    )
+    assert len(recovered) == 3
+    assert all(item["leader_id"] == recovered_leader for item in recovered)
+
+    # Every member must serve the committed value after the impaired link heals.
+    for port in cluster_config["ports"]:
+        member_client = _client(cluster_config, root=True, port=port, timeout=5)
+        assert member_client.get(key) == [value]
 
 
 def _wait_for_direct_write(client, key: bytes, value: bytes, *, timeout: int) -> None:
