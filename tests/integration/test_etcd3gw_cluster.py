@@ -277,6 +277,59 @@ def test_live_etcd_adapter_serializes_concurrent_claims(cluster_config):
 
 
 
+
+def test_live_etcd_adapter_serializes_concurrent_dispatches_and_duplicate_retries(cluster_config):
+    """Concurrent HexaUnit-style dispatchers must not duplicate command identities."""
+    group_id = f"concurrent-dispatch-{uuid.uuid4().hex}"
+    leader_adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
+    leader = leader_adapter.acquire_leadership(
+        "concurrent-coordinator", expected_epoch=0, group_id=group_id
+    )
+
+    duplicate_id = "same-logical-command"
+    duplicate_payload = {"transaction_hash": "a" * 64, "decision": "ACCEPT"}
+
+    def append_duplicate(_):
+        adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
+        return adapter.append_if_leader(leader, duplicate_id, duplicate_payload)
+
+    # All callers race to append one logical command. Every successful retry
+    # must resolve to the same immutable etcd create revision.
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        duplicate_revisions = list(pool.map(append_duplicate, range(10)))
+    assert len(set(duplicate_revisions)) == 1
+
+    command_ids = [f"hex unit command {index}" for index in range(12)]
+
+    def append_unique(command_id):
+        adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
+        return adapter.append_if_leader(
+            leader,
+            command_id,
+            {"transaction_index": int(command_id.rsplit(" ", 1)[1]), "decision": "ACCEPT"},
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        unique_revisions = list(pool.map(append_unique, command_ids))
+
+    assert len(set(unique_revisions)) == len(command_ids)
+    assert not (set(unique_revisions) & set(duplicate_revisions))
+
+    with pytest.raises(CommandConflictError):
+        leader_adapter.append_if_leader(
+            leader, duplicate_id, {"transaction_hash": "b" * 64, "decision": "ACCEPT"}
+        )
+
+    journal = leader_adapter.read_commands(group_id, after_event_id=0, limit=100)
+    assert len(journal) == 1 + len(command_ids)
+    assert len({event["command_id"] for event in journal}) == len(journal)
+    assert {event["command_id"] for event in journal} == {duplicate_id, *command_ids}
+    assert all(event["coordinator_id"] == leader.coordinator_id for event in journal)
+    assert all(event["epoch"] == leader.epoch for event in journal)
+
+    leader_adapter.revoke_leadership(leader)
+
+
 def test_jwt_session_refreshes_before_local_token_deadline(cluster_config):
     session = EtcdJWTSession(
         cluster_config["endpoint"],
