@@ -3,7 +3,7 @@ import sqlite3
 import pytest
 
 from hexahive.membership import GENESIS_HASH, MembershipError, MembershipLedger
-from hexahive.coordination import LeaderRecord
+from hexahive.coordination import LeaderRecord, SQLiteCoordinationAdapter
 from hexahive.destination_store import DestinationFenceStore
 from hexahive.dispatcher import FencedCommandDispatcher
 from hexahive.fencing import CoordinatorFenceStore, StaleEpochError
