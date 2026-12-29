@@ -1,4 +1,4 @@
-# Prototype architecture (v0.3)
+# Prototype architecture (v0.4)
 
 ## Data path
 
@@ -33,8 +33,10 @@ The SQLite store adds the optional idempotency-key column using a backward-compa
 1. [Implemented prototype] Define and verify a versioned Ed25519 transaction envelope using RFC 8785 canonicalization and a local trusted-key registry.
 2. [Implemented prototype] Enforce network/time bounds, reject duplicate JSON keys, and persist sender-scoped nonce claims in SQLite before acceptance.
 3. [Implemented prototype] Claim the replay nonce and persist the signed transaction atomically in one SQLite transaction.
-4. Specify distributed HexaUnit identity and admission, including Sybil resistance.
-5. Define and review the validation protocol independently of storage layout.
-6. Model safety/liveness/finality and partition behavior before implementation.
-7. Add multi-process and multi-host integration tests.
-8. Benchmark with documented hardware, workload, concurrency, and failure conditions.
+4. [Local prototype] Verify signed validation votes against an explicit in-memory validator registry and enforce role authorization/revocation.
+5. [Local prototype] Evaluate fixed-membership rounds, idempotent vote retries, quorum thresholds, and equivocation (`hexahive/rounds.py`). This is not consensus or finality.
+6. Persist validator admission and vote/audit evidence outside the Hexagon transaction store.
+7. Specify distributed HexaUnit identity and admission, including Sybil resistance.
+8. Formally compare quorum/finality protocols under explicit fault and network assumptions.
+9. Add multi-process and multi-host integration tests.
+10. Benchmark with documented hardware, workload, concurrency, and failure conditions.
