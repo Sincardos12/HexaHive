@@ -308,11 +308,15 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Document destination-side fencing boundary and why an etcd transaction cannot atomically fence unrelated stores.
 - [x] Define partition, lease-loss, recovery, security, and operational requirements.
 - [x] Define multi-member cluster conformance and fault-injection test gates.
-- [~] Design only: no etcd cluster or production adapter is deployed.
+- [~] Design plus an etcd adapter code prototype and same-host CI cluster proof; no persistent or production deployment.
 - [x] Freeze the local adapter interface in code and add SQLite/fake conformance tests.
 - [x] Route dispatch through one adapter authority and remove the second store handle.
 - [x] Test append/takeover races: an old command is ordered before takeover or rejected, never accepted on a stale retry.
-- [~] Local adapter contract and race behavior pass CI; this is not distributed consensus or multi-host proof.
+- [x] Add EtcdCoordinationAdapter with atomic epoch/leader compare-and-set, lease-bound leader record, explicit renewal, atomic command append, and idempotent retry.
+- [x] Add unit tests for lease loss, process restart, epoch monotonicity, concurrent claims, duplicate retry, and conflicts.
+- [x] Exercise the adapter through FencedCommandDispatcher in the live three-member cluster pilot.
+- [x] Latest live three-member pilot run passed 10 tests.
+- [~] Same-host three-container proof only; this does not establish independent-host or production consensus guarantees.
 - [ ] Run an approved isolated etcd pilot with TLS/mTLS, RBAC, quorum-loss, partition, restart, and recovery tests.
 
 
@@ -326,9 +330,11 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Identify the etcd3gw 2.8.0 transaction wrapper content-type issue and use explicit JSON via the public post method in the pilot harness.
 - [x] Add live integration checks for mTLS, authenticated/unauthenticated requests, RBAC scope, atomic compare-and-append, stale leader rejection, and lease refresh/revoke.
 - [x] Run the one-member etcd v3.7.5 live compatibility pilot; 4 integration tests passed in GitHub Actions.
-- [x] Confirm the standard CI suite remains green with 179 passed and 1 optional integration module skipped.
-- [~] One-member result only; no Raft quorum, leader failover, multi-member partition, or majority-loss claim is made.
-- [ ] Prove multi-member quorum loss, leader change, partition, restart, and recovery; the current one-member pilot cannot satisfy these gates.
+- [x] Run the three-member etcd v3.7.5 quorum/failover pilot; 10 live tests passed after adding the real adapter tests.
+- [x] Confirm standard CI remains green; latest verified count before the newest dispatcher test was 185 passed, 2 optional integration modules skipped.
+- [~] All etcd containers share one CI host; no physical host-loss or independent network-path proof.
+- [x] Prove same-host multi-member leader change, quorum loss, restart, and recovery.
+- [ ] Repeat those tests across independent hosts or VMs with separate network paths.
 - [ ] Implement token lifecycle refresh and explicit fail-closed behavior before a production adapter can use etcd auth.
 
 
