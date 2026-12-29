@@ -93,11 +93,16 @@ def test_only_one_pending_revision_and_revision_ids_are_unique(tmp_path):
             fencing_destinations=["a"], actor="operator", reason="second",
         )
     store.abort("same-id", actor="operator", reason="cancel")
+    with pytest.raises(MembershipError, match="revision ID already exists"):
+        store.propose(
+            "same-id", coordinator_epoch=2, active_destinations=["a"],
+            fencing_destinations=["a"], actor="operator", reason="reused id",
+        )
     store.propose(
-        "same-id", coordinator_epoch=2, active_destinations=["a"],
-        fencing_destinations=["a"], actor="operator", reason="retry id",
+        "next-id", coordinator_epoch=2, active_destinations=["a"],
+        fencing_destinations=["a"], actor="operator", reason="new proposal",
     )
-    assert store.get_revision(2)["revision_id"] == "same-id"
+    assert store.get_revision(1)["revision_id"] == "next-id"
 
 
 @pytest.mark.parametrize(
