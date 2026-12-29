@@ -95,3 +95,31 @@ def test_replay_protection_survives_app_restart(tmp_path, monkeypatch):
     ))
     replay = restarted.post("/signed-transactions", json=envelope)
     assert replay.status_code == 409
+
+
+def test_signed_endpoint_rejects_duplicate_json_keys(tmp_path, monkeypatch):
+    private_key = Ed25519PrivateKey.generate()
+    registry = LocalKeyRegistry()
+    key_id = registry.register("alice", private_key.public_key())
+    client = make_client(tmp_path, monkeypatch, registry)
+    envelope = make_signed_request(private_key, key_id)
+    body = (
+        '{"schema_version":1,"network_id":"testnet",'
+        '"network_id":"attacker-network",'
+        + __import__("json").dumps({k: v for k, v in envelope.items() if k != "network_id"})[1:]
+    )
+    response = client.post(
+        "/signed-transactions", content=body,
+        headers={"content-type": "application/json"},
+    )
+    assert response.status_code == 422
+
+
+def test_signed_endpoint_rejects_unknown_key(tmp_path, monkeypatch):
+    private_key = Ed25519PrivateKey.generate()
+    registry = LocalKeyRegistry()
+    client = make_client(tmp_path, monkeypatch, registry)
+    envelope = make_signed_request(private_key, "0" * 64)
+    response = client.post("/signed-transactions", json=envelope)
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Unknown sender key"
