@@ -1,6 +1,6 @@
 # etcd client compatibility review
 
-Status: isolated integration pilot harness added to GitHub; no production client dependency selected or installed. First workflow execution is pending verification.
+Status: one-member etcd v3.7.5 live compatibility pilot passed on 2026-12-29; no production client dependency selected or installed. Multi-member quorum/failover tests remain pending.
 Review date: 2026-12-29.
 Server pilot baseline: etcd v3.7.5, subject to patch/security recheck before execution.
 
@@ -73,7 +73,7 @@ The repository now contains an opt-in GitHub Actions workflow at `.github/workfl
 - atomic transaction compare-and-append, command-create idempotency guard, and stale coordinator compare rejection;
 - lease refresh and revoke behavior.
 
-The pilot is isolated from application runtime dependencies: `etcd3gw==2.8.0` is pinned only in `requirements-etcd-pilot.txt`. A preconfigured requests Session carries the mTLS certificate and raw etcd Authorization token. Token lifecycle refresh is not implemented. The first Actions execution must be inspected before these tests are considered passing. This is a one-member cluster: it cannot prove Raft quorum behavior, multi-member failover, partitions, or distributed consensus under loss of a majority.
+The pilot is isolated from application runtime dependencies: `etcd3gw==2.8.0` is pinned only in `requirements-etcd-pilot.txt`. A preconfigured requests Session carries the mTLS certificate and raw etcd Authorization token. Token lifecycle refresh is not implemented. The isolated GitHub Actions run completed successfully: 4 live integration tests passed against a disposable etcd v3.7.5 one-member cluster. The tests cover mTLS at the edge proxy, RBAC scoping, atomic transaction behavior, stale leader comparison, and lease refresh/revoke. This is a one-member cluster: it does not prove Raft quorum behavior, multi-member failover, partitions, or distributed consensus under loss of a majority.
 
 
 ### Gateway client-certificate identity constraint
@@ -84,3 +84,11 @@ The first live mTLS/RBAC run reached the real etcd v3.7.5 gateway and returned t
 ### etcd3gw transaction wrapper finding
 
 The live pilot initially received a transaction response without a `succeeded` field when using `Etcd3Client.transaction()`. Source review shows that the wrapper passes `data=json.dumps(txn)` to its request helper without explicitly setting JSON content type. The pilot now uses the client's public `post(..., json=txn)` method for `/kv/txn`, which sends an explicit JSON request. This workaround is not yet a production adapter; keep a regression test against the exact pinned client release and reassess on upgrades.
+
+
+## First live pilot result — 2026-12-29
+
+- etcd compatibility workflow run completed successfully; 4 integration tests passed.
+- Standard repository CI also passed: 179 tests passed, 1 optional live integration module skipped because the default test job does not install the optional etcd client.
+- The pilot uses etcd3gw 2.8.0 only in an isolated dependency set; no production dependency or adapter was added.
+- The pilot is one member only. Next release gate is a three-member cluster with leader stop/election, majority-preserving write, no-quorum fail-closed behavior, restart, and recovery.
