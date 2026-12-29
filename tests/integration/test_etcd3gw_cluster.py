@@ -415,20 +415,24 @@ def _docker_result(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["docker", *args], check=False, capture_output=True, text=True, timeout=15)
 
 
-def _start_egress_packet_loss(container: str) -> str:
-    """Start a persistent NET_ADMIN sidecar and drop all member egress packets.
-
-    Keeping the sidecar alive preserves its installed iproute2 binary, so
-    cleanup does not need network access while the target is impaired.
-    """
+def _start_egress_netem(container: str, *, profile: str = "total_loss") -> str:
+    """Start a persistent NET_ADMIN sidecar with a named egress fault profile."""
+    profiles = {
+        "total_loss": "loss 100%",
+        "delay_jitter_loss": "delay 80ms 20ms distribution normal loss 2%",
+    }
+    if profile not in profiles:
+        raise ValueError(f"unknown netem profile: {profile}")
     sidecar = f"hexahive-netem-{uuid.uuid4().hex[:12]}"
+    command = (
+        "apk add --no-cache iproute2 >/dev/null && "
+        f"tc qdisc replace dev eth0 root netem {profiles[profile]} && sleep 3600"
+    )
     result = subprocess.run(
         [
             "docker", "run", "-d", "--name", sidecar,
             "--network", f"container:{container}", "--cap-add=NET_ADMIN",
-            "alpine:3.20", "sh", "-ec",
-            "apk add --no-cache iproute2 >/dev/null && "
-            f"tc qdisc replace dev eth0 root netem {profiles[profile]} && sleep 3600",
+            "alpine:3.20", "sh", "-ec", command,
         ],
         check=False,
         capture_output=True,
@@ -437,7 +441,8 @@ def _start_egress_packet_loss(container: str) -> str:
     )
     if result.returncode != 0:
         raise RuntimeError(
-            f"could not enable egress impairment for {container}: {result.stderr[-2000:]}"
+            f"could not enable {profile} egress impairment for {container}: "
+            f"{result.stderr[-2000:]}"
         )
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
@@ -454,7 +459,6 @@ def _start_egress_packet_loss(container: str) -> str:
     )
     subprocess.run(["docker", "rm", "-f", sidecar], check=False, capture_output=True)
     raise RuntimeError(f"egress impairment sidecar did not stay alive: {logs.stderr[-2000:]}")
-
 
 def _stop_egress_packet_loss(sidecar: str) -> None:
     """Remove qdisc using the already-running sidecar, then remove that sidecar."""
