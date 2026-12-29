@@ -186,3 +186,14 @@ the authoritative state store or consensus state machine.
 - [x] Test idempotent retries and conflicting command IDs.
 - [~] Local single-database proof only; distributed coordination integration and multi-host behavior remain unimplemented.
 - [ ] Define safe multi-destination barrier orchestration and partial-rollout recovery.
+
+
+## Multi-destination barrier orchestration
+
+- [x] Add a durable local rollout journal with per-destination installation acknowledgements.
+- [x] Require all configured destinations to install the new epoch before readiness is reported.
+- [x] Fail closed on partial installation and support idempotent retry after restart.
+- [x] Test partial failure, resume, epoch ownership, group mismatch, and readiness gating.
+- [~] The journal and destinations are local SQLite prototypes; no cross-host atomicity or production-grade durable coordination is claimed.
+- [ ] Define and test controlled destination membership changes (add/remove) without bypassing the barrier.
+- [ ] Move rollout state into the consensus-backed coordination substrate during the etcd pilot.
