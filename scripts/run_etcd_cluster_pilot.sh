@@ -38,6 +38,13 @@ make_cert server "/CN=localhost" "serverAuth"
 make_cert peer "/CN=hexahive-etcd-peer" "serverAuth,clientAuth"
 make_cert client "/O=HexaHive CI Client" "clientAuth"
 
+# Multi-member clients must use stateless JWT auth tokens. etcd documents
+# simple tokens as development-only and stateful per member.
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
+  -out "$CERT_DIR/auth-private.pem" >/dev/null 2>&1
+openssl pkey -in "$CERT_DIR/auth-private.pem" -pubout \
+  -out "$CERT_DIR/auth-public.pem" >/dev/null 2>&1
+
 for index in 0 1 2; do
   case "$index" in
     0) client_port=12379; peer_port=12380 ;;
@@ -56,6 +63,7 @@ for index in 0 1 2; do
     --initial-cluster="$INITIAL_CLUSTER" \
     --initial-cluster-token="hexahive-ci-${GITHUB_RUN_ID:-local}" \
     --initial-cluster-state=new \
+    --auth-token=jwt,priv-key=/certs/auth-private.pem,pub-key=/certs/auth-public.pem,sign-method=RS256,ttl=10m \
     --peer-cert-file=/certs/peer.crt --peer-key-file=/certs/peer.key \
     --peer-trusted-ca-file=/certs/ca.crt --peer-client-cert-auth=true >/dev/null
 done
