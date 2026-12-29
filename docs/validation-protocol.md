@@ -101,6 +101,10 @@ These choices must be compared using threat analysis, formal properties, simulat
 
 `hexahive/simulation.py` models vote-message delivery with deterministic virtual time and supports delay/reordering, duplication, explicit message loss, participant crash/recovery, partitions, and coordinator unavailability. Blocked messages remain queued and are retried after recovery. Tests assert that quorum thresholds are not weakened during a partition and that equivocation remains detectable under message reordering. This harness runs in one process and shares a local validation service; it does not demonstrate peer discovery, independent process state, distributed storage, Byzantine consensus, or finality.
 
+## 10. Related local storage replication status
+
+A separate prototype (`hexahive/replication.py`) writes transaction records to a fixed set of local SQLite replica files with a configured acknowledgement threshold. Reads verify hashes, attempt repair for missing or hash-corrupt copies, and fail closed on conflicting hash-valid copies. This is not a consensus quorum, distributed data availability protocol, or independent-host replication.
+
 ## 10. Implementation gates
 
 1. Turn lifecycle and invariants into state-machine tests.
