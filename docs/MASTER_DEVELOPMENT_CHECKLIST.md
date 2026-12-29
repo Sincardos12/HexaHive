@@ -221,10 +221,21 @@ the authoritative state store or consensus state machine.
 
 ## Versioned membership ledger
 
-- [x] Add monotonic committed membership revisions with a previous-revision hash chain.
+- [x] Add a monotonic membership revision sequence with a previous-committed-revision hash chain.
 - [x] Keep retiring destinations in the fencing set while removing them from new routing.
 - [x] Require exact all-destination epoch-install evidence before a revision can become READY.
 - [x] Make audit events append-only at the SQLite schema level and verify the SHA-256 event chain.
-- [~] Operator-supplied READY evidence is not yet a direct read of MultiDestinationFenceBarrier or remote destination state.
-- [ ] Integrate READY gating with barrier journal and destination acknowledgements.
+- [x] Bind READY gating to MultiDestinationFenceBarrier status, coordinator identity, epoch, and exact fencing manifest.
+- [~] Barrier journal acknowledgements are local SQLite evidence; they are not independent multi-host attestations.
 - [ ] Add crash/partition recovery and multi-host membership-change tests.
+
+
+## Barrier-backed membership readiness
+
+- [x] Add a direct READY path that reads the existing multi-destination barrier journal.
+- [x] Require matching coordinator group, epoch, coordinator identity, exact destination manifest, COMPLETE status, and barrier readiness.
+- [x] Fail closed for unknown, incomplete, partial, or mismatched barriers.
+- [x] Verify end-to-end readiness and commit against two independent local SQLite destination files.
+- [~] Same-host local proof only; barrier journal acknowledgements are not remote attestations or distributed consensus.
+- [ ] Add recovery/chaos tests for process crash between destination installation and journal acknowledgement.
+- [ ] Test stale leader, partition, and membership supersession across independent hosts.
