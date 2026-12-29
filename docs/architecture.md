@@ -30,8 +30,9 @@ The SQLite store adds the optional idempotency-key column using a backward-compa
 
 ## Next engineering gates
 
-1. [Drafted] Define a versioned transaction envelope and cryptographic sender identity in [transaction-envelope.md](transaction-envelope.md).
-2. Implement Ed25519 signatures, nonce/expiry semantics, and atomic sender-scoped replay protection against the documented acceptance sequence.
+1. [Implemented prototype] Define and verify a versioned Ed25519 transaction envelope using RFC 8785 canonicalization and a local trusted-key registry.
+2. [Implemented prototype] Enforce network/time bounds, reject duplicate JSON keys, and persist sender-scoped nonce claims in SQLite before acceptance.
+3. Make nonce claiming and transaction persistence one atomic database transaction; currently a failed save deliberately consumes the nonce.
 3. Specify distributed HexaUnit identity and admission, including Sybil resistance.
 4. Define a formal validation protocol independently of storage layout.
 5. Model safety/liveness/finality and partition behavior before implementation.
