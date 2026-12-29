@@ -1,0 +1,83 @@
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from hexahive.rounds import RoundPolicy
+from hexahive.validation import VoteError, ValidatorRegistry, sign_vote
+from hexahive.validation_service import ValidationService
+from hexahive.vote_journal import VoteJournal
+
+
+def setup(tmp_path):
+    registry = ValidatorRegistry()
+    members = []
+    for i in range(3):
+        private = Ed25519PrivateKey.generate()
+        key_id = registry.register(f"validator-{i}", private.public_key())
+        members.append((private, key_id))
+    policy = RoundPolicy("testnet", "round-1", frozenset(k for _, k in members), 2)
+    journal = VoteJournal(str(tmp_path / "votes.db"))
+    return registry, members, policy, journal
+
+
+def make_vote(private, key_id, decision="ACCEPT", transaction_id="tx-1"):
+    return sign_vote(private, network_id="testnet", transaction_id=transaction_id,
+        payload_hash="a" * 64, round_id="round-1", validator_key_id=key_id,
+        decision=decision, reason_codes=[], state_version="state-1", issued_at=10)
+
+
+def test_service_verifies_and_reaches_provisional_quorum(tmp_path):
+    registry, members, policy, journal = setup(tmp_path)
+    service = ValidationService(policy, registry, journal)
+    assert service.submit(make_vote(*members[0])) == "RECORDED"
+    assert service.submit(make_vote(*members[1])) == "RECORDED"
+    assert service.result().status == "QUORUM_ACCEPT"
+
+
+def test_invalid_signature_is_never_journaled(tmp_path):
+    registry, members, policy, journal = setup(tmp_path)
+    service = ValidationService(policy, registry, journal)
+    vote = make_vote(*members[0])
+    vote["decision"] = "REJECT"
+    with pytest.raises(VoteError, match="signature"):
+        service.submit(vote)
+    assert journal.events("testnet", "round-1") == []
+
+
+def test_revoked_key_is_never_journaled(tmp_path):
+    registry, members, policy, journal = setup(tmp_path)
+    registry.revoke(members[0][1])
+    service = ValidationService(policy, registry, journal)
+    with pytest.raises(VoteError, match="revoked"):
+        service.submit(make_vote(*members[0]))
+    assert journal.events("testnet", "round-1") == []
+
+
+def test_conflicting_transaction_binding_is_rejected(tmp_path):
+    registry, members, policy, journal = setup(tmp_path)
+    service = ValidationService(policy, registry, journal)
+    service.submit(make_vote(*members[0]))
+    with pytest.raises(VoteError, match="transaction binding"):
+        service.submit(make_vote(*members[1], transaction_id="tx-other"))
+    assert len(journal.events("testnet", "round-1")) == 1
+
+
+def test_restart_replays_verified_votes_and_equivocation(tmp_path):
+    registry, members, policy, journal = setup(tmp_path)
+    first = make_vote(*members[0], "ACCEPT")
+    second = make_vote(*members[0], "REJECT")
+    service = ValidationService(policy, registry, journal)
+    assert service.submit(first) == "RECORDED"
+    assert service.submit(second) == "EQUIVOCATION"
+    restarted = ValidationService(policy, registry, journal)
+    assert restarted.result().status == "CONFLICT"
+    assert restarted.result().equivocated == (members[0][1],)
+
+
+def test_duplicate_retry_survives_restart(tmp_path):
+    registry, members, policy, journal = setup(tmp_path)
+    vote = make_vote(*members[0])
+    service = ValidationService(policy, registry, journal)
+    assert service.submit(vote) == "RECORDED"
+    assert service.submit(vote) == "DUPLICATE"
+    restarted = ValidationService(policy, registry, journal)
+    assert restarted.result().accepted == 1
