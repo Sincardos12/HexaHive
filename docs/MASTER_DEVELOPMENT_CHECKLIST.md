@@ -250,3 +250,7 @@ the authoritative state store or consensus state machine.
 - [x] Add a guarded membership commit path that revalidates the live barrier immediately before commit.
 - [x] Test that a revision which was READY before takeover cannot commit using the stale leader after takeover.
 - [~] Local SQLite same-host proof; distributed consensus-backed commit serialization and independent-host race testing remain release gates.
+
+
+- [~] The live-barrier commit guard still has a cross-database race window; it is not linearizable.
+- [ ] Move membership revision commit and leader-epoch validation into one consensus-backed serialization boundary before production use.
