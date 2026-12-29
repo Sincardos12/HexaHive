@@ -44,9 +44,14 @@ def test_partition_prevents_quorum_without_lowering_threshold(tmp_path):
     network.send("unit-1", make_vote(members["unit-1"]))
     network.send("unit-2", make_vote(members["unit-2"]))
     outcomes = network.run()
-    assert [x.outcome for x in outcomes].count("BLOCKED_BY_PARTITION") == 2
+    assert len(outcomes) == 1
+    assert network.pending_messages == 2
     assert service.result().status == "PENDING"
     assert service.result().accepted == 1
+    network.partition_from_coordinator("unit-0", blocked=False)
+    network.partition_from_coordinator("unit-1", blocked=False)
+    assert len(network.run()) == 2
+    assert service.result().status == "QUORUM_ACCEPT"
 
 
 def test_crashed_unit_cannot_send_but_can_recover(tmp_path):
@@ -75,12 +80,14 @@ def test_coordinator_outage_defers_delivery_without_losing_message(tmp_path):
     network, members, service = setup(tmp_path)
     network.coordinator_available = False
     network.send("unit-0", make_vote(members["unit-0"]))
-    assert network.run()[0].outcome == "COORDINATOR_UNAVAILABLE"
+    assert network.run() == []
+    assert network.pending_messages == 1
     assert service.result().status == "PENDING"
     network.coordinator_available = True
+    assert network.run()[0].outcome == "RECORDED"
     network.send("unit-1", make_vote(members["unit-1"]))
     assert network.run()[0].outcome == "RECORDED"
-    assert service.result().status == "PENDING"
+    assert service.result().status == "QUORUM_ACCEPT"
 
 
 def test_equivocation_survives_message_reordering(tmp_path):
