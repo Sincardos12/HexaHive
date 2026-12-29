@@ -6,13 +6,16 @@ CERT_DIR="$(mktemp -d)"
 PREFIX="hexahive-etcd-cluster-${GITHUB_RUN_ID:-local}"
 ETCD_IMAGE="gcr.io/etcd-development/etcd:v3.7.5"
 ETCD_ENDPOINT="https://127.0.0.1:2379"
-ETCD_ENDPOINTS="http://127.0.0.1:12379,http://127.0.0.1:12389,http://127.0.0.1:12399"
-INITIAL_CLUSTER="etcd0=https://127.0.0.1:12380,etcd1=https://127.0.0.1:12390,etcd2=https://127.0.0.1:12400"
+ETCD_ENDPOINTS="http://etcd0:2379,http://etcd1:2379,http://etcd2:2379"
+NETWORK="${PREFIX}-bridge"
+SUBNET="172.29.240.0/24"
+INITIAL_CLUSTER="etcd0=https://etcd0:2380,etcd1=https://etcd1:2380,etcd2=https://etcd2:2380"
 NODES=("$PREFIX-0" "$PREFIX-1" "$PREFIX-2")
 
 cleanup() {
   sudo nginx -s quit -c "$CERT_DIR/nginx.conf" -p "$CERT_DIR/nginx-prefix" >/dev/null 2>&1 || true
   for node in "${NODES[@]}"; do docker rm -f "$node" >/dev/null 2>&1 || true; done
+  docker network rm "$NETWORK" >/dev/null 2>&1 || true
   rm -rf "$CERT_DIR"
 }
 trap cleanup EXIT
@@ -26,7 +29,7 @@ make_cert() {
   openssl req -newkey rsa:3072 -sha256 -nodes -subj "$subject" \
     -keyout "$CERT_DIR/$name.key" -out "$CERT_DIR/$name.csr" >/dev/null 2>&1
   cat > "$CERT_DIR/$name.ext" <<EOF
-subjectAltName=DNS:localhost,IP:127.0.0.1
+subjectAltName=DNS:localhost,DNS:etcd0,DNS:etcd1,DNS:etcd2,IP:127.0.0.1
 extendedKeyUsage=$usage
 keyUsage=digitalSignature,keyEncipherment
 EOF
@@ -37,6 +40,9 @@ EOF
 make_cert server "/CN=localhost" "serverAuth"
 make_cert peer "/CN=hexahive-etcd-peer" "serverAuth,clientAuth"
 make_cert client "/O=HexaHive CI Client" "clientAuth"
+
+# Use a dedicated bridge so the pilot can isolate one member at the Docker network layer.
+docker network create --driver bridge --subnet "$SUBNET" "$NETWORK" >/dev/null
 
 # Multi-member clients must use stateless JWT auth tokens. etcd documents
 # simple tokens as development-only and stateful per member.
@@ -51,15 +57,16 @@ for index in 0 1 2; do
     1) client_port=12389; peer_port=12390 ;;
     2) client_port=12399; peer_port=12400 ;;
   esac
-  docker run -d --name "${NODES[$index]}" --network host \
+  docker run -d --name "${NODES[$index]}" --network "$NETWORK" --ip "172.29.240.$((10 + index))" \
+    -p "127.0.0.1:$client_port:2379" \
     -v "$CERT_DIR:/certs:ro" "$ETCD_IMAGE" \
     etcd \
     --name="etcd$index" \
     --data-dir="/tmp/etcd-data-$index" \
-    --listen-client-urls="http://127.0.0.1:$client_port" \
-    --advertise-client-urls="http://127.0.0.1:$client_port" \
-    --listen-peer-urls="https://127.0.0.1:$peer_port" \
-    --initial-advertise-peer-urls="https://127.0.0.1:$peer_port" \
+    --listen-client-urls="http://0.0.0.0:2379" \
+    --advertise-client-urls="http://etcd$index:2379" \
+    --listen-peer-urls="https://0.0.0.0:2380" \
+    --initial-advertise-peer-urls="https://etcd$index:2380" \
     --initial-cluster="$INITIAL_CLUSTER" \
     --initial-cluster-token="hexahive-ci-${GITHUB_RUN_ID:-local}" \
     --initial-cluster-state=new \
@@ -80,9 +87,9 @@ events {}
 http {
   access_log $CERT_DIR/nginx-prefix/access.log;
   upstream etcd_cluster {
-    server 127.0.0.1:12379 max_fails=1 fail_timeout=1s;
-    server 127.0.0.1:12389 max_fails=1 fail_timeout=1s;
-    server 127.0.0.1:12399 max_fails=1 fail_timeout=1s;
+    server 172.29.240.10:2379 max_fails=1 fail_timeout=1s;
+    server 172.29.240.11:2379 max_fails=1 fail_timeout=1s;
+    server 172.29.240.12:2379 max_fails=1 fail_timeout=1s;
   }
   server {
     listen 127.0.0.1:2379 ssl;
@@ -146,6 +153,7 @@ export ETCD_PILOT_ROOT_USER="root"
 export ETCD_PILOT_ROOT_PASSWORD="hh-root-ci-password"
 export ETCD_PILOT_NODE_PORTS="12379,12389,12399"
 export ETCD_PILOT_CONTAINERS="${NODES[0]},${NODES[1]},${NODES[2]}"
+export ETCD_PILOT_NETWORK="$NETWORK"
 
 cd "$ROOT_DIR"
 pytest -q tests/integration/test_etcd3gw_compatibility.py tests/integration/test_etcd3gw_cluster.py
