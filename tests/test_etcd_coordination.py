@@ -225,3 +225,22 @@ def test_etcd_adapter_rejects_noncanonical_payloads():
     leader = adapter.acquire_leadership("coord-a", expected_epoch=0)
     with pytest.raises(ValueError):
         adapter.append_if_leader(leader, "bad-payload", {"not-finite": float("nan")})
+
+
+def test_etcd_adapter_command_pages_and_monotonic_checkpoints():
+    adapter = EtcdCoordinationAdapter(FakeEtcdGateway())
+    leader = adapter.acquire_leadership("coord-a", expected_epoch=0, group_id="journal")
+    first = adapter.append_if_leader(leader, "command-1", {"n": 1})
+    second = adapter.append_if_leader(leader, "command-2", {"n": 2})
+    third = adapter.append_if_leader(leader, "command-3", {"n": 3})
+
+    page = adapter.read_commands("journal", after_event_id=0, limit=2)
+    assert [item["event_id"] for item in page] == [first, second]
+    assert adapter.read_commands("journal", after_event_id=second, limit=2)[0]["event_id"] == third
+
+    assert adapter.read_checkpoint("consumer-a", "journal") == 0
+    assert adapter.acknowledge_checkpoint("consumer-a", second, group_id="journal") == second
+    assert adapter.acknowledge_checkpoint("consumer-a", first, group_id="journal") == second
+    assert adapter.read_checkpoint("consumer-a", "journal") == second
+    with pytest.raises(ValueError):
+        adapter.acknowledge_checkpoint("consumer-a", 999, group_id="journal")
