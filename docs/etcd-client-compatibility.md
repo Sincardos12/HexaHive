@@ -168,3 +168,13 @@ The corrected run completed successfully: **15 live integration tests passed**. 
 The standard repository CI for the same commit also passed: **189 passed, 2 skipped** (one existing deprecation warning).
 
 Scope: the three etcd processes are separate containers on one GitHub-hosted runner. This verifies a controlled asymmetric network fault in a same-host Docker environment, not independent-host fault tolerance, cross-region behavior, production mTLS topology, or HexaHive application-level consensus. The impairment helper is test infrastructure only; it is not part of the HexaHive runtime.
+
+
+
+### Coordinator lease expiry and stale membership fencing — 2026-12-29
+
+The live three-member etcd v3.7.5 pilot now tests abrupt coordinator loss without an explicit lease revoke. An old coordinator stops renewing its five-second lease; the test waits until the lease-attached leader key expires, acquires the next epoch from a separate adapter instance, and verifies that six concurrent append attempts using the old in-memory leader record are all rejected. Six replacement-coordinator commands are accepted and the authoritative journal contains only those new-epoch commands. The live pilot passed **18 integration tests**; standard CI passed **189 tests, 2 skipped**.
+
+A further live integration test connects this fencing boundary to membership governance. It prepares a READY membership revision and fully installed local destination barrier under the old coordinator, transfers etcd leadership, and then attempts the old coordinator's membership commit while the old barrier still reports ready. The atomic etcd append rejects the stale commit; the local membership projection remains READY and no stale command appears in the journal. A new-epoch health-check command is accepted. After correcting a test invocation to acquire the new leader directly through the adapter, the live pilot passed **19 integration tests in 45.55 seconds** and standard CI passed **189 tests, 2 skipped**.
+
+These are application-adapter integration tests against three etcd containers on one GitHub-hosted CI machine. Destination stores, membership ledger, and barrier remain local SQLite files. This does not establish independent-host fault tolerance, production deployment, or complete distributed HexaHive consensus. Actual JWT expiry/revocation, key rotation, independent destination hosts, and production operations remain open gates.
