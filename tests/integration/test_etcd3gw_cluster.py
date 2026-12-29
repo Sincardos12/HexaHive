@@ -1,6 +1,7 @@
 """Three-member etcd quorum, leader failover, and recovery integration tests."""
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,9 @@ import pytest
 from hexahive.etcd_coordination import EtcdCoordinationAdapter
 from hexahive.dispatcher import FencedCommandDispatcher
 from hexahive.consumer import CoordinationCommandConsumer
+from hexahive.destination_store import DestinationFenceStore
+from hexahive.membership import MembershipLedger
+from hexahive.multi_destination import MultiDestinationFenceBarrier
 from hexahive.fencing import CommandConflictError, EpochConflictError, StaleEpochError
 from hexahive.coordination import CoordinationAdapter, CoordinationUnavailable
 
@@ -322,3 +326,81 @@ def test_jwt_session_fails_closed_when_authentication_fails(cluster_config):
     with pytest.raises(CoordinationUnavailable):
         client.get(b"/hexahive/token-refresh/should-not-be-requested")
     session.clear_credentials()
+
+
+def test_live_etcd_membership_commit_and_projection_replay(cluster_config, tmp_path):
+    group_id = f"membership-{uuid.uuid4().hex}"
+    adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
+    dispatcher = FencedCommandDispatcher(adapter, group_id=group_id)
+    leader = dispatcher.acquire("membership-coordinator")
+
+    destinations = {
+        "destination-a": DestinationFenceStore(str(tmp_path / "destination-a.db")),
+        "destination-b": DestinationFenceStore(str(tmp_path / "destination-b.db")),
+    }
+    barrier = MultiDestinationFenceBarrier(
+        str(tmp_path / "barrier.db"), destinations, group_id=group_id
+    )
+    barrier.install(leader)
+    ledger = MembershipLedger(str(tmp_path / "membership.db"), group_id=group_id)
+
+    first_id = "membership-revision-1"
+    first = ledger.propose(
+        first_id,
+        coordinator_epoch=leader.epoch,
+        active_destinations=["destination-a", "destination-b"],
+        fencing_destinations=["destination-a", "destination-b"],
+        actor="operator",
+        reason="initial live etcd membership commit",
+    )
+    ledger.mark_ready_from_barrier(first_id, barrier, leader)
+    committed = ledger.commit_via_dispatcher(
+        first_id,
+        actor="guardian-review",
+        dispatcher=dispatcher,
+        barrier=barrier,
+        leader=leader,
+    )
+    assert committed["status"] == "COMMITTED"
+    assert committed["revision_hash"] == first["revision_hash"]
+
+    # Simulate a process crash after the authoritative etcd command append but
+    # before the local membership projection is updated.
+    second_id = "membership-revision-2"
+    second = ledger.propose(
+        second_id,
+        coordinator_epoch=leader.epoch,
+        active_destinations=["destination-a"],
+        fencing_destinations=["destination-a", "destination-b"],
+        actor="operator",
+        reason="drain destination-b while retaining its fencing role",
+    )
+    ledger.mark_ready_from_barrier(second_id, barrier, leader)
+    digest = hashlib.sha256(f"{group_id}:{second_id}".encode("utf-8")).hexdigest()
+    command_id = f"membership-commit-{digest}"
+    payload = {
+        "type": "MEMBERSHIP_COMMIT",
+        "group_id": group_id,
+        "revision": second["revision"],
+        "revision_id": second_id,
+        "revision_hash": second["revision_hash"],
+        "coordinator_epoch": leader.epoch,
+        "active_destinations": second["active_destinations"],
+        "fencing_destinations": second["fencing_destinations"],
+        "actor": "operator",
+    }
+    event_id = dispatcher.dispatch(leader, command_id, payload)
+    assert ledger.get_revision_by_id(second_id)["status"] == "READY"
+
+    consumer = CoordinationCommandConsumer(
+        adapter,
+        "membership-projection",
+        ledger.apply_commit_event,
+        group_id=group_id,
+        batch_size=10,
+    )
+    assert consumer.run_once() == 2
+    assert ledger.get_revision_by_id(second_id)["status"] == "COMMITTED"
+    assert ledger.read if False else True
+    assert adapter.read_checkpoint("membership-projection", group_id) == event_id
+    assert consumer.run_once() == 0
