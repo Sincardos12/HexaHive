@@ -29,7 +29,7 @@ class FlakyDestination:
 
 def setup_chain(tmp_path, destination_map=None):
     control = CoordinatorFenceStore(str(tmp_path / "control.db"))
-    dispatcher = FencedCommandDispatcher(SQLiteCoordinationAdapter(control), control)
+    dispatcher = FencedCommandDispatcher(SQLiteCoordinationAdapter(control))
     leader = dispatcher.acquire("coordinator-a")
     real = DestinationFenceStore(str(tmp_path / "destination.db"))
     destinations = destination_map or {"destination-a": real}
