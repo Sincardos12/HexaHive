@@ -1,6 +1,6 @@
 # HexaHive validation protocol — design baseline v0.1
 
-**Status:** design specification plus initial signed-vote evidence primitives in `hexahive/validation.py`. Vote signing and verification, local role admission, and local key revocation are implemented for an explicit in-process validator registry. The registry remains an administrative trust root, not decentralized membership. Distributed validation, quorum decisions, consensus, finality, and peer-to-peer networking are not implemented.
+**Status:** design specification plus initial signed-vote evidence primitives in `hexahive/validation.py`. Vote signing and verification, local role admission, and local key revocation are implemented for an explicit in-process validator registry. The registry remains an administrative trust root, not decentralized membership. A deterministic in-process round evaluator now collects verified votes against an explicit fixed membership and configured threshold, detects equivocation, and reports provisional quorum outcomes. This is a local simulation primitive only: distributed validation, consensus, finality, and peer-to-peer networking are not implemented.
 
 ## 1. Non-negotiable architecture boundaries
 
@@ -101,7 +101,7 @@ These choices must be compared using threat analysis, formal properties, simulat
 
 1. Turn lifecycle and invariants into state-machine tests.
 2. Add persistent, auditable validator admission and key lifecycle management; the current registry is in-memory only.
-3. Add protocol-round validation and duplicate-vote/equivocation tracking.
+3. Add protocol-round validation and duplicate-vote/equivocation tracking. A local in-process evaluator exists in `hexahive/rounds.py`; it is not consensus or durable vote storage.
 4. Build deterministic semantic validation predicates.
 5. Build a local multi-HexaUnit simulator with explicit membership.
 6. Add adversarial schedules for partitions, delays, equivocation, and crashes.
