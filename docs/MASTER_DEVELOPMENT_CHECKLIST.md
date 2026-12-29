@@ -473,3 +473,14 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Standard CI: 189 passed, 2 skipped.
 - [~] Restart journal and membership projection remain local SQLite; logical destinations still share the same etcd cluster.
 - [ ] Repeat partial-barrier recovery with independent destination hosts and an independently replicated control-plane journal.
+
+
+
+### Bounded destination journal pagination checkpoint — 2026-12-29
+
+- [x] Add cursor-based, bounded reads to the etcd-backed destination write journal.
+- [x] Validate cursor and page-size inputs; cap page size at 1000.
+- [x] Verify ordered one-record pages resume after the previous etcd create revision.
+- [x] Live etcd v3.7.5 pilot: 23 integration tests passed in 44.64 seconds.
+- [x] Standard CI: 189 passed, 2 skipped.
+- [ ] Define retention, archival, backup, and compaction policy for destination and control-plane journals.
