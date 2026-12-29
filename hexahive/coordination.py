@@ -27,6 +27,7 @@ class LeaderRecord:
     group_id: str
     coordinator_id: str | None
     epoch: int
+    lease_id: int | None = None
 
 
 @runtime_checkable
@@ -44,6 +45,9 @@ class CoordinationAdapter(Protocol):
 
     def assert_leader(self, record: LeaderRecord) -> None:
         """Reject unavailable, stale, or mismatched leadership metadata."""
+
+    def renew_leadership(self, record: LeaderRecord) -> None:
+        """Renew the active leader lease or fail closed."""
 
     def append_if_leader(
         self, record: LeaderRecord, command_id: str, payload: dict[str, Any]
@@ -78,6 +82,11 @@ class SQLiteCoordinationAdapter:
         current = self.read_leader(record.group_id)
         if current != record:
             raise StaleEpochError("Leadership record is no longer current")
+
+    def renew_leadership(self, record: LeaderRecord) -> None:
+        # The local SQLite prototype has no time-based lease; it can only
+        # confirm that the same fencing record remains current.
+        self.assert_leader(record)
 
     def append_if_leader(
         self, record: LeaderRecord, command_id: str, payload: dict[str, Any]
@@ -147,6 +156,9 @@ class DeterministicFakeCoordinationAdapter:
             )
             if current != record:
                 raise StaleEpochError("Leadership record is no longer current")
+
+    def renew_leadership(self, record: LeaderRecord) -> None:
+        self.assert_leader(record)
 
     def append_if_leader(
         self, record: LeaderRecord, command_id: str, payload: dict[str, Any]
