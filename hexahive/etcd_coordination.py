@@ -278,16 +278,19 @@ class EtcdCoordinationAdapter:
         if not isinstance(record, LeaderRecord) or record.coordinator_id is None or record.lease_id is None:
             raise ValueError("record must include a coordinator identity and lease ID")
         lease_key = (record.group_id, record.coordinator_id, record.epoch, record.lease_id)
-        lease = self._leases.pop(lease_key, None)
+        lease = self._leases.get(lease_key)
         if lease is None:
             raise CoordinationUnavailable("this process does not own the lease handle")
         try:
             self.assert_leader(record)
             lease.revoke()
         except StaleEpochError:
+            self._leases.pop(lease_key, None)
             raise
         except Exception as exc:
+            # Keep the handle so a transient control-plane failure can be retried.
             raise CoordinationUnavailable("etcd leadership release could not be confirmed") from exc
+        self._leases.pop(lease_key, None)
 
     def append_if_leader(
         self,
