@@ -1,6 +1,6 @@
 # etcd client compatibility review
 
-Status: research only; no client dependency selected or installed.
+Status: isolated integration pilot harness added to GitHub; no production client dependency selected or installed. First workflow execution is pending verification.
 Review date: 2026-12-29.
 Server pilot baseline: etcd v3.7.5, subject to patch/security recheck before execution.
 
@@ -21,10 +21,10 @@ Advantages:
 
 Unverified / blocking:
 - Confirm that v2.8.0 supports the exact compare/then transaction body required for leader-fenced append, including comparisons on leader value/mod_revision and a command-id uniqueness key.
-- Confirm bearer-token / etcd RBAC authentication support. Do not assume TLS client certificates alone are equivalent to etcd RBAC.
+- The client accepts a preconfigured requests.Session, so an Authorization token can be attached by the caller. The library does not expose a documented built-in etcd username/password token lifecycle in the constructor; the pilot obtains an auth token through /v3/auth/authenticate and injects it into the session. Token refresh/expiry and safe client replacement remain an application responsibility.
 - Confirm client mTLS behavior, CA verification, certificate rotation, timeouts, retries, and response parsing against etcd v3.7.5.
 - Confirm lease refresh behavior under long-running process, HTTP gateway disconnect, server failover, and quorum loss. A one-shot refresh loop is acceptable only if loss of confirmed renewal immediately stops protected work.
-- Review dependency provenance, OpenStack maintenance, transitive dependencies, and pin the wheel hash before adding it to a runtime environment.
+- PyPI currently reports no trusted-publishing provenance for the 2.8.0 wheel/sdist. The isolated pilot pins the exact version but does not yet vendor or hash-lock all transitive dependencies. Review package provenance, source hash, OpenStack maintenance, and the complete dependency graph before any runtime adoption.
 - Do not use watch delivery as the source of truth; recover with linearizable range reads and durable revisions.
 
 ## Candidate B — official Go clientv3 v3.7.5
@@ -62,3 +62,15 @@ Costs:
 - etcd v3.7 transport security: https://etcd.io/docs/v3.7/op-guide/security/
 - etcd v3.7 RBAC: https://etcd.io/docs/v3.7/op-guide/authentication/rbac/
 - etcd v3.7.5 patch release notes: https://etcd.io/blog/2026/dec-15-patch-release/
+
+
+## Isolated integration harness — added 2026-12-29
+
+The repository now contains an opt-in GitHub Actions workflow at `.github/workflows/etcd-compatibility.yml`, a disposable one-member etcd v3.7.5 mTLS pilot script, and live tests for:
+
+- client TLS certificate enforcement and CA verification;
+- etcd username/password authentication and scoped RBAC authorization;
+- atomic transaction compare-and-append, command-create idempotency guard, and stale coordinator compare rejection;
+- lease refresh and revoke behavior.
+
+The pilot is isolated from application runtime dependencies: `etcd3gw==2.8.0` is pinned only in `requirements-etcd-pilot.txt`. A preconfigured requests Session carries the mTLS certificate and raw etcd Authorization token. Token lifecycle refresh is not implemented. The first Actions execution must be inspected before these tests are considered passing. This is a one-member cluster: it cannot prove Raft quorum behavior, multi-member failover, partitions, or distributed consensus under loss of a majority.
