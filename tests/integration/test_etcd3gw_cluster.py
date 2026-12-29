@@ -17,7 +17,7 @@ from hexahive.consumer import CoordinationCommandConsumer
 from hexahive.destination_store import DestinationFenceStore
 from hexahive.etcd_destination_store import EtcdDestinationFenceStore
 from hexahive.membership import MembershipLedger
-from hexahive.multi_destination import MultiDestinationFenceBarrier
+from hexahive.multi_destination import BarrierIncomplete, MultiDestinationFenceBarrier
 from hexahive.fencing import CommandConflictError, EpochConflictError, StaleEpochError
 from hexahive.coordination import CoordinationAdapter, CoordinationUnavailable
 
@@ -831,6 +831,95 @@ def test_live_membership_barrier_orchestrates_etcd_destinations_end_to_end(clust
         next_leader, "post-barrier-control-command", {"barrier_ready": True}
     )
     next_adapter.revoke_leadership(next_leader)
+
+
+
+
+def test_live_etcd_destination_barrier_resumes_partial_install_after_restart(cluster_config, tmp_path):
+    """A partial remote destination install is fail-closed and resumable."""
+    group_id = f"etcd-barrier-restart-{uuid.uuid4().hex}"
+    adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=15)
+    leader = adapter.acquire_leadership(
+        "barrier-restart-coordinator", expected_epoch=0, group_id=group_id
+    )
+    stores = {
+        name: EtcdDestinationFenceStore(
+            _client(cluster_config), group_id=group_id, destination_id=name
+        )
+        for name in ("hexagon-restart-a", "hexagon-restart-b")
+    }
+    failure_state = {"triggered": False}
+
+    class FailOnceDestination:
+        def __init__(self, destination_id):
+            self.destination_id = destination_id
+
+        def current_fence(self):
+            return stores[self.destination_id].current_fence()
+
+        def install_epoch(self, coordinator_id, epoch):
+            if self.destination_id == "hexagon-restart-b" and not failure_state["triggered"]:
+                failure_state["triggered"] = True
+                raise RuntimeError("simulated transient destination outage")
+            stores[self.destination_id].install_epoch(coordinator_id, epoch)
+
+    wrapped = {
+        name: FailOnceDestination(name)
+        for name in ("hexagon-restart-a", "hexagon-restart-b")
+    }
+    journal_path = str(tmp_path / "etcd-barrier-restart.db")
+    first_process = MultiDestinationFenceBarrier(
+        journal_path, wrapped, group_id=group_id
+    )
+    with pytest.raises(BarrierIncomplete) as failure:
+        first_process.install(leader)
+    assert failure.value.pending == ("hexagon-restart-b",)
+    assert stores["hexagon-restart-a"].current_fence() == {
+        "epoch": leader.epoch, "coordinator_id": leader.coordinator_id
+    }
+    assert stores["hexagon-restart-b"].current_fence() == {
+        "epoch": 0, "coordinator_id": None
+    }
+    assert not first_process.is_ready(leader)
+
+    # Recreate the orchestrator as if the process restarted. The durable
+    # journal preserves the completed destination and retries only the pending one.
+    restarted = MultiDestinationFenceBarrier(
+        journal_path, wrapped, group_id=group_id
+    )
+    assert restarted.install(leader) == ("hexagon-restart-a", "hexagon-restart-b")
+    assert restarted.is_ready(leader)
+    assert all(
+        store.current_fence() == {
+            "epoch": leader.epoch, "coordinator_id": leader.coordinator_id
+        }
+        for store in stores.values()
+    )
+
+    ledger = MembershipLedger(
+        str(tmp_path / "etcd-barrier-restart-membership.db"), group_id=group_id
+    )
+    dispatcher = FencedCommandDispatcher(adapter, group_id=group_id)
+    ledger.propose(
+        "revision-after-barrier-restart",
+        coordinator_epoch=leader.epoch,
+        active_destinations=["hexagon-restart-a", "hexagon-restart-b"],
+        fencing_destinations=["hexagon-restart-a", "hexagon-restart-b"],
+        actor="operator",
+        reason="commit only after remote destination barrier recovery",
+    )
+    ledger.mark_ready_from_barrier(
+        "revision-after-barrier-restart", restarted, leader
+    )
+    committed = ledger.commit_via_dispatcher(
+        "revision-after-barrier-restart",
+        actor="guardian-review",
+        dispatcher=dispatcher,
+        barrier=restarted,
+        leader=leader,
+    )
+    assert committed["status"] == "COMMITTED"
+    adapter.revoke_leadership(leader)
 
 
 
