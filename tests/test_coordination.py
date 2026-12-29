@@ -130,3 +130,15 @@ def test_fake_adapter_append_is_idempotent_and_rejects_payload_conflict():
     assert adapter.append_if_leader(leader, "cmd", {"value": 1}) == event_id
     with pytest.raises(CommandConflictError):
         adapter.append_if_leader(leader, "cmd", {"value": 2})
+
+
+def test_fake_adapter_does_not_replay_command_across_leader_epochs():
+    from hexahive.fencing import CommandConflictError
+
+    adapter = DeterministicFakeCoordinationAdapter()
+    old = adapter.acquire_leadership("coord-old", expected_epoch=0)
+    event_id = adapter.append_if_leader(old, "stable-command", {"value": 1})
+    new = adapter.acquire_leadership("coord-new", expected_epoch=1)
+    with pytest.raises(CommandConflictError):
+        adapter.append_if_leader(new, "stable-command", {"value": 1})
+    assert adapter.append_if_leader(new, "new-command", {"value": 2}) > event_id
