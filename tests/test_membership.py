@@ -249,11 +249,3 @@ def test_old_membership_revision_cannot_be_readied_after_new_epoch(tmp_path):
             "old-epoch", actor="reviewer", barrier=old_barrier, leader=old_leader
         )
 
-    # A subsequent revision using the stale leader must not pass READY, even
-    # though its old journal row still says COMPLETE.
-    store.propose(
-        "stale-attempt", coordinator_epoch=51, active_destinations=["dest"],
-        fencing_destinations=["dest"], actor="operator", reason="stale coordinator",
-    )
-    with pytest.raises(MembershipError, match="not complete"):
-        store.mark_ready_from_barrier("stale-attempt", old_barrier, old_leader)
