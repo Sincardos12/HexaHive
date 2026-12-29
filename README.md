@@ -38,7 +38,7 @@ The API uses `HEXA_DB_PATH` (default: `./hexahive.db`), `HEXA_COUNT` (default: `
 
 ## Security status and limitations
 
-Ed25519 verifies that the signer controls the private key corresponding to a trusted public key. The local registry is a test/development trust boundary, not a decentralized identity or Sybil-resistance system. Replay nonces are persisted in SQLite and scoped by network and sender key. A nonce is deliberately consumed before transaction persistence; if persistence fails ambiguously, the same signed envelope cannot be retried. A production design should make nonce-claim and transaction persistence one atomic operation.
+Ed25519 verifies that the signer controls the private key corresponding to a trusted public key. The local registry is a test/development trust boundary, not a decentralized identity or Sybil-resistance system. Replay nonces are persisted in SQLite and scoped by network and sender key. Nonce claiming and transaction persistence now occur in one SQLite transaction, so a failed transaction insert rolls back the nonce claim as well.
 
 The signed API uses RFC 8785 JSON Canonicalization Scheme for signature bytes and payload hashing. Strict duplicate-key rejection at the raw HTTP JSON parser boundary remains a required hardening task before treating the endpoint as production-safe. SHA-256 is not encryption; SQLite is not distributed storage; signatures do not provide authorization for economic state transitions, consensus, finality, or Sybil resistance.
 
