@@ -254,3 +254,11 @@ the authoritative state store or consensus state machine.
 
 - [~] The live-barrier commit guard still has a cross-database race window; it is not linearizable.
 - [ ] Move membership revision commit and leader-epoch validation into one consensus-backed serialization boundary before production use.
+
+
+## End-to-end local coordinator takeover
+
+- [x] Compose SQLite coordination adapter, coordinator command dispatcher, multi-destination barrier, and independent destination fence store in one integration test.
+- [x] Verify writes succeed before takeover, then old coordinator commands and destination writes are rejected after the new epoch is installed.
+- [x] Verify the new coordinator can write after the barrier completes.
+- [~] Same-host multi-database integration only; real etcd quorum, lease expiry, network partitions, TLS/mTLS, and independent-host behavior remain untested.
