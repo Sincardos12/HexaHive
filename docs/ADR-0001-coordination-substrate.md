@@ -26,7 +26,7 @@ Costs/risks:
 - Adds a dedicated stateful control-plane cluster, operational ownership, backup/restore, upgrades, monitoring, certificate lifecycle, and security configuration.
 - TLS/client certificate authentication and RBAC must be deliberately enabled and configured; do not rely on defaults. Official documentation states transport security and RBAC are not enabled by default.
 - etcd documents strict serializability for KV operations and atomic compare/transaction primitives. Watch streams are not linearizable, so they cannot be the recovery authority.
-- The etcd project maintains an official Go v3 client. Listed Python clients are third-party and are not maintained by the etcd team; client-library maintenance and compatibility must be assessed before choosing one.
+- The etcd project maintains an official Go v3 client. The Python `etcd3gw` client is third-party from the etcd team's perspective but is actively released by OpenStack; version 2.8.0 was published on 2026-11-23. It is a credible Python-first spike candidate, but RBAC token handling and lease-renewal semantics must be verified before selection.
 - Quorum loss means writes/coordination cannot safely proceed. HexaHive must fail closed rather than lower quorum or invent a local leader.
 - Cross-region placement increases consensus latency; prefer a low-latency failure-domain layout for the control plane.
 
@@ -88,6 +88,8 @@ For multiple independently writable stores, each store needs this barrier and en
 - etcd v3.7 transport security: https://etcd.io/docs/v3.7/op-guide/security/
 - etcd v3.7 RBAC: https://etcd.io/docs/v3.7/op-guide/authentication/rbac/
 - etcd v3.7 client library list: https://etcd.io/docs/v3.7/integrations/
+- etcd3gw 2.8.0 package: https://pypi.org/project/etcd3gw/2.8.0/
+- etcd3gw usage and API: https://docs.openstack.org/etcd3gw/latest/usage.html and https://docs.openstack.org/etcd3gw/latest/api/etcd3gw.client.html
 - Official etcd Go client v3.7.5: https://go.etcd.io/etcd/client/v3
 - Consul consensus and quorum: https://developer.hashicorp.com/consul/docs/concept/consensus
 - Consul operational scaling and quorum risks: https://developer.hashicorp.com/consul/docs/manage/scale
@@ -98,5 +100,10 @@ For multiple independently writable stores, each store needs this barrier and en
 - The official GitHub releases page lists etcd v3.7.5 as the latest stable release on the review date. Use v3.7.5 only as the provisional pilot baseline and recheck patch/security status before any pilot begins.
 - The v3.7 API documentation describes atomic compare-and-then transactions. The KV API guarantees strict serializability; watch operations are explicitly not linearizable. Therefore a watch is only a notification mechanism and recovery must use a linearizable range read from a durable cursor.
 - The transport-security guide warns that TLS client/peer authentication and RBAC are not enabled by default. The pilot must explicitly configure both client-to-server and peer mTLS, RBAC least privilege, separate operator credentials, and certificate rotation.
-- The etcd integrations list identifies `etcd/client/v3` as the officially maintained Go client. Its listed Python clients are third-party and are not maintained by the etcd team. The adapter language/client is therefore still an implementation decision: compare a thin Go adapter using the official client against a Python client only after checking its maintenance, v3.7.5 compatibility, timeout semantics, and TLS/RBAC support.
+- The etcd integrations list identifies `etcd/client/v3` as the officially maintained Go client. Its listed Python clients are third-party and are not maintained by the etcd team. The adapter language/client remains an implementation decision: test `etcd3gw==2.8.0` first for v3.7.5 transactions, mTLS, RBAC authentication, and lease renewal; use the official Go client if any security-critical behavior is missing or ambiguous.
 - No etcd binary, client dependency, cluster, cloud resource, or production service has been installed or deployed by this review.
+
+
+## Client compatibility follow-up
+
+A separate research note, `docs/etcd-client-compatibility.md`, compares the official Go client with OpenStack's Python `etcd3gw` 2.8.0. The Python client is the first compatibility-spike candidate to avoid an unnecessary language boundary, but it is not selected until mTLS, RBAC authentication, atomic transaction shape, and lease renewal are proven against the pinned server. The official Go client remains the fallback if any safety-critical behavior is unclear.
