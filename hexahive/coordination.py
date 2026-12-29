@@ -101,7 +101,7 @@ class DeterministicFakeCoordinationAdapter:
     def __init__(self) -> None:
         self._lock = RLock()
         self._leaders: dict[str, LeaderRecord] = {}
-        self._commands: dict[tuple[str, str], tuple[str, int]] = {}
+        self._commands: dict[tuple[str, str], tuple[str, int, str, int]] = {}
         self._next_event_id = 1
         self.available = True
 
@@ -168,12 +168,16 @@ class DeterministicFakeCoordinationAdapter:
             key = (record.group_id, command_id)
             existing = self._commands.get(key)
             if existing is not None:
-                old_payload, old_event_id = existing
-                if old_payload != serialized:
+                old_payload, old_event_id, old_coordinator, old_epoch = existing
+                if (
+                    old_payload != serialized
+                    or old_coordinator != record.coordinator_id
+                    or old_epoch != record.epoch
+                ):
                     from .fencing import CommandConflictError
                     raise CommandConflictError("command_id was already used for a different command")
                 return old_event_id
             event_id = self._next_event_id
             self._next_event_id += 1
-            self._commands[key] = (serialized, event_id)
+            self._commands[key] = (serialized, event_id, record.coordinator_id, record.epoch)
             return event_id
