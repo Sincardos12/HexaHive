@@ -84,3 +84,47 @@ def test_consumer_requires_callable_handler(tmp_path):
     store = make_store(tmp_path)
     with pytest.raises(ValueError, match="callable"):
         CommandConsumer(store, "worker-a", None)
+
+
+def test_coordination_consumer_replays_pages_and_acknowledges_after_success():
+    from hexahive.consumer import CoordinationCommandConsumer
+    from hexahive.coordination import DeterministicFakeCoordinationAdapter
+    from hexahive.dispatcher import FencedCommandDispatcher
+
+    adapter = DeterministicFakeCoordinationAdapter()
+    dispatcher = FencedCommandDispatcher(adapter, group_id="consumer-group")
+    leader = dispatcher.acquire("coord-consumer")
+    dispatcher.dispatch(leader, "c1", {"number": 1})
+    dispatcher.dispatch(leader, "c2", {"number": 2})
+    dispatcher.dispatch(leader, "c3", {"number": 3})
+
+    handled = []
+    consumer = CoordinationCommandConsumer(
+        adapter, "consumer-1", handled.append,
+        group_id="consumer-group", batch_size=2,
+    )
+    assert consumer.run_once() == 2
+    assert [event["command_id"] for event in handled] == ["c1", "c2"]
+    assert consumer.run_once() == 1
+    assert [event["command_id"] for event in handled] == ["c1", "c2", "c3"]
+    assert consumer.run_once() == 0
+
+
+def test_coordination_consumer_does_not_ack_failed_handler():
+    from hexahive.consumer import CoordinationCommandConsumer
+    from hexahive.coordination import DeterministicFakeCoordinationAdapter
+    from hexahive.dispatcher import FencedCommandDispatcher
+
+    adapter = DeterministicFakeCoordinationAdapter()
+    dispatcher = FencedCommandDispatcher(adapter)
+    leader = dispatcher.acquire("coord-consumer")
+    event_id = dispatcher.dispatch(leader, "c1", {"number": 1})
+
+    def fail(_event):
+        raise RuntimeError("handler failed")
+
+    consumer = CoordinationCommandConsumer(adapter, "consumer-1", fail)
+    with pytest.raises(RuntimeError, match="handler failed"):
+        consumer.run_once()
+    assert adapter.read_checkpoint("consumer-1") == 0
+    assert adapter.read_commands(after_event_id=0)[0]["event_id"] == event_id
