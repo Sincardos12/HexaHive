@@ -100,3 +100,39 @@ def test_destination_membership_is_immutable_for_an_epoch(tmp_path):
         changed.install(leader)
     assert changed.is_ready(leader) is False
     assert b.current_fence() == {"epoch": 0, "coordinator_id": None}
+
+
+
+class InstallsThenLosesAck:
+    def __init__(self, wrapped):
+        self.wrapped = wrapped
+        self.lose_ack = True
+
+    def install_epoch(self, coordinator_id, epoch):
+        self.wrapped.install_epoch(coordinator_id, epoch)
+        if self.lose_ack:
+            self.lose_ack = False
+            raise OSError("destination installed epoch but acknowledgement was lost")
+
+
+def test_lost_install_ack_is_reconciled_idempotently_after_restart(tmp_path):
+    a = DestinationFenceStore(str(tmp_path / "a.db"))
+    b_store = DestinationFenceStore(str(tmp_path / "b.db"))
+    journal = str(tmp_path / "barrier.db")
+    leader = LeaderRecord("default", "coord-a", 31)
+
+    first = MultiDestinationFenceBarrier(
+        journal, {"a": a, "b": InstallsThenLosesAck(b_store)}
+    )
+    with pytest.raises(BarrierIncomplete) as exc:
+        first.install(leader)
+    assert exc.value.pending == ("b",)
+    # The destination committed its fence even though the coordinator lost the ACK.
+    assert b_store.current_fence() == {"epoch": 31, "coordinator_id": "coord-a"}
+    assert first.is_ready(leader) is False
+
+    # Restart with the real destination handle. Re-installing the same epoch is idempotent.
+    resumed = MultiDestinationFenceBarrier(journal, {"a": a, "b": b_store})
+    assert resumed.install(leader) == ("a", "b")
+    assert resumed.is_ready(leader)
+    assert resumed.status(31)["status"] == "COMPLETE"
