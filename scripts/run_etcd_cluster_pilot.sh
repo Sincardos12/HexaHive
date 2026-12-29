@@ -75,8 +75,9 @@ for index in 0 1 2; do
     --peer-trusted-ca-file=/certs/ca.crt --peer-client-cert-auth=true >/dev/null
 done
 
-# External client mTLS terminates at the loopback proxy. etcd's three client
-# listeners remain loopback-only; Raft peer traffic uses mutual TLS directly.
+# External client mTLS terminates at the loopback proxy. Host-published client
+# ports bind only to loopback; etcd traffic stays inside the dedicated bridge.
+# Raft peer traffic uses mutual TLS directly.
 sudo apt-get update -qq
 sudo apt-get install -y -qq nginx
 mkdir -p "$CERT_DIR/nginx-prefix"
