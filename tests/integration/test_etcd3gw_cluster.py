@@ -424,7 +424,10 @@ def _set_egress_packet_loss(container: str, *, enabled: bool) -> None:
     if enabled:
         command = "apk add --no-cache iproute2 >/dev/null && tc qdisc replace dev eth0 root netem loss 100%"
     else:
-        command = "tc qdisc del dev eth0 root 2>/dev/null || true"
+        # The cleanup sidecar is a fresh container, so install tc here too.
+        # Do not mask package/tool failures; a false-success cleanup would leave
+        # the member impaired and invalidate the recovery assertion.
+        command = "apk add --no-cache iproute2 >/dev/null && (tc qdisc del dev eth0 root 2>/dev/null || true)"
     result = subprocess.run(
         [
             "docker", "run", "--rm", "--network", f"container:{container}",
