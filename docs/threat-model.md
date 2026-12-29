@@ -18,7 +18,7 @@ This is a first-pass checklist, not a completed security assessment.
 
 ## Current implementation caveats
 
-The signed endpoint uses RFC 8785 canonicalization and rejects duplicate JSON keys at its raw request boundary. Its local key registry is injected by the embedding application and is not decentralized identity. Replay claims are durable in SQLite, but nonce claiming and transaction persistence are separate commits: an ambiguous save failure consumes the nonce. Replay rows are not yet garbage-collected. The unsigned legacy endpoint remains available for compatibility and does not provide sender authentication or replay protection.
+The signed endpoint uses RFC 8785 canonicalization, rejects duplicate JSON keys and non-canonical base64url encodings, and atomically persists the replay claim with the transaction in SQLite. Its local key registry is injected by the embedding application and is not decentralized identity. Replay rows are not yet garbage-collected. The unsigned legacy endpoint remains available for compatibility and does not provide sender authentication or replay protection.
 
 ## Next security design gate
 
