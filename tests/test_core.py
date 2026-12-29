@@ -2,7 +2,7 @@ import hashlib
 
 import pytest
 
-from hexahive.core import IntakeUnit, RoutingUnit, canonical_json
+from hexahive.core import IntakeUnit, RoutingUnit, canonical_json, verify_payload_hash
 
 
 def test_canonical_json_is_order_independent():
@@ -13,6 +13,13 @@ def test_intake_hash_matches_canonical_payload():
     result = IntakeUnit().process({"to": "bob", "amount": 4})
     expected = hashlib.sha256(b'{"amount":4,"to":"bob"}').hexdigest()
     assert result.payload_hash == expected
+
+
+def test_payload_hash_verification_detects_tampering():
+    original = '{"amount":4,"to":"bob"}'
+    digest = hashlib.sha256(original.encode("utf-8")).hexdigest()
+    assert verify_payload_hash(original, digest)
+    assert not verify_payload_hash('{"amount":5,"to":"bob"}', digest)
 
 
 def test_router_is_deterministic_and_in_range():
