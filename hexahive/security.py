@@ -109,7 +109,7 @@ def verify_envelope(
         raise EnvelopeError("Invalid or excessive envelope lifetime")
     if issued_at > current + future_skew_seconds:
         raise EnvelopeError("Envelope was issued too far in the future")
-    if expires_at < current:
+    if expires_at <= current:
         raise EnvelopeError("Envelope has expired")
     _decode_b64url(envelope["nonce"], _B64URL_32, 32)
     signature = _decode_b64url(envelope["signature"], _B64URL_64, 64)
