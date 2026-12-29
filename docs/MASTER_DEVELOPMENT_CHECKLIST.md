@@ -148,14 +148,20 @@ Do not advance a dependent implementation step while its required CI checks are 
 - [x] Add a deterministic, thread-safe fake adapter for contract and failure tests.
 - [x] Fail closed in the fake adapter when the coordination authority is unavailable.
 - [x] Test concurrent compare-and-set candidates and stale leadership records.
+- [x] Add `append_if_leader` to the adapter contract so leadership validation and command append form one operation.
+- [x] Implement the SQLite adapter append through the local fence store's atomic transaction.
+- [x] Implement fake-adapter idempotency, payload-conflict handling, and coordinator-epoch binding.
+- [x] Route the dispatcher through the atomic adapter operation rather than advisory check plus separate append.
+- [x] Test stale-epoch rejection at append time, idempotent retry, payload conflicts, and command-ID reuse across coordinator epochs.
+- [~] Local SQLite/fake contract only; this is not a distributed consensus implementation.
 - [ ] Integrate a real consensus-backed coordination service.
-- [ ] Enforce fencing atomically at every authoritative state mutation boundary.
+- [ ] Enforce fencing atomically at every authoritative state mutation boundary in the production data stores.
 - [ ] Validate behavior across independent hosts and network partitions.
 
-The adapter's `assert_leader` method is an advisory metadata check. It is not
-safe as a standalone authorization check before an unrelated write. Production
-state changes must carry a fencing epoch to, and be rejected atomically by,
-the authoritative state store or consensus state machine.
+The adapter's `assert_leader` method remains an advisory metadata check. The new
+`append_if_leader` operation closes the local dispatcher check-then-append gap,
+but production still requires a single linearizable operation in a consensus
+authority and destination-side atomic fencing for every protected external write.
 
 
 ## Latest development checkpoint — fenced dispatch integration
