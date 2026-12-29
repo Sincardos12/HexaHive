@@ -29,6 +29,56 @@ def test_transaction_round_trip_and_audit(tmp_path, monkeypatch):
     assert len(audit.json()) == 1
 
 
+def test_idempotency_key_returns_original_transaction_on_retry(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEXA_DB_PATH", str(tmp_path / "idempotent.db"))
+    client = TestClient(create_app())
+    body = {"payload": {"from": "alice", "to": "bob", "amount": 7},
+            "idempotency_key": "client-request-001"}
+
+    first = client.post("/transactions", json=body)
+    retry = client.post("/transactions", json=body)
+
+    assert first.status_code == 201
+    assert retry.status_code == 200
+    assert retry.json()["transaction_id"] == first.json()["transaction_id"]
+    assert len(client.get("/audit").json()) == 1
+
+
+def test_idempotency_key_cannot_be_reused_for_different_payload(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEXA_DB_PATH", str(tmp_path / "idempotency-conflict.db"))
+    client = TestClient(create_app())
+    first = client.post(
+        "/transactions",
+        json={"payload": {"amount": 7}, "idempotency_key": "same-key"},
+    )
+    conflict = client.post(
+        "/transactions",
+        json={"payload": {"amount": 8}, "idempotency_key": "same-key"},
+    )
+
+    assert first.status_code == 201
+    assert conflict.status_code == 409
+    assert len(client.get("/audit").json()) == 1
+
+
+def test_payload_larger_than_limit_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEXA_DB_PATH", str(tmp_path / "large.db"))
+    client = TestClient(create_app())
+    response = client.post("/transactions", json={"payload": {"data": "x" * (256 * 1024)}})
+    assert response.status_code == 413
+
+
+def test_non_standard_nan_json_value_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setenv("HEXA_DB_PATH", str(tmp_path / "nan.db"))
+    client = TestClient(create_app())
+    response = client.post(
+        "/transactions",
+        content='{"payload":{"amount":NaN}}',
+        headers={"content-type": "application/json"},
+    )
+    assert response.status_code == 422
+
+
 def test_tampered_stored_payload_is_rejected(tmp_path, monkeypatch):
     db_path = tmp_path / "tampered.db"
     monkeypatch.setenv("HEXA_DB_PATH", str(db_path))
@@ -46,6 +96,26 @@ def test_tampered_stored_payload_is_rejected(tmp_path, monkeypatch):
     fetched = client.get(f"/transactions/{transaction_id}")
     assert fetched.status_code == 500
     assert fetched.json()["detail"] == "Stored transaction integrity check failed"
+
+
+def test_existing_v01_database_is_migrated(tmp_path, monkeypatch):
+    db_path = tmp_path / "legacy.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("""
+            CREATE TABLE transactions (
+                transaction_id TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                payload_hash TEXT NOT NULL,
+                hexagon_id TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+    monkeypatch.setenv("HEXA_DB_PATH", str(db_path))
+    client = TestClient(create_app())
+    assert client.get("/health").status_code == 200
+    with sqlite3.connect(db_path) as connection:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(transactions)")}
+    assert "idempotency_key" in columns
 
 
 def test_missing_transaction_returns_404(tmp_path, monkeypatch):
