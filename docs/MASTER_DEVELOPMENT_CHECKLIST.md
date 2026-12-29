@@ -166,3 +166,13 @@ the authoritative state store or consensus state machine.
 - [~] Local SQLite boundary only; other authoritative stores and external side effects still require their own fencing/idempotency guarantees.
 - [ ] Integrate a real consensus-backed coordination substrate.
 - [ ] Validate fencing across independent hosts, network partitions, and stale process resumption.
+
+
+## Coordination substrate evaluation
+
+- [x] Compare etcd and Consul as maintained Raft-backed coordination candidates.
+- [x] Record a provisional etcd v3.7 pilot recommendation and explicit no-deployment/no-dependency gate.
+- [x] Document the cross-system fencing gap: an etcd epoch alone cannot atomically fence writes to an unrelated database.
+- [ ] Build and run an isolated etcd pilot with TLS/mTLS, RBAC, quorum-loss, partition, restart, and recovery tests.
+- [ ] Implement destination-side epoch barriers and atomic stale-token rejection for each authoritative write store.
+- [ ] Re-evaluate the decision after pilot evidence and approved infrastructure/cost review.
