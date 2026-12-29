@@ -40,7 +40,7 @@ def pilot_config() -> dict[str, str]:
         cert=(cert, key),
         timeout=5,
     )
-    response.raise_for_status()
+    assert response.status_code == 200, f"etcd authentication failed: {response.text}"
     token = response.json().get("token")
     assert isinstance(token, str) and token
 
