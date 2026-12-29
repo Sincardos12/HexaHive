@@ -179,13 +179,28 @@ class CoordinatorFenceStore:
             conn.commit()
             return int(event_id)
 
-    def commands(self, group_id: str = "default") -> list[dict[str, Any]]:
+    def commands(
+        self,
+        group_id: str = "default",
+        *,
+        after_event_id: int = 0,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Read a stable, ordered page from the durable command journal.
+
+        Consumers resume by passing the last successfully handled event_id.
+        Handling external side effects is at-least-once and must be idempotent.
+        """
         self._validate_id(group_id, "group_id", 128)
+        if isinstance(after_event_id, bool) or not isinstance(after_event_id, int) or after_event_id < 0:
+            raise ValueError("after_event_id must be a non-negative integer")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit must be an integer between 1 and 1000")
         with closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT event_id, epoch, coordinator_id, command_id, payload_json, created_at "
-                "FROM fenced_commands WHERE group_id=? ORDER BY event_id",
-                (group_id,),
+                "FROM fenced_commands WHERE group_id=? AND event_id>? ORDER BY event_id LIMIT ?",
+                (group_id, after_event_id, limit),
             ).fetchall()
         return [
             {
