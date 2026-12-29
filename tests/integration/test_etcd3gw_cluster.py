@@ -15,6 +15,8 @@ from hexahive.fencing import CommandConflictError, EpochConflictError, StaleEpoc
 from hexahive.coordination import CoordinationAdapter, CoordinationUnavailable
 
 requests = pytest.importorskip("requests", reason="install requirements-etcd-pilot.txt for live etcd tests")
+etcd_auth = pytest.importorskip("hexahive.etcd_auth", reason="install requirements-etcd-pilot.txt for live etcd tests")
+EtcdJWTSession = etcd_auth.EtcdJWTSession
 etcd3gw_client = pytest.importorskip("etcd3gw.client", reason="install requirements-etcd-pilot.txt for live etcd tests")
 etcd3gw_exceptions = pytest.importorskip("etcd3gw.exceptions", reason="install requirements-etcd-pilot.txt for live etcd tests")
 Etcd3Client = etcd3gw_client.Etcd3Client
