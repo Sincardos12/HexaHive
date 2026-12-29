@@ -256,3 +256,54 @@ def test_live_etcd_adapter_serializes_concurrent_claims(cluster_config):
     assert winner_adapter.read_leader(group_id) == winner_record
     winner_adapter.revoke_leadership(winner_record)
 
+
+
+def test_jwt_session_refreshes_before_local_token_deadline(cluster_config):
+    session = EtcdJWTSession(
+        cluster_config["endpoint"],
+        os.environ["ETCD_PILOT_USER"],
+        os.environ["ETCD_PILOT_PASSWORD"],
+        verify=cluster_config["ca"],
+        cert=(cluster_config["cert"], cluster_config["key"]),
+        token_ttl_seconds=1,
+        refresh_margin_seconds=0.2,
+    )
+    client = Etcd3Client(
+        host="127.0.0.1",
+        port=2379,
+        protocol="https",
+        api_path="/v3/",
+        timeout=5,
+        session=session,
+    )
+    key = f"/hexahive/token-refresh/{uuid.uuid4().hex}".encode()
+    client.put(key, b"before-refresh")
+    assert session.refresh_count == 1
+
+    time.sleep(0.9)
+    assert client.get(key) == [b"before-refresh"]
+    assert session.refresh_count == 2
+    session.clear_credentials()
+
+
+def test_jwt_session_fails_closed_when_authentication_fails(cluster_config):
+    session = EtcdJWTSession(
+        cluster_config["endpoint"],
+        os.environ["ETCD_PILOT_USER"],
+        "deliberately-invalid-password",
+        verify=cluster_config["ca"],
+        cert=(cluster_config["cert"], cluster_config["key"]),
+        token_ttl_seconds=60,
+        refresh_margin_seconds=5,
+    )
+    client = Etcd3Client(
+        host="127.0.0.1",
+        port=2379,
+        protocol="https",
+        api_path="/v3/",
+        timeout=5,
+        session=session,
+    )
+    with pytest.raises(CoordinationUnavailable):
+        client.get(b"/hexahive/token-refresh/should-not-be-requested")
+    session.clear_credentials()
