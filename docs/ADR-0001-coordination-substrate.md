@@ -19,12 +19,14 @@ Advantages:
 - Atomic compare/transaction primitives suitable for compare-and-swap updates to coordinator records.
 - Lease keep-alives provide liveness detection; they must not be treated as a substitute for fencing tokens.
 - Strict serializability and durability are documented for completed KV operations.
-- Current stable documentation line is v3.7; v3.8 documentation is marked draft.
+- The official release page lists v3.7.5 as the latest stable patch at the 2026-12-29 review; the stable documentation line is v3.7. The release must be rechecked and repinned immediately before the pilot.
 - Odd-sized clusters are recommended. A three-member cluster tolerates one member failure; a five-member cluster tolerates two, provided a majority remains available.
 
 Costs/risks:
 - Adds a dedicated stateful control-plane cluster, operational ownership, backup/restore, upgrades, monitoring, certificate lifecycle, and security configuration.
-- TLS/client certificate authentication and RBAC must be deliberately enabled and configured; do not rely on defaults.
+- TLS/client certificate authentication and RBAC must be deliberately enabled and configured; do not rely on defaults. Official documentation states transport security and RBAC are not enabled by default.
+- etcd documents strict serializability for KV operations and atomic compare/transaction primitives. Watch streams are not linearizable, so they cannot be the recovery authority.
+- The etcd project maintains an official Go v3 client. Listed Python clients are third-party and are not maintained by the etcd team; client-library maintenance and compatibility must be assessed before choosing one.
 - Quorum loss means writes/coordination cannot safely proceed. HexaHive must fail closed rather than lower quorum or invent a local leader.
 - Cross-region placement increases consensus latency; prefer a low-latency failure-domain layout for the control plane.
 
@@ -45,7 +47,7 @@ Not recommended for this stage. It would create protocol, membership, snapshot, 
 
 ## Provisional decision
 
-Use **etcd v3.7 as the first pilot candidate**, not as an approved production dependency. Keep the existing `CoordinationAdapter` boundary vendor-neutral. Do not add a runtime dependency or deploy a cluster until the pilot's security, operational, and failure tests pass and infrastructure costs are approved.
+Use **etcd v3.7.5 as the provisional first pilot version**, not as an approved production dependency. Recheck the latest supported patch and security advisories immediately before the pilot; this is a version candidate, not a production pin. Keep the existing `CoordinationAdapter` boundary vendor-neutral. Do not add a runtime dependency or deploy a cluster until the pilot's security, operational, and failure tests pass and infrastructure costs are approved.
 
 Consul remains the fallback candidate if the platform needs its broader service-discovery capabilities. A bespoke Raft implementation is rejected for now.
 
@@ -78,10 +80,23 @@ For multiple independently writable stores, each store needs this barrier and en
 
 ## Sources
 
-- etcd v3.7 API, transactions, leases, watches, auth and maintenance: https://etcd.io/docs/v3.7/learning/api/
-- etcd v3.7 API guarantees: https://etcd.io/docs/v3.7/learning/api_guarantees/
+- etcd releases (v3.7.5 listed as latest stable patch on 2026-12-29): https://github.com/etcd-io/etcd/releases
+- etcd v3.7 API and atomic transactions: https://etcd.io/docs/v3.7/learning/api/
+- etcd v3.7 API guarantees, including strict serializability and non-linearizable watches: https://etcd.io/docs/v3.7/learning/api_guarantees/
 - etcd v3.7 failure modes: https://etcd.io/docs/v3.7/op-guide/failures/
-- etcd v3.7 disaster recovery: https://etcd.io/docs/v3.8/op-guide/recovery/ (v3.8 docs are draft; verify the stable v3.7 recovery guide before implementation)
-- etcd transport security: https://etcd.io/docs/v3.6/op-guide/security/
+- etcd v3.7 disaster recovery: https://etcd.io/docs/v3.7/op-guide/recovery/
+- etcd v3.7 transport security: https://etcd.io/docs/v3.7/op-guide/security/
+- etcd v3.7 RBAC: https://etcd.io/docs/v3.7/op-guide/authentication/rbac/
+- etcd v3.7 client library list: https://etcd.io/docs/v3.7/integrations/
+- Official etcd Go client v3.7.5: https://go.etcd.io/etcd/client/v3
 - Consul consensus and quorum: https://developer.hashicorp.com/consul/docs/concept/consensus
 - Consul operational scaling and quorum risks: https://developer.hashicorp.com/consul/docs/manage/scale
+
+
+## Version and client review — 2026-12-29
+
+- The official GitHub releases page lists etcd v3.7.5 as the latest stable release on the review date. Use v3.7.5 only as the provisional pilot baseline and recheck patch/security status before any pilot begins.
+- The v3.7 API documentation describes atomic compare-and-then transactions. The KV API guarantees strict serializability; watch operations are explicitly not linearizable. Therefore a watch is only a notification mechanism and recovery must use a linearizable range read from a durable cursor.
+- The transport-security guide warns that TLS client/peer authentication and RBAC are not enabled by default. The pilot must explicitly configure both client-to-server and peer mTLS, RBAC least privilege, separate operator credentials, and certificate rotation.
+- The etcd integrations list identifies `etcd/client/v3` as the officially maintained Go client. Its listed Python clients are third-party and are not maintained by the etcd team. The adapter language/client is therefore still an implementation decision: compare a thin Go adapter using the official client against a Python client only after checking its maintenance, v3.7.5 compatibility, timeout semantics, and TLS/RBAC support.
+- No etcd binary, client dependency, cluster, cloud resource, or production service has been installed or deployed by this review.
