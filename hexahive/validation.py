@@ -58,7 +58,9 @@ class ValidatorRegistry:
             raise ValueError("validator_id must contain 1..128 characters")
         if not isinstance(public_key, Ed25519PublicKey):
             raise TypeError("public_key must be an Ed25519 public key")
-        if not roles or not roles.issubset(self.ALLOWED_ROLES):
+        if not isinstance(roles, (set, frozenset)) or not roles:
+            raise ValueError("roles must be a non-empty set of allowed roles")
+        if any(not isinstance(role, str) for role in roles) or not roles.issubset(self.ALLOWED_ROLES):
             raise ValueError("roles must be a non-empty subset of allowed roles")
         key_id = self.key_id(public_key)
         existing = self._validators.get(key_id)
