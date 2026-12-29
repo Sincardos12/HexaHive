@@ -1,0 +1,1 @@
+"""HexaHive prototype package."""
