@@ -120,7 +120,7 @@ def verify_vote(
         raise VoteError("Invalid payload hash")
     if not isinstance(vote["validator_key_id"], str) or not _HEX_64.fullmatch(vote["validator_key_id"]):
         raise VoteError("Invalid validator key identifier")
-    if vote["decision"] not in {"ACCEPT", "REJECT", "ABSTAIN"}:
+    if not isinstance(vote["decision"], str) or vote["decision"] not in {"ACCEPT", "REJECT", "ABSTAIN"}:
         raise VoteError("Invalid vote decision")
     if not isinstance(vote["reason_codes"], list) or any(
         not isinstance(item, str) or not item or len(item) > 64
