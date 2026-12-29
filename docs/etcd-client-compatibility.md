@@ -92,3 +92,10 @@ The live pilot initially received a transaction response without a `succeeded` f
 - Standard repository CI also passed: 179 tests passed, 1 optional live integration module skipped because the default test job does not install the optional etcd client.
 - The pilot uses etcd3gw 2.8.0 only in an isolated dependency set; no production dependency or adapter was added.
 - The pilot is one member only. Next release gate is a three-member cluster with leader stop/election, majority-preserving write, no-quorum fail-closed behavior, restart, and recovery.
+
+
+### Multi-member authentication finding
+
+The first three-member cluster test reached the cluster and completed the one-member compatibility checks, but direct per-member status requests using the default simple auth token returned `Unauthorized`. etcd's v3.7 authentication design explicitly describes simple tokens as development-only and stateful, while JWT tokens are cryptographically signed and stateless. The cluster pilot now configures the same RS256 JWT key pair on all members so an authenticated request can be routed to any member without relying on per-member simple-token state. This is a test configuration; production key custody, rotation, TTL, and external token lifecycle remain separate security requirements.
+
+Official reference: https://etcd.io/docs/v3.7/learning/design-auth-v3/
