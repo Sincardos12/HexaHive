@@ -18,33 +18,56 @@ class HexagonStore:
                     payload_json TEXT NOT NULL,
                     payload_hash TEXT NOT NULL,
                     hexagon_id TEXT NOT NULL,
+                    idempotency_key TEXT UNIQUE,
                     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
                 )
             """)
+            # Backward-compatible migration for databases created by prototype v0.1.
+            columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(transactions)")
+            }
+            if "idempotency_key" not in columns:
+                conn.execute(
+                    "ALTER TABLE transactions ADD COLUMN idempotency_key TEXT"
+                )
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_transactions_hexagon
                 ON transactions(hexagon_id)
             """)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=10)
         conn.row_factory = sqlite3.Row
         return conn
 
-    def save(self, transaction_id: str, payload_json: str,
-             payload_hash: str, hexagon_id: str) -> dict[str, Any]:
+    def save(
+        self,
+        transaction_id: str,
+        payload_json: str,
+        payload_hash: str,
+        hexagon_id: str,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
         with self._connect() as conn:
             conn.execute(
                 """INSERT INTO transactions
-                   (transaction_id, payload_json, payload_hash, hexagon_id)
-                   VALUES (?, ?, ?, ?)""",
-                (transaction_id, payload_json, payload_hash, hexagon_id),
+                   (transaction_id, payload_json, payload_hash, hexagon_id, idempotency_key)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (transaction_id, payload_json, payload_hash, hexagon_id, idempotency_key),
             )
             row = conn.execute(
                 "SELECT * FROM transactions WHERE transaction_id = ?",
                 (transaction_id,),
             ).fetchone()
             return dict(row)
+
+    def get_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM transactions WHERE idempotency_key = ?",
+                (idempotency_key,),
+            ).fetchone()
+            return dict(row) if row else None
 
     def get(self, transaction_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
