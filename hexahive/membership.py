@@ -163,7 +163,11 @@ class MembershipLedger:
                 conn.rollback()
                 raise MembershipError("another membership revision is still pending")
             latest = self._latest_committed(conn)
-            revision = (latest["revision"] if latest else 0) + 1
+            last_number = conn.execute(
+                "SELECT COALESCE(MAX(revision), 0) FROM membership_revisions WHERE group_id=?",
+                (self.group_id,),
+            ).fetchone()[0]
+            revision = last_number + 1
             previous_hash = latest["revision_hash"] if latest else GENESIS_HASH
             if latest is not None and coordinator_epoch < 1:
                 conn.rollback()
