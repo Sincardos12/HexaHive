@@ -40,6 +40,34 @@ class _VoteHandler(socketserver.StreamRequestHandler):
 class _ThreadedServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 32
+
+    def __init__(self, server_address, handler_class, *, max_workers: int):
+        self._worker_slots = threading.BoundedSemaphore(max_workers)
+        super().__init__(server_address, handler_class)
+
+    def process_request(self, request, client_address) -> None:
+        # Bound concurrent handler threads so connection floods cannot create
+        # an unbounded number of worker threads.
+        if not self._worker_slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._worker_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._worker_slots.release()
+
+    def get_request(self):
+        request, client_address = super().get_request()
+        request.settimeout(5.0)
+        return request, client_address
 
 
 class LocalTcpVoteCoordinator:
@@ -52,12 +80,16 @@ class LocalTcpVoteCoordinator:
         port: int = 0,
         *,
         max_message_bytes: int = 64 * 1024,
+        max_workers: int = 32,
     ) -> None:
         if not 256 <= max_message_bytes <= 1024 * 1024:
             raise ValueError("max_message_bytes must be between 256 and 1048576")
+        if type(max_workers) is not int or not 1 <= max_workers <= 256:
+            raise ValueError("max_workers must be an integer between 1 and 256")
         self.service = service
         self.max_message_bytes = max_message_bytes
-        self._server = _ThreadedServer((host, port), _VoteHandler)
+        self.max_workers = max_workers
+        self._server = _ThreadedServer((host, port), _VoteHandler, max_workers=max_workers)
         self._server.coordinator = self  # type: ignore[attr-defined]
         self._thread: threading.Thread | None = None
 
