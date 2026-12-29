@@ -178,3 +178,11 @@ The live three-member etcd v3.7.5 pilot now tests abrupt coordinator loss withou
 A further live integration test connects this fencing boundary to membership governance. It prepares a READY membership revision and fully installed local destination barrier under the old coordinator, transfers etcd leadership, and then attempts the old coordinator's membership commit while the old barrier still reports ready. The atomic etcd append rejects the stale commit; the local membership projection remains READY and no stale command appears in the journal. A new-epoch health-check command is accepted. After correcting a test invocation to acquire the new leader directly through the adapter, the live pilot passed **19 integration tests in 45.55 seconds** and standard CI passed **189 tests, 2 skipped**.
 
 These are application-adapter integration tests against three etcd containers on one GitHub-hosted CI machine. Destination stores, membership ledger, and barrier remain local SQLite files. This does not establish independent-host fault tolerance, production deployment, or complete distributed HexaHive consensus. Actual JWT expiry/revocation, key rotation, independent destination hosts, and production operations remain open gates.
+
+
+
+### Concurrent old-writer race at coordinator takeover — 2026-12-29
+
+The live three-member pilot now releases twelve independent adapter clients simultaneously to append commands under the old coordinator record while the owner revokes the old lease and acquires the next epoch. Each old command must either linearize before revocation or be rejected as stale. The test verifies that every old attempt is accounted for, any accepted old-epoch event has a journal revision before the new-epoch command, and no old coordinator event appears after the new leader's command. The new leader's command is accepted and recorded under the new epoch. The live pilot passed **20 integration tests in 43.96 seconds**; standard CI passed **189 tests, 2 skipped**.
+
+This is a concurrency/ordering test in the same-host three-member etcd CI pilot. It does not measure throughput or prove production-scale availability, independent-host fault tolerance, or end-to-end destination-side distributed transactions.
