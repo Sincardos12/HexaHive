@@ -1,30 +1,39 @@
-# Prototype architecture (v0.1)
+# Prototype architecture (v0.2)
 
 ## Data path
 
 1. A client submits a JSON payload to the intake API.
-2. An **IntakeUnit** serializes the payload using deterministic JSON and calculates SHA-256.
-3. A **RoutingUnit** maps the digest to a storage partition.
-4. The **HexagonStore** persists the payload, digest, partition ID, and timestamp in SQLite.
-5. The API exposes retrieval and a basic append-only-style audit view.
+2. An **IntakeUnit** serializes the payload using strict deterministic JSON and calculates SHA-256.
+3. The API rejects non-standard JSON values and payloads larger than 256 KiB.
+4. An optional client idempotency key makes safe retries possible: the same key and same payload return the original transaction; reusing the key with a different payload is rejected.
+5. A **RoutingUnit** maps the digest to a storage partition.
+6. The **HexagonStore** persists the payload, digest, partition ID, optional idempotency key, and timestamp in SQLite.
+7. On retrieval, the API recalculates the payload hash and rejects a mismatch.
 
 ## Naming and responsibility boundaries
 
 - **Hexagons:** storage partitions only. They are not blocks, validators, or network nodes.
 - **HexaUnits:** software workers with narrow responsibilities (intake, routing, storage in this prototype).
-- The bee/nectar/honey metaphor is explanatory only; the implementation uses explicit data structures and operations.
+- The bee/nectar/honey metaphor is explanatory; implementation uses explicit data structures and operations.
 
 ## What this prototype proves
 
-It demonstrates a minimal, testable transaction intake → deterministic hash → partition routing → storage flow.
+It demonstrates a minimal, testable transaction intake → canonical hash → partition routing → storage flow, with basic integrity verification, bounded payload size, and idempotent client retries.
 
-It does not prove decentralization, scalability, fault tolerance, transaction finality, consensus safety, or throughput under distributed load. No TPS figure should be inferred from local unit tests.
+The idempotency key is a retry-safety mechanism, **not replay protection or sender authentication**. It is not scoped to a verified sender because authenticated sender identities do not exist yet.
+
+It does not prove decentralization, scalability, fault tolerance, transaction finality, consensus safety, or throughput under distributed load. No TPS figure should be inferred from local unit tests. SHA-256 is not encryption and a privileged database operator can alter both payload and hash.
+
+## Compatibility
+
+The SQLite store adds the optional idempotency-key column using a backward-compatible startup migration. Existing prototype databases are retained; no data reset is required.
 
 ## Next engineering gates
 
-1. Define transaction envelope, schema versioning, replay protection, sender authentication, and idempotency.
-2. Specify distributed HexaUnit identity and admission, including Sybil resistance.
-3. Define a formal validation protocol independently of storage layout.
-4. Model safety/liveness/finality and partition behavior before implementation.
-5. Add multi-process and multi-host integration tests.
-6. Benchmark with documented hardware, workload, concurrency, and failure conditions.
+1. Define a versioned transaction envelope and cryptographic sender identity.
+2. Add signatures, nonce/expiry semantics, and sender-scoped replay protection.
+3. Specify distributed HexaUnit identity and admission, including Sybil resistance.
+4. Define a formal validation protocol independently of storage layout.
+5. Model safety/liveness/finality and partition behavior before implementation.
+6. Add multi-process and multi-host integration tests.
+7. Benchmark with documented hardware, workload, concurrency, and failure conditions.
