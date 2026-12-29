@@ -176,3 +176,13 @@ the authoritative state store or consensus state machine.
 - [ ] Build and run an isolated etcd pilot with TLS/mTLS, RBAC, quorum-loss, partition, restart, and recovery tests.
 - [ ] Implement destination-side epoch barriers and atomic stale-token rejection for each authoritative write store.
 - [ ] Re-evaluate the decision after pilot evidence and approved infrastructure/cost review.
+
+
+## Destination-side fencing prototype
+
+- [x] Add a local SQLite destination that installs monotonic coordinator epochs as write barriers.
+- [x] Enforce epoch and coordinator identity atomically with each destination write.
+- [x] Reject stale writers after takeover, epoch regression, and epoch rebinding.
+- [x] Test idempotent retries and conflicting command IDs.
+- [~] Local single-database proof only; distributed coordination integration and multi-host behavior remain unimplemented.
+- [ ] Define safe multi-destination barrier orchestration and partial-rollout recovery.
