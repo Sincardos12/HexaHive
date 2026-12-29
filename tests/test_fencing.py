@@ -83,3 +83,29 @@ def test_invalid_non_finite_payload_is_rejected(tmp_path):
     with pytest.raises(ValueError):
         store.append_command("coord-a", epoch, "cmd-1", {"value": float("nan")})
     assert store.commands() == []
+
+
+
+def test_identifiers_are_bounded_and_validated(tmp_path):
+    store = CoordinatorFenceStore(str(tmp_path / "fence.db"))
+    with pytest.raises(ValueError):
+        store.claim(" ", expected_epoch=0)
+    with pytest.raises(ValueError):
+        store.claim("coord-a", expected_epoch=0, group_id="")
+    with pytest.raises(ValueError):
+        store.claim("x" * 257, expected_epoch=0)
+    epoch = store.claim("coord-a", expected_epoch=0)
+    with pytest.raises(ValueError):
+        store.append_command("", epoch, "cmd-1", {"op": "commit"})
+    with pytest.raises(ValueError):
+        store.append_command("coord-a", epoch, " " * 1, {"op": "commit"})
+    with pytest.raises(ValueError):
+        store.commands("x" * 129)
+
+
+def test_fence_groups_have_independent_epochs(tmp_path):
+    store = CoordinatorFenceStore(str(tmp_path / "fence.db"))
+    assert store.claim("coord-a", expected_epoch=0, group_id="alpha") == 1
+    assert store.claim("coord-b", expected_epoch=0, group_id="beta") == 1
+    assert store.current("alpha")["coordinator_id"] == "coord-a"
+    assert store.current("beta")["coordinator_id"] == "coord-b"
