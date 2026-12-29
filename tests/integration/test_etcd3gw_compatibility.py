@@ -78,6 +78,15 @@ def _b64(value: bytes) -> str:
 
 
 def test_mtls_and_rbac_are_enforced_and_scoped(pilot_config):
+    # The edge proxy must reject a TLS client that presents no client cert.
+    with pytest.raises(requests.exceptions.SSLError):
+        requests.post(
+            pilot_config["endpoint"] + "/v3/auth/authenticate",
+            json={"name": "hexahive", "password": "hh-app-ci-password"},
+            verify=pilot_config["ca"],
+            timeout=5,
+        )
+
     client = _client(pilot_config)
     key = f"/hexahive/integration/{uuid.uuid4().hex}".encode()
     client.put(key, b"authorized")
