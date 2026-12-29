@@ -197,3 +197,10 @@ the authoritative state store or consensus state machine.
 - [~] The journal and destinations are local SQLite prototypes; no cross-host atomicity or production-grade durable coordination is claimed.
 - [ ] Define and test controlled destination membership changes (add/remove) without bypassing the barrier.
 - [ ] Move rollout state into the consensus-backed coordination substrate during the etcd pilot.
+
+## Barrier membership integrity
+
+- [x] Bind each barrier epoch to a stable hash of its sorted destination membership.
+- [x] Reject destination-set drift under an existing epoch and make readiness validate the same membership manifest.
+- [x] Add regression coverage proving a changed destination set cannot pass readiness.
+- [ ] Design and test a controlled membership-change protocol with staged admission, removal/drain, and recovery.
