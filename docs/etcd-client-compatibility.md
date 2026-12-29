@@ -4,6 +4,8 @@ Status: research only; no client dependency selected or installed.
 Review date: 2026-12-29.
 Server pilot baseline: etcd v3.7.5, subject to patch/security recheck before execution.
 
+The v3.7.5 patch release notes list fixes including an RBAC authorization range bypass and premature expiry of short-TTL leases, alongside other security and operational fixes. This reinforces the requirement to use a current supported patch, enable RBAC explicitly, and test lease behavior rather than relying on a version label alone.
+
 ## Candidate A — Python etcd3gw 2.8.0
 
 Evidence:
@@ -59,3 +61,4 @@ Costs:
 - etcd v3.7 API guarantees: https://etcd.io/docs/v3.7/learning/api_guarantees/
 - etcd v3.7 transport security: https://etcd.io/docs/v3.7/op-guide/security/
 - etcd v3.7 RBAC: https://etcd.io/docs/v3.7/op-guide/authentication/rbac/
+- etcd v3.7.5 patch release notes: https://etcd.io/blog/2026/dec-15-patch-release/
