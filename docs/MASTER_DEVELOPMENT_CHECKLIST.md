@@ -204,3 +204,11 @@ the authoritative state store or consensus state machine.
 - [x] Reject destination-set drift under an existing epoch and make readiness validate the same membership manifest.
 - [x] Add regression coverage proving a changed destination set cannot pass readiness.
 - [ ] Design and test a controlled membership-change protocol with staged admission, removal/drain, and recovery.
+
+## Controlled destination membership protocol
+
+- [x] Specify staged add/remove flows with active vs fencing-participant sets.
+- [x] Define fail-closed recovery for partial revisions and superseded epochs.
+- [x] Define required audit evidence and release gates.
+- [ ] Implement versioned membership revisions and append-only audit events.
+- [ ] Test add/remove, drain, unreachable destination, restart, and superseding an incomplete revision.
