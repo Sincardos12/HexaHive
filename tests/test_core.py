@@ -9,6 +9,11 @@ def test_canonical_json_is_order_independent():
     assert canonical_json({"b": 2, "a": 1}) == canonical_json({"a": 1, "b": 2})
 
 
+def test_canonical_json_rejects_non_standard_nan():
+    with pytest.raises(ValueError):
+        canonical_json({"amount": float("nan")})
+
+
 def test_intake_hash_matches_canonical_payload():
     result = IntakeUnit().process({"to": "bob", "amount": 4})
     expected = hashlib.sha256(b'{"amount":4,"to":"bob"}').hexdigest()
