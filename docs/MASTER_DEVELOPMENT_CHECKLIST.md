@@ -184,7 +184,7 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Evaluate OpenStack etcd3gw 2.8.0 as a Python-first compatibility-spike candidate; keep Go clientv3 as fallback.
 - [ ] Verify etcd3gw v3.7.5 transaction, RBAC token, mTLS, timeout, and lease-renewal semantics before adding a runtime dependency.
 - [x] Document the cross-system fencing gap: an etcd epoch alone cannot atomically fence writes to an unrelated database.
-- [ ] Build and run an isolated etcd pilot with TLS/mTLS, RBAC, quorum-loss, partition, restart, and recovery tests.
+- [x] Build and run an isolated etcd pilot with TLS/mTLS, RBAC, quorum-loss, partition, restart, and recovery tests (14 live tests passed on 2026-12-29; same-host Docker bridge only).
 - [ ] Implement destination-side epoch barriers and atomic stale-token rejection for each authoritative write store.
 - [ ] Re-evaluate the decision after pilot evidence and approved infrastructure/cost review.
 
