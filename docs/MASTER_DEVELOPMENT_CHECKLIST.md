@@ -459,3 +459,17 @@ authority and destination-side atomic fencing for every protected external write
 - [~] Barrier journal and membership projection remain local SQLite; both logical destinations share the same etcd cluster as the control plane.
 - [ ] Move barrier journal/projection to a durable replicated control plane and validate recovery on independent hosts.
 - [ ] Validate destination adapters backed by separate production storage systems and independent network paths.
+
+
+
+### Partial etcd destination barrier restart recovery checkpoint — 2026-12-29
+
+- [x] Inject a transient failure while installing the epoch at the second etcd-backed destination.
+- [x] Verify the first destination remains acknowledged, the second is pending, and barrier readiness stays false.
+- [x] Reconstruct the barrier orchestrator from its durable journal to simulate process restart.
+- [x] Verify restart skips the completed destination, retries the pending destination, and checks both live fence records.
+- [x] Verify membership READY/commit is blocked until the resumed barrier is complete.
+- [x] Live etcd v3.7.5 pilot: 23 integration tests passed in 47.86 seconds.
+- [x] Standard CI: 189 passed, 2 skipped.
+- [~] Restart journal and membership projection remain local SQLite; logical destinations still share the same etcd cluster.
+- [ ] Repeat partial-barrier recovery with independent destination hosts and an independently replicated control-plane journal.
