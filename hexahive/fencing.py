@@ -39,9 +39,13 @@ class CoordinatorFenceStore:
     """
 
     def __init__(self, db_path: str) -> None:
+        if db_path == ":memory:":
+            raise ValueError(
+                "CoordinatorFenceStore requires a file-backed SQLite database; "
+                "independent connections cannot share a plain :memory: database"
+            )
         self.db_path = db_path
-        if db_path != ":memory:":
-            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS coordinator_fence (
@@ -54,6 +58,16 @@ class CoordinatorFenceStore:
                 INSERT OR IGNORE INTO coordinator_fence
                     (group_id, current_epoch, coordinator_id)
                 VALUES ('default', 0, NULL)
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS command_checkpoints (
+                    group_id TEXT NOT NULL,
+                    consumer_id TEXT NOT NULL,
+                    last_event_id INTEGER NOT NULL CHECK(last_event_id >= 0),
+                    updated_at TEXT NOT NULL DEFAULT
+                        (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    PRIMARY KEY(group_id, consumer_id)
+                )
             """)
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS fenced_commands (
@@ -178,6 +192,48 @@ class CoordinatorFenceStore:
             event_id = cursor.lastrowid
             conn.commit()
             return int(event_id)
+
+    def checkpoint(self, consumer_id: str, group_id: str = "default") -> int:
+        """Return the last acknowledged event for a consumer, or zero."""
+        self._validate_id(consumer_id, "consumer_id")
+        self._validate_id(group_id, "group_id", 128)
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT last_event_id FROM command_checkpoints WHERE group_id=? AND consumer_id=?",
+                (group_id, consumer_id),
+            ).fetchone()
+        return 0 if row is None else int(row["last_event_id"])
+
+    def acknowledge(
+        self, consumer_id: str, event_id: int, *, group_id: str = "default"
+    ) -> int:
+        """Persist a monotonic consumer checkpoint after successful handling."""
+        self._validate_id(consumer_id, "consumer_id")
+        self._validate_id(group_id, "group_id", 128)
+        if isinstance(event_id, bool) or not isinstance(event_id, int) or event_id < 1:
+            raise ValueError("event_id must be a positive integer")
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            event = conn.execute(
+                "SELECT 1 FROM fenced_commands WHERE group_id=? AND event_id=?",
+                (group_id, event_id),
+            ).fetchone()
+            if event is None:
+                conn.rollback()
+                raise ValueError("event_id does not exist in this command group")
+            conn.execute(
+                "INSERT INTO command_checkpoints (group_id, consumer_id, last_event_id) "
+                "VALUES (?, ?, ?) ON CONFLICT(group_id, consumer_id) DO UPDATE SET "
+                "last_event_id=MAX(command_checkpoints.last_event_id, excluded.last_event_id), "
+                "updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+                (group_id, consumer_id, event_id),
+            )
+            row = conn.execute(
+                "SELECT last_event_id FROM command_checkpoints WHERE group_id=? AND consumer_id=?",
+                (group_id, consumer_id),
+            ).fetchone()
+            conn.commit()
+        return int(row["last_event_id"])
 
     def commands(
         self,
