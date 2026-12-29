@@ -98,7 +98,7 @@ def test_tampered_stored_payload_is_rejected(tmp_path, monkeypatch):
     assert fetched.json()["detail"] == "Stored transaction integrity check failed"
 
 
-def test_existing_v01_database_is_migrated(tmp_path, monkeypatch):
+def test_existing_v01_database_is_migrated_with_unique_idempotency(tmp_path, monkeypatch):
     db_path = tmp_path / "legacy.db"
     with sqlite3.connect(db_path) as connection:
         connection.execute("""
@@ -113,9 +113,19 @@ def test_existing_v01_database_is_migrated(tmp_path, monkeypatch):
     monkeypatch.setenv("HEXA_DB_PATH", str(db_path))
     client = TestClient(create_app())
     assert client.get("/health").status_code == 200
+
+    body = {"payload": {"legacy": "compatible"}, "idempotency_key": "migrated-key"}
+    first = client.post("/transactions", json=body)
+    retry = client.post("/transactions", json=body)
+    assert first.status_code == 201
+    assert retry.status_code == 200
+    assert retry.json()["transaction_id"] == first.json()["transaction_id"]
+
     with sqlite3.connect(db_path) as connection:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(transactions)")}
+        indexes = {row[1] for row in connection.execute("PRAGMA index_list(transactions)")}
     assert "idempotency_key" in columns
+    assert "idx_transactions_idempotency_key" in indexes
 
 
 def test_missing_transaction_returns_404(tmp_path, monkeypatch):
