@@ -338,5 +338,22 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Add a loopback mTLS edge proxy and etcd RBAC setup for the three-member test cluster.
 - [x] Configure stateless RS256 JWT auth consistently on all members; avoid etcd's development-only simple tokens for multi-member routing.
 - [x] Add integration tests for three-member membership/leader agreement, leader stop and re-election, majority-preserving writes, former-leader restart, no-quorum write rejection, and recovery.
-- [~] First three-member execution exposed a cross-member `Unauthorized` response with etcd's default simple tokens. The pilot now uses a shared RS256 JWT signing key across members; rerun and verify authentication, elections, and quorum behavior before calling the cluster pilot successful.
+- [x] Configure shared RS256 JWT signing/verification keys on all members; avoid etcd's development-only simple tokens for multi-member routing.
+- [x] Run the three-member etcd v3.7.5 cluster pilot; 7 live integration tests passed in GitHub Actions.
+- [x] Verify three-member membership and consistent leader reporting.
+- [x] Stop the active leader; verify the remaining majority elects a new leader and commits a write.
+- [x] Restart the former leader and verify the newer committed state remains intact.
+- [x] Stop two members; verify writes fail closed without quorum and the uncommitted key is absent after recovery.
+- [x] Restore all members and verify the cluster elects a leader and accepts a new committed write.
+- [~] This is a same-host, three-container integration proof, not independent-host or physical-failure validation.
 - [ ] Keep this CI pilot separate from production deployment and from any cloud-cost authorization.
+
+
+## Independent-host etcd release gates
+
+- [ ] Repeat three-member quorum/failover tests across at least three independent hosts or VMs with separate network paths.
+- [ ] Inject asymmetric network partitions, packet loss, latency, DNS/service discovery failures, and host reboots.
+- [ ] Verify leader lease/epoch fencing against delayed old coordinators and destination-side commit boundaries.
+- [ ] Test certificate rotation, JWT signing-key rotation, token expiry/refresh, RBAC policy changes, backup/restore, and cluster upgrades.
+- [ ] Run security review of Nginx/edge mTLS termination, backend isolation, secret distribution, audit, and operator permissions.
+- [ ] Implement a production adapter only after independent-host conformance passes; no cloud deployment or production spend is authorized by the CI pilot.
