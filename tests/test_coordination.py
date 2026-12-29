@@ -83,3 +83,50 @@ def test_sqlite_adapter_preserves_compare_and_set_conflict(tmp_path):
     adapter.acquire_leadership("coord-a", expected_epoch=0)
     with pytest.raises(EpochConflictError):
         adapter.acquire_leadership("coord-b", expected_epoch=0)
+
+
+def test_sqlite_adapter_append_if_leader_is_atomic_and_idempotent(tmp_path):
+    from hexahive.fencing import CommandConflictError
+
+    store = CoordinatorFenceStore(str(tmp_path / "atomic-append.db"))
+    adapter = SQLiteCoordinationAdapter(store)
+    leader = adapter.acquire_leadership("coord-a", expected_epoch=0)
+    first = adapter.append_if_leader(leader, "command-1", {"value": 7})
+    retry = adapter.append_if_leader(leader, "command-1", {"value": 7})
+    assert retry == first
+    with pytest.raises(CommandConflictError):
+        adapter.append_if_leader(leader, "command-1", {"value": 8})
+    assert len(store.commands()) == 1
+
+
+def test_sqlite_adapter_append_rejects_stale_epoch_at_commit_boundary(tmp_path):
+    store = CoordinatorFenceStore(str(tmp_path / "stale-append.db"))
+    adapter = SQLiteCoordinationAdapter(store)
+    old = adapter.acquire_leadership("coord-old", expected_epoch=0)
+    new = adapter.acquire_leadership("coord-new", expected_epoch=1)
+    with pytest.raises(StaleEpochError):
+        adapter.append_if_leader(old, "old-command", {"value": "blocked"})
+    assert adapter.append_if_leader(new, "new-command", {"value": "accepted"}) == 1
+    assert [row["command_id"] for row in store.commands()] == ["new-command"]
+
+
+def test_fake_adapter_append_fails_closed_and_rejects_stale_leader():
+    adapter = DeterministicFakeCoordinationAdapter()
+    old = adapter.acquire_leadership("coord-old", expected_epoch=0)
+    new = adapter.acquire_leadership("coord-new", expected_epoch=1)
+    with pytest.raises(StaleEpochError):
+        adapter.append_if_leader(old, "old-command", {"value": 1})
+    adapter.available = False
+    with pytest.raises(CoordinationUnavailable):
+        adapter.append_if_leader(new, "new-command", {"value": 2})
+
+
+def test_fake_adapter_append_is_idempotent_and_rejects_payload_conflict():
+    from hexahive.fencing import CommandConflictError
+
+    adapter = DeterministicFakeCoordinationAdapter()
+    leader = adapter.acquire_leadership("coord-a", expected_epoch=0)
+    event_id = adapter.append_if_leader(leader, "cmd", {"value": 1})
+    assert adapter.append_if_leader(leader, "cmd", {"value": 1}) == event_id
+    with pytest.raises(CommandConflictError):
+        adapter.append_if_leader(leader, "cmd", {"value": 2})
