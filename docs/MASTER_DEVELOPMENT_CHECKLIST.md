@@ -304,5 +304,8 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Define partition, lease-loss, recovery, security, and operational requirements.
 - [x] Define multi-member cluster conformance and fault-injection test gates.
 - [~] Design only: no etcd cluster or production adapter is deployed.
-- [ ] Freeze the adapter interface in code and add conformance tests.
+- [x] Freeze the local adapter interface in code and add SQLite/fake conformance tests.
+- [x] Route dispatch through one adapter authority and remove the second store handle.
+- [x] Test append/takeover races: an old command is ordered before takeover or rejected, never accepted on a stale retry.
+- [~] Local adapter contract and race behavior pass CI; this is not distributed consensus or multi-host proof.
 - [ ] Run an approved isolated etcd pilot with TLS/mTLS, RBAC, quorum-loss, partition, restart, and recovery tests.
