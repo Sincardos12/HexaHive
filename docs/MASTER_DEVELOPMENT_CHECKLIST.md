@@ -271,5 +271,5 @@ the authoritative state store or consensus state machine.
 - [x] Record the authoritative command event ID in the membership audit projection.
 - [x] Test that stale coordinators cannot commit membership after a leadership change, even before the new destination barrier has finished installing.
 - [~] Local SQLite command journal is the ordering authority only in this prototype; production requires the equivalent atomic compare-and-append inside the selected consensus-backed control plane.
-- [ ] Add crash/retry test for process termination after command append but before local membership projection update.
-- [ ] Implement idempotent membership-event projection/consumer and replay from the authoritative log.
+- [x] Simulate process termination after command append but before local projection; retry returns the same event ID and creates no duplicate command.
+- [ ] Implement a standalone idempotent membership-event projection/consumer and replay from the authoritative log.
