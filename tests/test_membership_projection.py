@@ -13,7 +13,7 @@ from hexahive.multi_destination import MultiDestinationFenceBarrier
 
 def prepared_membership(tmp_path, revision_id="replay-me"):
     control = CoordinatorFenceStore(str(tmp_path / "control.db"))
-    dispatcher = FencedCommandDispatcher(SQLiteCoordinationAdapter(control), control)
+    dispatcher = FencedCommandDispatcher(SQLiteCoordinationAdapter(control))
     leader = dispatcher.acquire("coord-a")
     destination = DestinationFenceStore(str(tmp_path / "destination.db"))
     barrier = MultiDestinationFenceBarrier(
