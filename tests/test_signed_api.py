@@ -135,3 +135,21 @@ def test_signed_endpoint_rejects_replayed_nonce_after_atomic_save(tmp_path, monk
     assert client.post("/signed-transactions", json=envelope).status_code == 201
     assert client.post("/signed-transactions", json=envelope).status_code == 409
     assert len(client.get("/audit").json()) == 1
+
+
+def test_signed_endpoint_rejects_non_utf8_wire_encoding(tmp_path, monkeypatch):
+    private_key = Ed25519PrivateKey.generate()
+    registry = LocalKeyRegistry()
+    key_id = registry.register("alice", private_key.public_key())
+    client = make_client(tmp_path, monkeypatch, registry)
+    envelope = make_signed_request(private_key, key_id)
+
+    # UTF-16 JSON is valid JSON text in Python's bytes parser, but not valid
+    # under the protocol's UTF-8-only wire contract.
+    body = __import__("json").dumps(envelope).encode("utf-16")
+    response = client.post(
+        "/signed-transactions",
+        content=body,
+        headers={"content-type": "application/json"},
+    )
+    assert response.status_code == 422
