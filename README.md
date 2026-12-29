@@ -5,13 +5,14 @@ HexaHive is an experimental transaction-intake and hexagonal-storage prototype. 
 ## Current prototype boundary
 
 - **Hexagons are storage partitions only.** They store canonical transaction payloads and SHA-256 hashes.
-- **HexaUnits** perform intake, deterministic routing, and storage operations.
+- **HexaUnits** perform intake, deterministic routing, signature verification, replay checks, and storage operations.
 - The router is a deterministic demo function, not consensus.
 - SQLite is a local development store, not distributed storage.
 - The API enforces a 256 KiB payload limit and rejects non-standard JSON values.
-- Optional idempotency keys make client retries safe: same key + same payload returns the original transaction; same key + different payload returns HTTP 409.
-- Retrieved transactions are checked against their stored SHA-256 digest.
-- No peer networking, Byzantine fault-tolerant consensus, identity issuance, cryptographic signatures, production key management, or autonomous multi-agent orchestration is implemented.
+- The original `POST /transactions` endpoint retains optional idempotency keys for safe client retries.
+- The `POST /signed-transactions` endpoint verifies Ed25519 signatures against an explicitly injected local trust registry, checks network/time bounds, and durably rejects repeated sender-scoped nonces.
+- Retrieved payloads are checked against their stored SHA-256 digest.
+- No peer networking, Byzantine fault-tolerant consensus, decentralized identity issuance, production key management, or autonomous multi-agent orchestration is implemented.
 
 ## Run locally
 
@@ -24,7 +25,7 @@ pip install -r requirements.txt
 uvicorn hexahive.api:app --reload
 ```
 
-Open http://127.0.0.1:8000/docs.
+Open http://127.0.0.1:8000/docs. The default application has an empty local trust registry, so signed submissions are rejected until a trusted key is explicitly registered by the embedding application. The repository does not expose a public key-registration endpoint.
 
 ## Run tests
 
@@ -33,18 +34,12 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The API uses `HEXA_DB_PATH` (default: `./hexahive.db`) and `HEXA_COUNT` (default: `16`).
+The API uses `HEXA_DB_PATH` (default: `./hexahive.db`), `HEXA_COUNT` (default: `16`), and `HEXA_NETWORK_ID` (default: `hexahive-dev`).
 
-## Example
+## Security status and limitations
 
-```bash
-curl -X POST http://127.0.0.1:8000/transactions \
-  -H 'content-type: application/json' \
-  -d '{"payload":{"from":"alice","to":"bob","amount":3},"idempotency_key":"demo-001"}'
-```
+Ed25519 verifies that the signer controls the private key corresponding to a trusted public key. The local registry is a test/development trust boundary, not a decentralized identity or Sybil-resistance system. Replay nonces are persisted in SQLite and scoped by network and sender key. A nonce is deliberately consumed before transaction persistence; if persistence fails ambiguously, the same signed envelope cannot be retried. A production design should make nonce-claim and transaction persistence one atomic operation.
 
-## Security status
+The signed API uses RFC 8785 JSON Canonicalization Scheme for signature bytes and payload hashing. Strict duplicate-key rejection at the raw HTTP JSON parser boundary remains a required hardening task before treating the endpoint as production-safe. SHA-256 is not encryption; SQLite is not distributed storage; signatures do not provide authorization for economic state transitions, consensus, finality, or Sybil resistance.
 
-This is a learning and engineering baseline. Hashing provides content-integrity checking against accidental or content-only changes; it does not authenticate senders, encrypt data, prevent a privileged host from rewriting both data and hash, or establish network consensus. Idempotency is not replay protection. Do not submit secrets or personal data.
-
-See [docs/architecture.md](docs/architecture.md) and [docs/threat-model.md](docs/threat-model.md).
+Do not submit secrets or personal data. See [docs/architecture.md](docs/architecture.md), [docs/threat-model.md](docs/threat-model.md), and [docs/transaction-envelope.md](docs/transaction-envelope.md).
