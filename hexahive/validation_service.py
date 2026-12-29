@@ -6,6 +6,7 @@ equivocation tracking, and a SQLite journal. It is not distributed consensus.
 from __future__ import annotations
 
 from typing import Any
+import threading
 
 from hexahive.rounds import RoundPolicy, VoteRound
 from hexahive.validation import ValidatorRegistry, VoteError, verify_vote
@@ -26,6 +27,8 @@ class ValidationService:
         self.journal = journal
         self.round = VoteRound(policy, registry)
         self._transaction_binding: tuple[str, str, str] | None = None
+        # TCP handlers may submit concurrently; serialize journal and round state.
+        self._lock = threading.RLock()
         self._replay()
 
     def _check_policy(self, vote: dict[str, Any]) -> None:
@@ -46,28 +49,29 @@ class ValidationService:
             raise VoteError("Vote conflicts with the transaction binding for this round")
 
     def submit(self, vote: dict[str, Any]) -> str:
-        """Verify, journal, then apply a vote to the in-memory round evaluator."""
-        self._check_policy(vote)
-        binding = (
-            vote["transaction_id"],
-            vote["payload_hash"],
-            vote["state_version"],
-        )
-        event_type = self.journal.record(
-            vote, self.registry, expected_network_id=self.policy.network_id
-        )
-        # The round evaluator repeats verification and membership checks deliberately.
-        outcome = self.round.submit(vote)
-        if self._transaction_binding is None:
-            self._transaction_binding = binding
-        if event_type == "EQUIVOCATION" and outcome != "EQUIVOCATION":
-            raise RuntimeError("Journal and round evaluator disagree on equivocation")
-        if event_type == "DUPLICATE" and outcome not in {"DUPLICATE", "RECORDED"}:
-            raise RuntimeError("Journal and round evaluator disagree on duplicate vote")
-        return event_type
+        """Verify, journal, then apply a vote atomically within this process."""
+        with self._lock:
+            self._check_policy(vote)
+            binding = (
+                vote["transaction_id"],
+                vote["payload_hash"],
+                vote["state_version"],
+            )
+            event_type = self.journal.record(
+                vote, self.registry, expected_network_id=self.policy.network_id
+            )
+            outcome = self.round.submit(vote)
+            if self._transaction_binding is None:
+                self._transaction_binding = binding
+            if event_type == "EQUIVOCATION" and outcome != "EQUIVOCATION":
+                raise RuntimeError("Journal and round evaluator disagree on equivocation")
+            if event_type == "DUPLICATE" and outcome not in {"DUPLICATE", "RECORDED"}:
+                raise RuntimeError("Journal and round evaluator disagree on duplicate vote")
+            return event_type
 
     def result(self):
-        return self.round.result()
+        with self._lock:
+            return self.round.result()
 
     def _replay(self) -> None:
         """Rebuild the provisional result from cryptographically reverified evidence."""
