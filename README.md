@@ -40,6 +40,10 @@ The API uses `HEXA_DB_PATH` (default: `./hexahive.db`), `HEXA_COUNT` (default: `
 
 The repository includes signed validation-vote evidence (`hexahive/validation.py`), a persistent administrator-controlled local identity directory (`hexahive/identity.py`), and a deterministic in-process round evaluator (`hexahive/rounds.py`). The evaluator checks a fixed, explicitly configured validator set, counts one vote per key, treats identical retries as idempotent, flags conflicting votes as equivocation, and reports provisional quorum outcomes. The identity directory is not decentralized membership or Sybil resistance. A quorum result is not consensus or global finality. See [docs/validation-protocol.md](docs/validation-protocol.md).
 
+## Multi-HexaUnit simulation
+
+`hexahive/simulation.py` provides a deterministic, single-process event simulator for signed vote messages. It supports configurable delivery delays, message duplication and loss, participant crashes/recovery, network partitions, and coordinator outages. Messages blocked by a partition or coordinator outage remain queued and can be delivered after recovery. The tests exercise reordering, retry idempotency, equivocation, and quorum behavior under these faults. This is a fault-injection test harness, not a multi-process or multi-host network and not evidence of distributed consensus.
+
 ## Security status and limitations
 
 Ed25519 verifies that the signer controls the private key corresponding to a trusted public key. The local registry is a test/development trust boundary, not a decentralized identity or Sybil-resistance system. Replay nonces are persisted in SQLite and scoped by network and sender key. Nonce claiming and transaction persistence now occur in one SQLite transaction, so a failed transaction insert rolls back the nonce claim as well.
