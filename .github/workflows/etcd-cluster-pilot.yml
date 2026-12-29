@@ -1,0 +1,31 @@
+name: etcd three-member cluster pilot
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/etcd-cluster-pilot.yml"
+      - "requirements-etcd-pilot.txt"
+      - "scripts/run_etcd_cluster_pilot.sh"
+      - "tests/integration/test_etcd3gw_compatibility.py"
+      - "tests/integration/test_etcd3gw_cluster.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  etcd-three-member:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test and pilot dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt -r requirements-etcd-pilot.txt
+      - name: Start three-member etcd cluster and test quorum/failover/recovery
+        run: bash scripts/run_etcd_cluster_pilot.sh
