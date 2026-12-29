@@ -273,6 +273,53 @@ class MembershipLedger:
             raise MembershipError("unknown revision")
         return self.get_revision(row["revision"])
 
+    def commit_via_dispatcher(
+        self, revision_id: str, *, actor: str, dispatcher: object,
+        barrier: object, leader: object,
+    ) -> dict[str, object]:
+        """Commit membership as a command at the coordinator's fenced boundary.
+
+        The dispatcher command journal is the authoritative commit order. Its
+        append checks the current leader epoch atomically with the command
+        insert. The local membership ledger is a projection: if the process
+        crashes after append but before projection update, retrying the same
+        deterministic command ID is idempotent and completes the projection.
+        """
+        from .coordination import LeaderRecord
+
+        if not isinstance(leader, LeaderRecord):
+            raise MembershipError("leader must be a LeaderRecord")
+        if getattr(dispatcher, "group_id", None) != self.group_id:
+            raise MembershipError("dispatcher group does not match membership ledger")
+        dispatch = getattr(dispatcher, "dispatch", None)
+        if not callable(dispatch):
+            raise ValueError("dispatcher must expose dispatch(leader, command_id, payload)")
+        revision = self.get_revision_by_id(revision_id)
+        if revision["status"] == "COMMITTED":
+            return revision
+        if revision["status"] != "READY":
+            raise MembershipError("revision must be READY before authoritative commit")
+        self.mark_ready_from_barrier(revision_id, barrier, leader)
+        command_digest = hashlib.sha256(
+            f"{self.group_id}:{revision_id}".encode("utf-8")
+        ).hexdigest()
+        command_id = f"membership-commit-{command_digest}"
+        payload = {
+            "type": "MEMBERSHIP_COMMIT",
+            "group_id": self.group_id,
+            "revision": revision["revision"],
+            "revision_id": revision_id,
+            "revision_hash": revision["revision_hash"],
+            "coordinator_epoch": leader.epoch,
+            "active_destinations": revision["active_destinations"],
+            "fencing_destinations": revision["fencing_destinations"],
+            "actor": actor,
+        }
+        event_id = dispatch(leader, command_id, payload)
+        return self.commit(
+            revision_id, actor=actor, command_event_id=event_id
+        )
+
     def commit_from_barrier(
         self, revision_id: str, *, actor: str, barrier: object, leader: object
     ) -> dict[str, object]:
@@ -285,7 +332,7 @@ class MembershipLedger:
         self.mark_ready_from_barrier(revision_id, barrier, leader)
         return self.commit(revision_id, actor=actor)
 
-    def commit(self, revision_id: str, *, actor: str) -> dict[str, object]:
+    def commit(self, revision_id: str, *, actor: str, command_event_id: int | None = None) -> dict[str, object]:
         if not isinstance(actor, str) or not actor.strip() or len(actor) > 256:
             raise ValueError("actor must be a non-empty string of at most 256 characters")
         with closing(self._connect()) as conn:
@@ -304,9 +351,15 @@ class MembershipLedger:
                 "UPDATE membership_revisions SET status='COMMITTED' WHERE group_id=? AND revision=?",
                 (self.group_id, row["revision"]),
             )
-            self._append_event(conn, row["revision"], "COMMITTED", {
+            details: dict[str, object] = {
                 "actor": actor, "revision_hash": row["revision_hash"]
-            })
+            }
+            if command_event_id is not None:
+                if isinstance(command_event_id, bool) or not isinstance(command_event_id, int) or command_event_id < 1:
+                    conn.rollback()
+                    raise ValueError("command_event_id must be a positive integer")
+                details["command_event_id"] = command_event_id
+            self._append_event(conn, row["revision"], "COMMITTED", details)
             conn.commit()
         return self.get_revision(row["revision"])
 
