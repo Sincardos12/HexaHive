@@ -157,3 +157,14 @@ Scope remains limited: all three etcd members run as containers on one GitHub-ho
 The live JWT session test now also deliberately replaces the cached bearer token with an invalid value. The next etcd request receives HTTP 401; EtcdJWTSession must invalidate the cached token, authenticate again, and retry the original request once. The request succeeded after re-authentication, and the refresh counter advanced exactly once. The three-member live pilot passed all 14 tests with this regression included; standard CI passed 189 tests with 2 optional integration modules skipped.
 
 This validates the client's 401 recovery path, not actual server-side expiry timing, user revocation propagation, signing-key rotation, or auth-policy changes. Those remain explicit release gates.
+
+
+### Asymmetric egress partition and recovery — 2026-12-29
+
+The three-member etcd v3.7.5 live pilot now includes a one-way egress partition test. A persistent privileged sidecar shares the selected follower's network namespace and applies Linux traffic control with 100% egress packet loss; the sidecar remains alive so the impairment can be removed without requiring network access from the impaired member.
+
+The corrected run completed successfully: **15 live integration tests passed**. During the impairment, the connected two-member majority retained a common leader and committed/read a test value. A write attempted directly against the impaired member did not commit, and the majority could not read that isolated value. After removing the impairment, all three members converged again and a recovery write succeeded.
+
+The standard repository CI for the same commit also passed: **189 passed, 2 skipped** (one existing deprecation warning).
+
+Scope: the three etcd processes are separate containers on one GitHub-hosted runner. This verifies a controlled asymmetric network fault in a same-host Docker environment, not independent-host fault tolerance, cross-region behavior, production mTLS topology, or HexaHive application-level consensus. The impairment helper is test infrastructure only; it is not part of the HexaHive runtime.
