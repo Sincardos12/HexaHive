@@ -82,3 +82,21 @@ def test_wrong_group_is_rejected(tmp_path):
     )
     with pytest.raises(ValueError, match="different barrier group"):
         barrier.install(LeaderRecord("other", "coord-a", 1))
+
+
+
+def test_destination_membership_is_immutable_for_an_epoch(tmp_path):
+    a = DestinationFenceStore(str(tmp_path / "a.db"))
+    b = DestinationFenceStore(str(tmp_path / "b.db"))
+    journal = str(tmp_path / "barrier.db")
+    leader = LeaderRecord("default", "coord-a", 11)
+
+    original = MultiDestinationFenceBarrier(journal, {"a": a})
+    assert original.install(leader) == ("a",)
+    assert original.is_ready(leader)
+
+    changed = MultiDestinationFenceBarrier(journal, {"a": a, "b": b})
+    with pytest.raises(ValueError, match="membership changed"):
+        changed.install(leader)
+    assert changed.is_ready(leader) is False
+    assert b.current_fence() == {"epoch": 0, "coordinator_id": None}
