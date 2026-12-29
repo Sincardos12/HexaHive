@@ -31,3 +31,8 @@ The signed-envelope contract, replay tuple, time-window rules, trust bootstrap, 
 - Deterministic routing is not validation.
 - A local audit endpoint is not a tamper-proof distributed ledger.
 - A passing unit test is not a security certification.
+
+
+## Local TCP integration-harness controls
+
+The localhost vote listener binds to `127.0.0.1` by default, caps message bytes and concurrent handler workers, applies socket timeouts, and rejects invalid UTF-8, duplicate JSON object keys, non-finite numbers, non-object messages, and incomplete/oversized lines. These controls reduce parser ambiguity and unbounded thread creation in the local harness. They do not replace TLS/mutual authentication, per-peer quotas, network segmentation, connection-rate controls, or a production ingress threat assessment. A remote bind must not be treated as safe merely because the parser is strict.
