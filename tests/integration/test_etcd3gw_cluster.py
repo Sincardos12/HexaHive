@@ -1,0 +1,187 @@
+"""Three-member etcd quorum, leader failover, and recovery integration tests."""
+from __future__ import annotations
+
+import os
+import subprocess
+import time
+import uuid
+
+import pytest
+
+requests = pytest.importorskip("requests", reason="install requirements-etcd-pilot.txt for live etcd tests")
+etcd3gw_client = pytest.importorskip("etcd3gw.client", reason="install requirements-etcd-pilot.txt for live etcd tests")
+etcd3gw_exceptions = pytest.importorskip("etcd3gw.exceptions", reason="install requirements-etcd-pilot.txt for live etcd tests")
+Etcd3Client = etcd3gw_client.Etcd3Client
+Etcd3Exception = etcd3gw_exceptions.Etcd3Exception
+
+
+@pytest.fixture(scope="module")
+def cluster_config():
+    names = os.environ.get("ETCD_PILOT_CONTAINERS", "").split(",")
+    ports = os.environ.get("ETCD_PILOT_NODE_PORTS", "").split(",")
+    if len(names) != 3 or len(ports) != 3 or not all(names) or not all(ports):
+        pytest.skip("three-member cluster environment is only configured by the cluster pilot workflow")
+
+    endpoint = os.environ["ETCD_PILOT_ENDPOINT"]
+    ca = os.environ["ETCD_PILOT_CA"]
+    cert = os.environ["ETCD_PILOT_CLIENT_CERT"]
+    key = os.environ["ETCD_PILOT_CLIENT_KEY"]
+
+    def token_for(user: str, password: str) -> str:
+        response = requests.post(
+            endpoint + "/v3/auth/authenticate",
+            json={"name": user, "password": password},
+            verify=ca,
+            cert=(cert, key),
+            timeout=5,
+        )
+        response.raise_for_status()
+        return response.json()["token"]
+
+    return {
+        "endpoint": endpoint,
+        "ca": ca,
+        "cert": cert,
+        "key": key,
+        "app_token": token_for(os.environ["ETCD_PILOT_USER"], os.environ["ETCD_PILOT_PASSWORD"]),
+        "root_token": token_for(os.environ["ETCD_PILOT_ROOT_USER"], os.environ["ETCD_PILOT_ROOT_PASSWORD"]),
+        "ports": [int(port) for port in ports],
+        "containers": names,
+    }
+
+
+def _client(config, *, root: bool = False, port: int | None = None, timeout: int = 5):
+    session = requests.Session()
+    if port is None:
+        session.verify = config["ca"]
+        session.cert = (config["cert"], config["key"])
+        session.headers["Authorization"] = config["root_token" if root else "app_token"]
+        return Etcd3Client(
+            host="127.0.0.1",
+            port=2379,
+            protocol="https",
+            api_path="/v3/",
+            timeout=timeout,
+            session=session,
+        )
+
+    # Direct node status checks are confined to loopback in this disposable CI
+    # environment. External application traffic always goes through mTLS proxy.
+    session.headers["Authorization"] = config["root_token"]
+    return Etcd3Client(
+        host="127.0.0.1",
+        port=port,
+        protocol="http",
+        api_path="/v3/",
+        timeout=timeout,
+        session=session,
+    )
+
+
+def _docker(*args: str) -> str:
+    result = subprocess.run(
+        ["docker", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    return result.stdout.strip()
+
+
+def _statuses(config, ports=None):
+    selected = ports if ports is not None else config["ports"]
+    result = []
+    for port in selected:
+        status = _client(config, root=True, port=port, timeout=2).status()
+        result.append({
+            "port": port,
+            "member_id": str(status["header"]["member_id"]),
+            "leader_id": str(status.get("leader", "0")),
+        })
+    return result
+
+
+def _wait_for_consistent_leader(config, ports, *, different_from=None, timeout=30):
+    deadline = time.monotonic() + timeout
+    last_error = None
+    while time.monotonic() < deadline:
+        try:
+            statuses = _statuses(config, ports)
+            leaders = {item["leader_id"] for item in statuses}
+            if len(leaders) == 1:
+                leader_id = next(iter(leaders))
+                if leader_id not in {"", "0"} and leader_id != different_from:
+                    return statuses, leader_id
+        except Exception as exc:  # transient election / unavailable member
+            last_error = exc
+        time.sleep(1)
+    raise AssertionError(f"cluster did not converge to a leader; last_error={last_error!r}")
+
+
+def _wait_for_app_write(config, key: bytes, value: bytes, timeout=30):
+    deadline = time.monotonic() + timeout
+    last_error = None
+    client = _client(config, timeout=3)
+    while time.monotonic() < deadline:
+        try:
+            client.put(key, value)
+            if client.get(key) == [value]:
+                return
+        except Exception as exc:
+            last_error = exc
+        time.sleep(1)
+    raise AssertionError(f"cluster did not accept/read a committed write; last_error={last_error!r}")
+
+
+def test_cluster_has_three_members_and_one_consistent_leader(cluster_config):
+    statuses, leader_id = _wait_for_consistent_leader(cluster_config, cluster_config["ports"])
+    assert len(statuses) == 3
+    assert len({item["member_id"] for item in statuses}) == 3
+    assert all(item["leader_id"] == leader_id for item in statuses)
+    assert len(_client(cluster_config, root=True).members()) == 3
+
+
+def test_stopping_leader_elects_new_leader_and_majority_keeps_writing(cluster_config):
+    statuses, old_leader_id = _wait_for_consistent_leader(cluster_config, cluster_config["ports"])
+    leader_port = next(item["port"] for item in statuses if item["member_id"] == old_leader_id)
+    leader_index = cluster_config["ports"].index(leader_port)
+    leader_container = cluster_config["containers"][leader_index]
+    remaining_ports = [port for port in cluster_config["ports"] if port != leader_port]
+
+    _docker("stop", leader_container)
+    try:
+        _, new_leader_id = _wait_for_consistent_leader(
+            cluster_config, remaining_ports, different_from=old_leader_id
+        )
+        assert new_leader_id != old_leader_id
+        key = f"/hexahive/cluster-failover/{uuid.uuid4().hex}".encode()
+        _wait_for_app_write(cluster_config, key, b"committed-after-leader-stop")
+    finally:
+        _docker("start", leader_container)
+
+    _wait_for_consistent_leader(cluster_config, cluster_config["ports"])
+    assert _client(cluster_config).get(key) == [b"committed-after-leader-stop"]
+
+
+def test_cluster_fails_closed_without_quorum_and_recovers(cluster_config):
+    containers = cluster_config["containers"]
+    stopped = containers[:2]
+    key = f"/hexahive/no-quorum/{uuid.uuid4().hex}".encode()
+    client = _client(cluster_config, timeout=3)
+
+    try:
+        for name in stopped:
+            _docker("stop", name)
+        time.sleep(2)
+
+        with pytest.raises((Etcd3Exception, requests.exceptions.RequestException)):
+            client.put(key, b"must-not-commit-without-majority")
+    finally:
+        for name in stopped:
+            _docker("start", name)
+
+    _wait_for_consistent_leader(cluster_config, cluster_config["ports"], timeout=45)
+    assert client.get(key) == []
+    recovery_key = f"/hexahive/recovery/{uuid.uuid4().hex}".encode()
+    _wait_for_app_write(cluster_config, recovery_key, b"cluster-recovered")
