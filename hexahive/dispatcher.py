@@ -45,6 +45,19 @@ class FencedCommandDispatcher:
             raise ValueError("leader record belongs to a different command group")
         self.adapter.renew_leadership(leader)
 
+    def read_commands(self, *, after_event_id: int = 0, limit: int = 100) -> list[dict[str, Any]]:
+        return self.adapter.read_commands(
+            self.group_id, after_event_id=after_event_id, limit=limit
+        )
+
+    def read_checkpoint(self, consumer_id: str) -> int:
+        return self.adapter.read_checkpoint(consumer_id, self.group_id)
+
+    def acknowledge_checkpoint(self, consumer_id: str, event_id: int) -> int:
+        return self.adapter.acknowledge_checkpoint(
+            consumer_id, event_id, group_id=self.group_id
+        )
+
     def dispatch(
         self,
         leader: LeaderRecord,
