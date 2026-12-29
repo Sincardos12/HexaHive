@@ -401,6 +401,5 @@ def test_live_etcd_membership_commit_and_projection_replay(cluster_config, tmp_p
     )
     assert consumer.run_once() == 2
     assert ledger.get_revision_by_id(second_id)["status"] == "COMMITTED"
-    assert ledger.read if False else True
     assert adapter.read_checkpoint("membership-projection", group_id) == event_id
     assert consumer.run_once() == 0
