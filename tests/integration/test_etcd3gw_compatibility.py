@@ -150,7 +150,7 @@ def test_atomic_compare_and_append_and_idempotent_retry(pilot_config):
 
     # Repeating the exact compare-and-create cannot append a duplicate.
     retry = _transaction(client, txn)
-    assert retry["succeeded"] is False
+    assert retry.get("succeeded", False) is False
     assert client.get(command_key) == [command_value]
 
 
@@ -191,7 +191,7 @@ def test_stale_coordinator_compare_is_rejected_after_epoch_change(pilot_config):
         "failure": [],
     }
     result = _transaction(client, stale_txn)
-    assert result["succeeded"] is False
+    assert result.get("succeeded", False) is False
     assert client.get(command_key) == []
 
 
