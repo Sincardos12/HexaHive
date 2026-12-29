@@ -62,6 +62,9 @@ class VoteJournal:
         fingerprint = self._fingerprint(vote)
         serialized = json.dumps(vote, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         with self._connect() as conn:
+            # Acquire the SQLite write reservation before classifying the vote.
+            # This serializes concurrent submissions for the same journal database.
+            conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute("""
                 SELECT vote_fingerprint FROM validation_vote_events
                 WHERE network_id=? AND round_id=? AND validator_key_id=?
