@@ -38,7 +38,7 @@ The API uses `HEXA_DB_PATH` (default: `./hexahive.db`), `HEXA_COUNT` (default: `
 
 ## Validation prototype
 
-The repository includes signed validation-vote evidence (`hexahive/validation.py`) and a deterministic in-process round evaluator (`hexahive/rounds.py`). The evaluator checks a fixed, explicitly configured validator set, counts one vote per key, treats identical retries as idempotent, flags conflicting votes as equivocation, and reports provisional quorum outcomes. A quorum result is not consensus or global finality. See [docs/validation-protocol.md](docs/validation-protocol.md).
+The repository includes signed validation-vote evidence (`hexahive/validation.py`), a persistent administrator-controlled local identity directory (`hexahive/identity.py`), and a deterministic in-process round evaluator (`hexahive/rounds.py`). The evaluator checks a fixed, explicitly configured validator set, counts one vote per key, treats identical retries as idempotent, flags conflicting votes as equivocation, and reports provisional quorum outcomes. The identity directory is not decentralized membership or Sybil resistance. A quorum result is not consensus or global finality. See [docs/validation-protocol.md](docs/validation-protocol.md).
 
 ## Security status and limitations
 
