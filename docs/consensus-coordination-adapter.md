@@ -52,7 +52,7 @@ The Python contract now also includes explicit lease renewal. The code prototype
 - append_if_leader(...): one transaction compares the full leader record and command-key absence before writing a canonical command record;
 - duplicate command retry: a second linearizable transaction compares the current leader and reads the existing command, returning its create revision only if the stored canonical command is identical.
 
-The adapter accepts an already-configured etcd3gw-compatible client. It does not create TLS sessions, manage JWT refresh, store signing keys, or provide a background lease-renewal scheduler. Callers must renew before TTL expiry and stop protected work whenever renewal cannot be confirmed. Lease handles are process-local; a restarted coordinator must reacquire a new epoch.
+The adapter accepts an already-configured etcd3gw-compatible client. The optional helper in hexahive/etcd_auth.py supplies an EtcdJWTSession that authenticates over the configured TLS/mTLS endpoint and proactively refreshes tokens using a monotonic local deadline; it fails closed if authentication fails and retries one 401 with a fresh token. Credentials remain in memory and must be supplied by a secret manager. The helper is an optional dependency, not part of core runtime requirements. The adapter still does not store JWT signing keys or provide a background lease-renewal scheduler. Callers must renew coordinator leases before TTL expiry and stop protected work whenever renewal cannot be confirmed. Lease handles are process-local; a restarted coordinator must reacquire a new epoch.
 
 The broader control-plane contract still needs:
 - read_commands(group_id, after_cursor, limit) with a durable revision cursor;
@@ -206,5 +206,14 @@ The Python-first candidate is OpenStack `etcd3gw==2.8.0` (released 2026-11-23, P
 - [x] Append command records with canonical JSON, SHA-256-derived command key paths, and idempotent retry resolution using the key's create revision.
 - [x] Add unit tests for lease loss, process restart, epoch monotonicity, concurrent claims, duplicate retry, and payload conflicts.
 - [x] Add live tests in the three-member etcd pilot for claim, renew, append, idempotency, stale epoch rejection, and concurrent leadership claim.
-- [x] Latest live three-member CI pilot: 10 tests passed; standard CI: 186 tests passed, 2 optional integration modules skipped.
+- [x] Latest live three-member CI pilot: 12 tests passed; standard CI: 186 tests passed, 2 optional integration modules skipped.
 - [~] Same-host containers only; independent hosts, network partitions, key/token lifecycle, production destination fencing, and operational security remain release gates.
+
+
+### JWT session lifecycle checkpoint — 2026-12-29
+
+- [x] Add an optional requests-based EtcdJWTSession with proactive token refresh using a monotonic local deadline.
+- [x] Block the request when token acquisition/refresh fails; do not silently reuse a cached token after refresh failure.
+- [x] Retry one HTTP 401 after obtaining a fresh token; do not retry RBAC permission-denied responses.
+- [x] Live-test proactive refresh with a deliberately short local refresh window and verify invalid credentials fail closed.
+- [~] The live test forces a refresh before the server-side token expiry; actual expiry, token revocation, auth-policy revision changes, and signing-key rotation remain separate tests.
