@@ -1,3 +1,4 @@
+import hashlib
 import sqlite3
 
 import pytest
@@ -311,3 +312,50 @@ def test_stale_coordinator_cannot_commit_membership_after_leadership_takeover(tm
         )
     assert store.get_revision_by_id("stale-membership-commit")["status"] == "READY"
     assert control.commands() == []
+
+
+
+def test_membership_commit_retry_projects_existing_command_after_crash(tmp_path):
+    control = CoordinatorFenceStore(str(tmp_path / "control.db"))
+    dispatcher = FencedCommandDispatcher(SQLiteCoordinationAdapter(control), control)
+    leader = dispatcher.acquire("coord-a")
+    destination = DestinationFenceStore(str(tmp_path / "dest.db"))
+    barrier = MultiDestinationFenceBarrier(str(tmp_path / "barrier.db"), {"dest": destination})
+    barrier.install(leader)
+
+    store = ledger(tmp_path)
+    revision = store.propose(
+        "crash-window", coordinator_epoch=leader.epoch,
+        active_destinations=["dest"], fencing_destinations=["dest"],
+        actor="operator", reason="simulate crash after command append",
+    )
+    store.mark_ready_from_barrier("crash-window", barrier, leader)
+
+    # Simulate the process stopping after the authoritative command append,
+    # but before it can update the local membership projection.
+    digest = hashlib.sha256(b"default:crash-window").hexdigest()
+    command_id = f"membership-commit-{digest}"
+    payload = {
+        "type": "MEMBERSHIP_COMMIT",
+        "group_id": "default",
+        "revision": revision["revision"],
+        "revision_id": "crash-window",
+        "revision_hash": revision["revision_hash"],
+        "coordinator_epoch": leader.epoch,
+        "active_destinations": ["dest"],
+        "fencing_destinations": ["dest"],
+        "actor": "reviewer",
+    }
+    first_event_id = dispatcher.dispatch(leader, command_id, payload)
+    assert store.get_revision_by_id("crash-window")["status"] == "READY"
+
+    # Restart/retry: the deterministic command ID returns the existing event;
+    # then the local audit projection can be completed.
+    committed = store.commit_via_dispatcher(
+        "crash-window", actor="reviewer", dispatcher=dispatcher,
+        barrier=barrier, leader=leader,
+    )
+    assert committed["status"] == "COMMITTED"
+    assert len(control.commands()) == 1
+    assert control.commands()[0]["event_id"] == first_event_id
+    assert store.audit_events()[-1]["event"]["details"]["command_event_id"] == first_event_id
