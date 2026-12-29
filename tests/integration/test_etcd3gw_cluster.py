@@ -8,6 +8,10 @@ import uuid
 
 import pytest
 
+from hexahive.etcd_coordination import EtcdCoordinationAdapter
+from hexahive.fencing import CommandConflictError, EpochConflictError, StaleEpochError
+from hexahive.coordination import CoordinationUnavailable, CoordinationAdapter
+
 requests = pytest.importorskip("requests", reason="install requirements-etcd-pilot.txt for live etcd tests")
 etcd3gw_client = pytest.importorskip("etcd3gw.client", reason="install requirements-etcd-pilot.txt for live etcd tests")
 etcd3gw_exceptions = pytest.importorskip("etcd3gw.exceptions", reason="install requirements-etcd-pilot.txt for live etcd tests")
@@ -185,3 +189,64 @@ def test_cluster_fails_closed_without_quorum_and_recovers(cluster_config):
     assert client.get(key) == []
     recovery_key = f"/hexahive/recovery/{uuid.uuid4().hex}".encode()
     _wait_for_app_write(cluster_config, recovery_key, b"cluster-recovered")
+
+
+def test_live_etcd_adapter_claims_renews_and_appends_atomically(cluster_config):
+    group_id = f"adapter-{uuid.uuid4().hex}"
+    adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=10)
+    assert isinstance(adapter, CoordinationAdapter)
+    assert adapter.read_leader(group_id).epoch == 0
+
+    leader = adapter.acquire_leadership("hexahive-coord-a", expected_epoch=0, group_id=group_id)
+    assert leader.lease_id is not None
+    assert adapter.read_leader(group_id) == leader
+    adapter.assert_leader(leader)
+    adapter.renew_leadership(leader)
+
+    event_id = adapter.append_if_leader(leader, "command-1", {"value": 7})
+    assert event_id > 0
+    assert adapter.append_if_leader(leader, "command-1", {"value": 7}) == event_id
+    with pytest.raises(CommandConflictError):
+        adapter.append_if_leader(leader, "command-1", {"value": 8})
+
+    adapter.revoke_leadership(leader)
+    assert adapter.read_leader(group_id).coordinator_id is None
+    assert adapter.read_leader(group_id).epoch == 1
+
+
+def test_live_etcd_adapter_rejects_stale_epoch_after_lease_revoke(cluster_config):
+    group_id = f"stale-{uuid.uuid4().hex}"
+    adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=10)
+    old = adapter.acquire_leadership("old-coordinator", expected_epoch=0, group_id=group_id)
+    adapter.revoke_leadership(old)
+    new = adapter.acquire_leadership("new-coordinator", expected_epoch=1, group_id=group_id)
+
+    with pytest.raises(StaleEpochError):
+        adapter.append_if_leader(old, "old-command", {"must": "be-rejected"})
+    assert adapter.append_if_leader(new, "new-command", {"accepted": True}) > 0
+
+
+def test_live_etcd_adapter_serializes_concurrent_claims(cluster_config):
+    group_id = f"race-{uuid.uuid4().hex}"
+    start = __import__("threading").Barrier(5)
+
+    def attempt(index):
+        adapter = EtcdCoordinationAdapter(_client(cluster_config), lease_ttl=10)
+        start.wait(timeout=10)
+        try:
+            record = adapter.acquire_leadership(
+                f"racing-coordinator-{index}",
+                expected_epoch=0,
+                group_id=group_id,
+            )
+            return adapter, record
+        except EpochConflictError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(attempt, range(5)))
+    winners = [item for item in results if item is not None]
+    assert len(winners) == 1
+    winner_adapter, winner_record = winners[0]
+    assert winner_adapter.read_leader(group_id) == winner_record
+    winner_adapter.revoke_leadership(winner_record)
