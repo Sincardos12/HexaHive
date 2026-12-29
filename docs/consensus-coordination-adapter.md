@@ -55,9 +55,8 @@ The Python contract now also includes explicit lease renewal. The code prototype
 The adapter accepts an already-configured etcd3gw-compatible client. The optional helper in hexahive/etcd_auth.py supplies an EtcdJWTSession that authenticates over the configured TLS/mTLS endpoint and proactively refreshes tokens using a monotonic local deadline; it fails closed if authentication fails and retries one 401 with a fresh token. Credentials remain in memory and must be supplied by a secret manager. The helper is an optional dependency, not part of core runtime requirements. The adapter still does not store JWT signing keys or provide a background lease-renewal scheduler. Callers must renew coordinator leases before TTL expiry and stop protected work whenever renewal cannot be confirmed. Lease handles are process-local; a restarted coordinator must reacquire a new epoch.
 
 The broader control-plane contract still needs:
-- read_commands(group_id, after_cursor, limit) with a durable revision cursor;
-- read_checkpoint(group_id, consumer_id) and acknowledge_checkpoint(...);
 - install_or_confirm_membership_manifest(...);
+- a command-journal retention/archive policy and bounded storage lifecycle; current prototype retains command keys indefinitely.
 - explicit graceful release in the shared adapter protocol (the etcd prototype currently exposes revoke_leadership as an adapter-specific operation).
 
 All unavailable, ambiguous, stale, unauthorized, or non-linearizable outcomes must be explicit errors. Callers must not treat timeouts as success. A timeout after an append is an unknown outcome; retry with the same command ID and payload to resolve idempotently.
@@ -200,13 +199,16 @@ The Python-first candidate is OpenStack `etcd3gw==2.8.0` (released 2026-11-23, P
 ## Etcd adapter implementation checkpoint — 2026-12-29
 
 - [x] Add an etcd-backed adapter with a persistent per-group epoch register and a lease-attached leader key.
+- [x] Add bounded command-journal reads ordered by create revision, using immutable command mod revisions as the resume cursor.
+- [x] Add durable per-consumer checkpoints with event existence checks and compare-and-set monotonic advancement.
+- [x] Add an adapter-backed at-least-once CoordinationCommandConsumer that checkpoints only after successful handler completion.
 - [x] Atomically acquire leadership by comparing both the expected epoch and absent leader key, then writing the next epoch and leader record in one transaction.
 - [x] Bind the lease ID into the leader record and compare the full record on every protected append.
 - [x] Add explicit lease renewal and fail-closed behavior when the process has no lease handle, renewal fails, or the leader record is stale.
 - [x] Append command records with canonical JSON, SHA-256-derived command key paths, and idempotent retry resolution using the key's create revision.
 - [x] Add unit tests for lease loss, process restart, epoch monotonicity, concurrent claims, duplicate retry, and payload conflicts.
 - [x] Add live tests in the three-member etcd pilot for claim, renew, append, idempotency, stale epoch rejection, and concurrent leadership claim.
-- [x] Latest live three-member CI pilot: 12 tests passed; standard CI: 186 tests passed, 2 optional integration modules skipped.
+- [x] Latest live three-member CI pilot: 12 tests passed; standard CI: 189 tests passed, 2 optional integration modules skipped.
 - [~] Same-host containers only; independent hosts, network partitions, key/token lifecycle, production destination fencing, and operational security remain release gates.
 
 
