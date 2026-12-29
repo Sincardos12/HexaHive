@@ -97,7 +97,11 @@ Not yet solved: admission model; committee selection and rotation; quorum and By
 
 These choices must be compared using threat analysis, formal properties, simulation, and measured behavior. Storage topology must not dictate consensus.
 
-## 9. Implementation gates
+## 9. Local fault-simulation status
+
+`hexahive/simulation.py` models vote-message delivery with deterministic virtual time and supports delay/reordering, duplication, explicit message loss, participant crash/recovery, partitions, and coordinator unavailability. Blocked messages remain queued and are retried after recovery. Tests assert that quorum thresholds are not weakened during a partition and that equivocation remains detectable under message reordering. This harness runs in one process and shares a local validation service; it does not demonstrate peer discovery, independent process state, distributed storage, Byzantine consensus, or finality.
+
+## 10. Implementation gates
 
 1. Turn lifecycle and invariants into state-machine tests.
 2. [Local prototype] Persist validator admission, roles, revocation state, and identity events in a separate SQLite identity directory (`hexahive/identity.py`). This is not a distributed trust system.
