@@ -320,6 +320,93 @@ class MembershipLedger:
             revision_id, actor=actor, command_event_id=event_id
         )
 
+    def apply_commit_event(self, event: dict[str, object]) -> dict[str, object]:
+        """Idempotently project one authoritative MEMBERSHIP_COMMIT journal event.
+
+        The caller must supply an event read from this group's fenced command
+        journal. This method validates the event binding and applies the local
+        projection in one SQLite transaction. It does not independently prove
+        that a remote/distributed journal is authoritative.
+        """
+        if not isinstance(event, dict):
+            raise MembershipError("command event must be an object")
+        event_id = event.get("event_id")
+        epoch = event.get("epoch")
+        payload = event.get("payload")
+        command_id = event.get("command_id")
+        if isinstance(event_id, bool) or not isinstance(event_id, int) or event_id < 1:
+            raise MembershipError("command event has an invalid event_id")
+        if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 1:
+            raise MembershipError("command event has an invalid epoch")
+        if not isinstance(payload, dict) or payload.get("type") != "MEMBERSHIP_COMMIT":
+            raise MembershipError("command event is not a MEMBERSHIP_COMMIT")
+        if payload.get("group_id") != self.group_id:
+            raise MembershipError("command event group does not match membership ledger")
+        revision_id = payload.get("revision_id")
+        if not isinstance(revision_id, str) or not revision_id.strip():
+            raise MembershipError("command event has an invalid revision_id")
+        digest = hashlib.sha256(f"{self.group_id}:{revision_id}".encode("utf-8")).hexdigest()
+        if command_id != f"membership-commit-{digest}":
+            raise MembershipError("command ID does not match membership revision")
+        if payload.get("coordinator_epoch") != epoch:
+            raise MembershipError("command event epoch binding is inconsistent")
+        actor = payload.get("actor")
+        if not isinstance(actor, str) or not actor.strip() or len(actor) > 256:
+            raise MembershipError("command event has an invalid actor")
+
+        with closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT revision, coordinator_epoch, active_json, fencing_json, "
+                "revision_hash, status FROM membership_revisions "
+                "WHERE group_id=? AND revision_id=?",
+                (self.group_id, revision_id),
+            ).fetchone()
+            if row is None:
+                conn.rollback()
+                raise MembershipError("command event references an unknown revision")
+            expected_active = json.loads(row["active_json"])
+            expected_fencing = json.loads(row["fencing_json"])
+            if (
+                payload.get("revision") != row["revision"]
+                or payload.get("revision_hash") != row["revision_hash"]
+                or epoch != row["coordinator_epoch"]
+                or payload.get("active_destinations") != expected_active
+                or payload.get("fencing_destinations") != expected_fencing
+            ):
+                conn.rollback()
+                raise MembershipError("command event does not match the stored revision")
+            if row["status"] == "COMMITTED":
+                prior = conn.execute(
+                    "SELECT event_json FROM membership_audit WHERE group_id=? "
+                    "AND revision=? AND event_type='COMMITTED' ORDER BY event_id DESC LIMIT 1",
+                    (self.group_id, row["revision"]),
+                ).fetchone()
+                if prior is None:
+                    conn.rollback()
+                    raise MembershipError("committed revision is missing its audit event")
+                details = json.loads(prior["event_json"])["details"]
+                if details.get("command_event_id") != event_id:
+                    conn.rollback()
+                    raise MembershipError("revision was committed by a different command event")
+                conn.commit()
+                return self.get_revision(row["revision"])
+            if row["status"] != "READY":
+                conn.rollback()
+                raise MembershipError("only a READY revision can be projected as committed")
+            conn.execute(
+                "UPDATE membership_revisions SET status='COMMITTED' "
+                "WHERE group_id=? AND revision=?",
+                (self.group_id, row["revision"]),
+            )
+            self._append_event(
+                conn, row["revision"], "COMMITTED",
+                {"actor": actor, "revision_hash": row["revision_hash"],
+                 "command_event_id": event_id},
+            )
+            conn.commit()
+        return self.get_revision(row["revision"])
+
     def commit_from_barrier(
         self, revision_id: str, *, actor: str, barrier: object, leader: object
     ) -> dict[str, object]:
