@@ -1372,6 +1372,7 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config,
         BackupPolicy(interval_seconds=300, retention_generations=2, max_snapshot_bytes=64 * 1024 * 1024),
     )
     generation = backup_store.publish(host_snapshot, manifest)
+    original_generation = generation
 
     # Exercise the actual etcd snapshot through remote S3-compatible storage
     # before the process supervisor restores it into its isolated data dir.
@@ -1655,6 +1656,7 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config,
         f"source_latest_revision={report.source_latest_revision} "
         f"restored_latest_revision={report.restored_latest_revision}"
     )
+    assert (original_generation / "snapshot.db").read_bytes() == snapshot_bytes
     assert (generation / "snapshot.db").read_bytes() == snapshot_bytes
 
     def assert_live_restore_failure(case_name, *, expected_value=value, username="root",
@@ -1692,6 +1694,7 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config,
             "restore_started", "restore_failed"
         ]
         assert managed_processes[-1].poll() is not None
+            assert (original_generation / "snapshot.db").read_bytes() == snapshot_bytes
         assert (generation / "snapshot.db").read_bytes() == snapshot_bytes
 
     # Keep the live failure injections to one (largest) snapshot cycle.
