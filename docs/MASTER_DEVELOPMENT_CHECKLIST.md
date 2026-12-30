@@ -794,3 +794,20 @@ authority and destination-side atomic fencing for every protected external write
 - [~] Snapshot/manifest upload interruption and partial-object cleanup are covered by injected unit failures; a real mid-stream network interruption during live MinIO upload remains open.
 - [ ] Test KMS integration, key rotation/recovery, Object Lock, versioning and least-privilege remote credentials.
 - [ ] Implement remote audit replication and restore from a genuinely independent host or cloud failure domain.
+
+
+## Independent-runner external S3 recovery probe — 2026-12-30
+
+- [x] Add `hexahive/offhost_probe.py` for immutable remote generation publication and fresh-store restoration with exact marker-byte verification.
+- [x] Add strict non-secret metadata validation and HTTPS-only S3 endpoint validation.
+- [x] Add manual two-job workflow `.github/workflows/offhost-recovery-pilot.yml`; backup and restore run on separate `ubuntu-24.04` hosted runners.
+- [x] Transfer only recovery metadata as an artifact; snapshot and manifest must be fetched from the external S3 endpoint by the restore runner.
+- [x] Require explicit workflow_dispatch confirmation; require preconfigured external HTTPS endpoint, bucket and injected credentials.
+- [x] Add unit tests for end-to-end fake-store publication/restore, marker equality, tampering, malformed metadata, no secret values in metadata, and HTTP rejection.
+- [x] Standard CI run 52771960756: 351 passed, 3 skipped, 1 warning in 12.53 seconds.
+- [x] Standard CI run 52772062635: 351 passed, 3 skipped, 1 warning in 7.88 seconds.
+- [~] External workflow has not yet been dispatched: no external S3 endpoint, bucket or credentials are configured in this session.
+- [~] Current cross-runner probe uses a synthetic integrity-marker payload, not a real etcd snapshot. Do not mark independent etcd recovery complete.
+- [ ] Execute against external S3 from two distinct hosted runners and record runner identities/run IDs.
+- [ ] Replace synthetic probe payload with real authenticated etcd 3.7.5 snapshot and run EtcdRestoreProcessSupervisor on the second runner.
+- [ ] Measure cross-runner RPO/RTO and verify remote snapshot and manifest remain unchanged.
