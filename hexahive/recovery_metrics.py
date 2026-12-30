@@ -48,6 +48,7 @@ class RecoveryMarker:
 @dataclass(frozen=True)
 class RecoveryReport:
     snapshot_revision: int
+    snapshot_size_bytes: int
     markers_written: int
     markers_restored: int
     source_latest_marker_id: str
@@ -71,6 +72,7 @@ class RecoveryReport:
         """Return non-secret scalar fields for a recovery audit event."""
         return {
             "snapshot_revision": self.snapshot_revision,
+            "snapshot_size_bytes": self.snapshot_size_bytes,
             "source_latest_revision": self.source_latest_revision,
             "restored_latest_revision": self.restored_latest_revision,
             "markers_written": self.markers_written,
@@ -87,6 +89,7 @@ def measure_recovery(
     restored_markers: Iterable[RecoveryMarker],
     *,
     snapshot_revision: int,
+    snapshot_size_bytes: int,
     restore_started_at: datetime,
     restore_completed_at: datetime,
 ) -> RecoveryReport:
@@ -99,6 +102,8 @@ def measure_recovery(
     """
     if isinstance(snapshot_revision, bool) or not isinstance(snapshot_revision, int) or snapshot_revision < 1:
         raise RecoveryMeasurementError("snapshot_revision must be a positive integer")
+    if isinstance(snapshot_size_bytes, bool) or not isinstance(snapshot_size_bytes, int) or snapshot_size_bytes < 1:
+        raise RecoveryMeasurementError("snapshot_size_bytes must be a positive integer")
     started = _utc(restore_started_at, "restore_started_at")
     completed = _utc(restore_completed_at, "restore_completed_at")
     rto_seconds = (completed - started).total_seconds()
@@ -175,6 +180,7 @@ def measure_recovery(
 
     return RecoveryReport(
         snapshot_revision=snapshot_revision,
+        snapshot_size_bytes=snapshot_size_bytes,
         markers_written=len(source),
         markers_restored=len(restored),
         source_latest_marker_id=source_latest.marker_id,
