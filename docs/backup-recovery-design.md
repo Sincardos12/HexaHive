@@ -337,7 +337,7 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - Scope: this is a same-host filesystem lock and works only when every backup and restore caller is wired to the same lock path. Direct adapter calls that bypass the coordinator are not covered. It is not a distributed lock for multiple hosts or regions.
 - Next: test crash interruption between prune-start audit, deletion, directory fsync and completion audit; then implement off-host storage, independent recovery environments and stronger secret/key isolation.
 
-## 13. S3-compatible off-host object-storage prototype — 2026-12-30
+## 13. S3-compatible remote object-storage prototype — 2026-12-30
 
 - Added `hexahive/object_storage.py` with a provider-neutral `ObjectStore` protocol, an S3-compatible `S3ObjectStore`, and `RemoteBackupRepository`.
 - Credentials are supplied by an injected callable and passed only to the SDK client constructor. They are not stored in repository configuration, manifests, object metadata, or audit events. The default SDK dependency is boto3.
