@@ -95,7 +95,7 @@ http {
     ssl_protocols TLSv1.2 TLSv1.3;
     location / {
       grpc_pass grpc://127.0.0.1:12379;
-      grpc_set_header Host $host;
+      grpc_set_header Host \$host;
     }
   }
 }
