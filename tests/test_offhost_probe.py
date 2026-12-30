@@ -59,6 +59,7 @@ def configure_probe(monkeypatch, tmp_path):
 
 def test_publish_and_restore_probe_verifies_exact_marker_on_fresh_store(monkeypatch, tmp_path):
     store = configure_probe(monkeypatch, tmp_path)
+    monkeypatch.setattr(offhost_probe.platform, "node", lambda: "backup-runner-host")
     metadata_path = tmp_path / "artifact" / "recovery-metadata.json"
     backup_result = offhost_probe.publish_probe(metadata_path, tmp_path / "backup")
     metadata_text = metadata_path.read_text(encoding="utf-8")
@@ -68,8 +69,10 @@ def test_publish_and_restore_probe_verifies_exact_marker_on_fresh_store(monkeypa
     assert "not-a-real-access-key" not in metadata_text
     assert len(store.objects) == 2
 
+    monkeypatch.setattr(offhost_probe.platform, "node", lambda: "restore-runner-host")
     restore_result = offhost_probe.restore_probe(metadata_path, tmp_path / "restore")
     assert restore_result["marker_bytes_verified"] is True
+    assert restore_result["backup_runner_fingerprint"] != restore_result["recovery_runner_fingerprint"]
     assert restore_result["generation_id"] == backup_result["generation_id"]
     assert restore_result["snapshot_sha256"] == backup_result["snapshot_sha256"]
     assert restore_result["snapshot_size_bytes"] == backup_result["snapshot_size_bytes"]
@@ -80,8 +83,10 @@ def test_publish_and_restore_probe_verifies_exact_marker_on_fresh_store(monkeypa
 
 def test_restore_probe_rejects_marker_metadata_tampering(monkeypatch, tmp_path):
     configure_probe(monkeypatch, tmp_path)
+    monkeypatch.setattr(offhost_probe.platform, "node", lambda: "backup-runner-host")
     metadata_path = tmp_path / "metadata.json"
     offhost_probe.publish_probe(metadata_path, tmp_path / "backup")
+    monkeypatch.setattr(offhost_probe.platform, "node", lambda: "restore-runner-host")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     metadata["marker_value_b64"] = "dGFtcGVyZWQ="
     metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
@@ -112,6 +117,7 @@ def test_metadata_validation_rejects_unsafe_or_malformed_fields(tmp_path, change
         "snapshot_revision": 1,
         "marker_key_b64": "L2tleQ==",
         "marker_value_b64": "dmFsdWU=",
+        "backup_runner_fingerprint": "a" * 64,
     }
     metadata.update(change)
     path = tmp_path / "metadata.json"
@@ -133,3 +139,14 @@ def test_s3_repository_rejects_plain_http_endpoint_before_client_creation(monkey
             prefix="hexahive-tests/run-1",
             audit=BackupAuditLog(tmp_path / "audit.jsonl"),
         )
+
+
+
+def test_restore_probe_rejects_same_runner_host(monkeypatch, tmp_path):
+    configure_probe(monkeypatch, tmp_path)
+    monkeypatch.setattr(offhost_probe.platform, "node", lambda: "same-runner")
+    metadata_path = tmp_path / "metadata.json"
+    offhost_probe.publish_probe(metadata_path, tmp_path / "backup")
+
+    with pytest.raises(offhost_probe.OffhostProbeError, match="same runner host"):
+        offhost_probe.restore_probe(metadata_path, tmp_path / "restore")
