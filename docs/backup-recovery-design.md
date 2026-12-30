@@ -292,7 +292,7 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - Live etcd 3.7.5 supervisor pilot run 52712829909: **28 passed in 52.91 seconds**. The test restores a real snapshot into a fresh host directory, starts a second etcd 3.7.5 instance in a dedicated Docker container with separately reserved loopback client/peer ports, uses the concrete HTTP health + JWT login + KV-range probe, compares the marker's exact bytes, terminates the managed container, waits for it to stop, removes it, and confirms the temporary restore directory is gone.
 - The pilot also checks `restore_started` then `restore_completed`, including generation ID, revision, digest and elapsed milliseconds. It confirms the original snapshot file bytes remain unchanged and the source cluster still returns its original marker after the corrupt-snapshot rejection checks.
 - The live pilot uses a Docker-container process wrapper implementing the supervisor's process interface. It proves actual etcd process/container start, authenticated read-back, stop/wait and cleanup on the same GitHub Actions host; it is not an independent-host recovery test.
-- Remaining limitations: failure-injection tests for process launch, initialization crash, invalid/expired credentials, endpoint/probe failures, marker failures, terminate/kill/wait, cleanup, audit-start failure and same-instance concurrency use injected fake process/probe adapters. The live pilot verifies the successful path; it does not yet inject all those failures against a real etcd process. The lock is in-process only and does not coordinate separate supervisor instances or the full snapshot-capture phase of a backup. Local JSONL audit remains non-tamper-proof and non-remote. No production RPO/RTO, snapshot-size sweep, automatic retention after verified restore, off-host recovery, independent failure domain, or production secret isolation is established.
+- Next: add real-process failure injection and cross-instance/backup-restore coordination, then measure RPO/RTO with timestamped markers, exercise multiple snapshot sizes and interrupted actions, and only then integrate audited retention and off-host recovery.
 - Next: add real-process failure injection and cross-instance/backup-restore coordination, then measure RPO/RTO with timestamped markers, exercise multiple snapshot sizes and interrupted actions, and only then integrate audited retention and off-host recovery.
 
 
@@ -313,8 +313,16 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 | 512 KiB | 1,073,184 | 315 ms | 1,416 ms |
 
 - Each cycle verifies that the pre-snapshot marker is restored byte-for-byte, the post-snapshot marker is absent, the source snapshot is unchanged, and the original source cluster remains readable. A `recovery_measured` audit event records snapshot size, RPO/RTO, marker counts/IDs, and revisions.
-- These are single observations per size on one GitHub Actions host, not repeated statistical trials or production SLOs. The RTO increase at the largest sample is an observed point, not enough evidence to infer a scaling curve. Clock skew, concurrent writes during snapshot, interrupted operations, off-host recovery and independent failure domains remain open.
-- Next: repeat each size multiple times, add larger snapshots within the tested gateway limits, inject writes throughout snapshot capture, retain raw audit evidence, and evaluate variance before proposing any RPO/RTO target.
+- Second live measurement run 52717335749: **30 passed in 54.11 seconds**. Results for the same three sizes:
+
+| Marker payload | Snapshot bytes | RPO | RTO |
+|---:|---:|---:|---:|
+| 16 KiB | 90,144 | 304 ms | 507 ms |
+| 128 KiB | 262,176 | 315 ms | 620 ms |
+| 512 KiB | 1,073,184 | 327 ms | 821 ms |
+
+- Across two trials per size, observed RPO ranges were 302–304 ms, 307–315 ms and 315–327 ms respectively. Observed RTO ranges were 507–899 ms, 620–896 ms and 821–1,416 ms. These are still only two same-host CI trials per size, not statistical guarantees or production SLOs. Clock skew, concurrent writes during capture, interrupted operations, off-host recovery and independent failure domains remain open.
+- Next: add more trials and larger snapshots within gateway limits, inject writes throughout snapshot capture, retain raw audit evidence, and evaluate variance before proposing any RPO/RTO target.
 
 ### Automatic audited backup retention — 2026-12-30
 
@@ -322,7 +330,15 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - `EtcdBackupService` automatically discovers the `BackupGenerationStore` exposed by its adapter (or accepts an explicit retention store) and invokes retention only after `BackupRunCoordinator` has verified the newly published generation and recorded `backup_completed`.
 - If any generation is corrupt, unsafe, or cannot be verified, pruning aborts without deleting any generation. The service records `generation_prune_aborted` and raises a retention-specific service error; the new backup remains published and its `backup_completed` event remains accurate.
 - Unit tests cover audit-before-delete, successful deletion audit, audit-start failure, deletion failure, automatic retention after successive verified backups, and fail-closed behavior when an older generation is corrupt.
-- Standard CI run 52716556165: **317 passed, 2 skipped, 1 warning in 8.54 seconds**.
-- Live etcd pilot run 52716556216: **30 passed in 56.85 seconds**; the three-size snapshot/restore matrix remains green.
+- Standard CI run 52716556165: **317 passed, 2 skipped, 1 warning in 8.54 seconds**; after the additional completion-audit and overlap tests, standard CI run 52717538234 reports **320 passed, 2 skipped, 1 warning in 8.16 seconds**.
+- Live etcd pilot run 52716556216: **30 passed in 56.85 seconds**; the three-size snapshot/restore matrix remains green. A later live pilot run 52717335749 also passed 30 tests in 54.11 seconds.
 - Scope: retention is local to the configured backup store and shares its filesystem lock with publication/pruning. Audit is still local JSONL and not tamper-proof or off-host. If deletion succeeds but completion-audit persistence fails, the pre-delete event remains as evidence of an attempted deletion and the service reports retention failure; deletion cannot be rolled back.
+
+
+### Shared backup/restore exclusion lock — 2026-12-30
+
+- `RestoreProcessConfig.coordination_lock_path` optionally points to the same lock file used by `BackupRunCoordinator` (normally `coordinator.lock_path`). The supervisor takes a non-blocking OS file lock for the full restore, process verification, shutdown and cleanup lifecycle.
+- If restore owns the shared lock, a backup invocation through `BackupRunCoordinator` is skipped and audited as `backup_skipped` with result `overlap`. If backup owns the lock, restore fails closed before it creates a restore directory or starts etcd.
+- Tests use independent coordinator/supervisor instances and verify both directions of overlap exclusion. Standard CI run 52717335742: **319 passed, 2 skipped, 1 warning in 8.62 seconds**; the later retention audit test raises the current standard suite to 320 passed.
+- Scope: this is a same-host filesystem lock and works only when every backup and restore caller is wired to the same lock path. Direct adapter calls that bypass the coordinator are not covered. It is not a distributed lock for multiple hosts or regions.
 - Next: test backup/restore overlap and crash interruption, then off-host storage, independent recovery environments and stronger secret/key isolation.
