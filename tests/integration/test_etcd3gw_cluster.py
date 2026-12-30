@@ -1452,9 +1452,13 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
             os.environ["ETCD_PILOT_ROOT_USER"], os.environ["ETCD_PILOT_ROOT_PASSWORD"]
         ),
     )
-    restored_path, restored_manifest, restored_verification = supervisor.restore_and_verify(
-        generation, host_restore_dir, marker_key=key.encode(), marker_value=value.encode()
-    )
+    try:
+        restored_path, restored_manifest, restored_verification = supervisor.restore_and_verify(
+            generation, host_restore_dir, marker_key=key.encode(), marker_value=value.encode()
+        )
+    except Exception as exc:
+        diagnostic = managed_processes[-1].diagnostic if managed_processes else "no process container was created"
+        raise AssertionError(f"supervised restore failed; etcd container diagnostic: {diagnostic}") from exc
     assert restored_manifest.generation_id == generation_id
     assert restored_verification.sha256 == manifest.snapshot_sha256
     assert not restored_path.exists()
