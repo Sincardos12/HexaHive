@@ -170,13 +170,13 @@ The implementation status table is updated as follows:
 | Step | Current status |
 |---|---|
 | 1 — Manifest/config validation and SHA-256 verification | Implemented and unit-tested |
-| 2 — Local generation staging, lock, fsync, atomic publication, stale-staging detection | Implemented as a local prototype; crash recovery is not automatic |
-| 3 — Retention/rotation | Not implemented |
-| 4 — Authenticated etcd snapshot adapter | Not implemented |
-| 5 — Isolated restore runner | Not implemented |
-| 6 — Audit events and one-shot interval scheduler | Not implemented |
-| 7 — RPO/RTO measurement | Not implemented |
-| 8 — Off-host copy, encryption, key custody, independent failure domains | Not implemented |
+| 2 — Local generation staging, lock, fsync, atomic publication, stale-staging detection | Implemented locally; crash recovery/quarantine is not automatic |
+| 3 — Retention/rotation | Audited local retention runs automatically after a verified backup; interrupted-prune recovery remains open |
+| 4 — Authenticated etcd snapshot adapter | Implemented and exercised with etcd 3.7.5; production mutual-TLS and secret isolation remain open |
+| 5 — Isolated restore runner | Supervised live same-host restore and real failure injections are tested; independent-host recovery remains open |
+| 6 — Audit events and one-shot interval scheduler | Implemented locally; recurring daemon and tamper-proof/off-host audit remain open |
+| 7 — RPO/RTO measurement | Marker-based measurements recorded across three payload sizes and three same-host CI trials; not production objectives |
+| 8 — Off-host copy, encryption, key custody, independent failure domains | Not implemented; next development phase |
 
 
 ### Verified-generation retention prototype — 2026-12-30
@@ -185,7 +185,7 @@ The implementation status table is updated as follows:
 
 Tests cover newest-generation retention, preserving the only verified generation, fail-closed behavior on a corrupt generation or symlink entry, and directory/manifest ID mismatch. Standard CI passed **233 tests, 2 skipped, 1 warning in 9.24 seconds** (run 52694720700).
 
-This remains local Linux filesystem retention. It does not yet coordinate with an active restore operation, write audit events for deletion, or apply object-store lifecycle/remote replication policies. The eventual restore runner must hold the same store lock or an explicit per-generation lease while a generation is in use.
+This remains local Linux filesystem retention. Later implementation adds per-deletion audit events and an optional shared same-host backup/restore lock when the supervisor is configured with the BackupRunCoordinator lock path. Object-store lifecycle/remote replication policies and multi-host leases remain open.
 
 
 ### Authenticated snapshot adapter prototype — 2026-12-30
@@ -305,7 +305,7 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - RPO is calculated as the acknowledgement-time difference between the latest source marker and the latest marker actually present in the restored snapshot. RTO is calculated from the supervisor's audited `restore_started` timestamp through its successful `restore_completed` timestamp.
 - Added `recovery_measured` to `BackupAuditLog`, with allow-listed RPO/RTO milliseconds, marker counts, marker IDs, snapshot revision, and source/restored marker revisions. No marker payload bytes or credentials are written to the audit event.
 - Extended the live etcd 3.7.5 pilot with a marker written before snapshot capture and another acknowledged after capture. The restored instance proves the pre-snapshot marker is present byte-for-byte and the post-snapshot marker is absent; the test then records the measured report in the audit log.
-- Standard CI run 52715531380: **312 passed, 2 skipped, 1 warning in 8.76 seconds**; current expanded standard CI run 52718273482: **320 passed, 2 skipped, 1 warning in 7.57 seconds**.
+- Standard CI run 52715531380: **312 passed, 2 skipped, 1 warning in 8.76 seconds**; current expanded standard CI run 52718964785: **320 passed, 2 skipped, 1 warning in 8.42 seconds**.
 - Three live etcd 3.7.5 pilot runs: 52715663898 (**30 passed, 56.03s**), 52717335749 (**30 passed, 54.11s**), and 52718273591 (**30 passed, 70.11s**). Each run restores three marker payload sizes:
 
 | Marker payload | Snapshot bytes | RPO trials | RTO trials |
@@ -324,7 +324,7 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - `EtcdBackupService` automatically discovers the `BackupGenerationStore` exposed by its adapter (or accepts an explicit retention store) and invokes retention only after `BackupRunCoordinator` has verified the newly published generation and recorded `backup_completed`.
 - If any generation is corrupt, unsafe, or cannot be verified, pruning aborts without deleting any generation. The service records `generation_prune_aborted` and raises a retention-specific service error; the new backup remains published and its `backup_completed` event remains accurate.
 - Unit tests cover audit-before-delete, successful deletion audit, audit-start failure, deletion failure, automatic retention after successive verified backups, and fail-closed behavior when an older generation is corrupt.
-- Standard CI run 52716556165: **317 passed, 2 skipped, 1 warning in 8.54 seconds**; after the additional completion-audit and overlap tests, standard CI run 52717538234 reports **320 passed, 2 skipped, 1 warning in 8.16 seconds**.
+- Standard CI run 52716556165: **317 passed, 2 skipped, 1 warning in 8.54 seconds**; after the additional completion-audit and overlap tests, standard CI run 52718964785 reports **320 passed, 2 skipped, 1 warning in 8.42 seconds**.
 - Live etcd pilot run 52716556216: **30 passed in 56.85 seconds**; the three-size snapshot/restore matrix remains green. A later live pilot run 52717335749 also passed 30 tests in 54.11 seconds.
 - Scope: retention is local to the configured backup store and shares its filesystem lock with publication/pruning. Audit is still local JSONL and not tamper-proof or off-host. If deletion succeeds but completion-audit persistence fails, the pre-delete event remains as evidence of an attempted deletion and the service reports retention failure; deletion cannot be rolled back.
 
@@ -335,4 +335,4 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - If restore owns the shared lock, a backup invocation through `BackupRunCoordinator` is skipped and audited as `backup_skipped` with result `overlap`. If backup owns the lock, restore fails closed before it creates a restore directory or starts etcd.
 - Tests use independent coordinator/supervisor instances and verify both directions of overlap exclusion. Standard CI run 52717335742: **319 passed, 2 skipped, 1 warning in 8.62 seconds**; the later retention audit test raises the current standard suite to 320 passed.
 - Scope: this is a same-host filesystem lock and works only when every backup and restore caller is wired to the same lock path. Direct adapter calls that bypass the coordinator are not covered. It is not a distributed lock for multiple hosts or regions.
-- Next: test backup/restore overlap and crash interruption, then off-host storage, independent recovery environments and stronger secret/key isolation.
+- Next: test crash interruption between prune-start audit, deletion, directory fsync and completion audit; then implement off-host storage, independent recovery environments and stronger secret/key isolation.
