@@ -774,6 +774,17 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Unit tests cover credentials, conditional conflicts, publication order, failed snapshot/manifest upload, partial-object cleanup, corrupted read-back, corrupted remote snapshot, corrupted manifest, generation mismatch, local restore and SSE metadata.
 - [x] Add MinIO S3-compatible integration workflow using a pinned GHCR mirror image; the original Docker Hub and Quay references failed to pull during CI.
 - [x] Live MinIO run 52723679987: 1 integration test passed in 0.48 seconds; upload, remote read-back, immutable conflict, restore to new local store, real invalid-credential rejection and unreachable-endpoint failure all passed.
+- [x] Extend the live etcd 3.7.5 pilot to publish a real etcd snapshot to MinIO, restore it into a fresh local backup store, and then run the supervised etcd restore with authenticated exact-byte marker verification; verify the original local generation remains unchanged.
+- [x] Live remote recovery pilot run 52724618040: 30 passed in 61.65 seconds. Same-host CI only; MinIO and etcd ran on the same GitHub Actions runner.
+- [x] Remote snapshot measurements from that run:
+
+| Marker payload | Snapshot bytes | RPO | Upload | Download + verify + publish | End-to-end RTO |
+|---:|---:|---:|---:|---:|---:|
+| 16 KiB | 102,432 | 299 ms | 22 ms | 11 ms | 1,406 ms |
+| 128 KiB | 274,464 | 306 ms | 21 ms | 12 ms | 704 ms |
+| 512 KiB | 1,085,472 | 312 ms | 29 ms | 14 ms | 1,118 ms |
+
+- [~] One live observation per size; useful initial evidence only, not a statistically supported RPO/RTO objective or a separate failure-domain recovery guarantee.
 - [x] Standard CI run 52723827262: 335 passed, 3 skipped, 1 warning in 7.53 seconds.
 - [~] MinIO runs on the same GitHub Actions host as the test. This proves S3 API compatibility, not independent-host/off-site recovery or a separate failure domain.
 - [~] Conditional create-only writes prevent accidental overwrite, but do not provide WORM protection against a principal allowed to delete and recreate objects. S3 Object Lock/versioning and least-privilege IAM remain unimplemented.
