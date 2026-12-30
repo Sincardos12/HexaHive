@@ -55,8 +55,22 @@ class SnapshotRestoreConfig:
             or "=" in self.member_name
         ):
             raise ValueError("member_name is invalid")
-        if not isinstance(self.peer_url, str) or not self.peer_url.startswith("http://127.0.0.1:"):
-            raise ValueError("peer_url must use a loopback HTTP URL")
+        try:
+            parsed_peer = urlsplit(self.peer_url)
+            peer_port = parsed_peer.port
+        except ValueError as exc:
+            raise ValueError("peer_url must use a valid loopback HTTP URL") from exc
+        if (
+            parsed_peer.scheme != "http"
+            or parsed_peer.hostname not in {"127.0.0.1", "localhost"}
+            or peer_port is None
+            or parsed_peer.path not in {"", "/"}
+            or parsed_peer.query
+            or parsed_peer.fragment
+            or parsed_peer.username is not None
+            or parsed_peer.password is not None
+        ):
+            raise ValueError("peer_url must use a valid loopback HTTP URL")
 
 
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
@@ -86,6 +100,7 @@ class EtcdSnapshotRestore:
                     raise SnapshotRestoreError("restore destination must be empty")
             except OSError as exc:
                 raise SnapshotRestoreError("restore destination cannot be inspected safely") from exc
+            raise SnapshotRestoreError("restore destination must not already exist; provide a new path")
 
         parent = destination.parent
         if not parent.is_dir():
@@ -106,6 +121,10 @@ class EtcdSnapshotRestore:
             raise SnapshotRestoreError("restore destination must be outside the backup generation")
         if candidate == resolved_generation.parent or candidate in resolved_generation.parents:
             raise SnapshotRestoreError("restore destination cannot contain or replace the backup generation")
+        if resolved_generation.parent.name == "generations":
+            backup_root = resolved_generation.parent.parent
+            if candidate == backup_root or backup_root in candidate.parents or candidate in backup_root.parents:
+                raise SnapshotRestoreError("restore destination must not overlap the backup store root")
 
     def restore(
         self,
@@ -209,17 +228,22 @@ class EtcdSnapshotRestore:
             if "=" not in member:
                 raise SnapshotRestoreError("initial_cluster is invalid")
             name, peer = member.split("=", 1)
-            parsed = urlsplit(peer)
+            try:
+                parsed = urlsplit(peer)
+                peer_port = parsed.port
+            except ValueError as exc:
+                raise SnapshotRestoreError("initial_cluster contains an invalid peer URL") from exc
             if (
-                not name
+                not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name)
                 or name in names
-                or any(ch.isspace() for ch in name)
                 or parsed.scheme != "http"
                 or parsed.hostname not in {"127.0.0.1", "localhost"}
-                or parsed.port is None
+                or peer_port is None
                 or parsed.path not in {"", "/"}
                 or parsed.query
                 or parsed.fragment
+                or parsed.username is not None
+                or parsed.password is not None
             ):
                 raise SnapshotRestoreError("initial_cluster must contain unique members on loopback peer URLs")
             names.add(name)
@@ -268,6 +292,12 @@ class EtcdSnapshotRestore:
             if actual != expected:
                 raise SnapshotRestoreError("etcd snapshot status does not match the backup manifest")
             status_hash = status.get("hash")
+            if status_hash is not None and (
+                isinstance(status_hash, bool)
+                or not isinstance(status_hash, int)
+                or status_hash < 0
+            ):
+                raise SnapshotRestoreError("etcd snapshot status contains an invalid hash")
             if manifest.snapshot_status_hash is not None and status_hash != manifest.snapshot_status_hash:
                 raise SnapshotRestoreError("etcd snapshot status hash does not match the backup manifest")
 
