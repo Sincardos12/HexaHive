@@ -18,11 +18,15 @@ from hexahive.backup_store import BackupGenerationStore, BackupStoreError
 PAYLOAD = b"small local snapshot fixture for HexaHive"
 
 
-def make_manifest(payload: bytes = PAYLOAD, generation_id: str = "generation-001"):
+def make_manifest(
+    payload: bytes = PAYLOAD,
+    generation_id: str = "generation-001",
+    created_at: str = "2026-12-30T06:16:00Z",
+):
     return BackupManifest(
         schema_version=1,
         generation_id=generation_id,
-        created_at="2026-12-30T06:16:00Z",
+        created_at=created_at,
         etcd_version="3.7.5",
         environment="test",
         snapshot_file="snapshot.db",
@@ -34,12 +38,12 @@ def make_manifest(payload: bytes = PAYLOAD, generation_id: str = "generation-001
     )
 
 
-def make_store(tmp_path, *, max_snapshot_bytes=1024 * 1024):
+def make_store(tmp_path, *, max_snapshot_bytes=1024 * 1024, retention_generations=3):
     return BackupGenerationStore(
         tmp_path / "backup-root",
         BackupPolicy(
             interval_seconds=300,
-            retention_generations=3,
+            retention_generations=retention_generations,
             max_snapshot_bytes=max_snapshot_bytes,
         ),
     )
@@ -171,3 +175,89 @@ def test_store_rejects_symlinked_lock_file(tmp_path):
 
     with pytest.raises(BackupStoreError, match="lock"):
         store.list_incomplete_staging()
+
+
+
+def test_retention_keeps_newest_verified_generations(tmp_path):
+    source = tmp_path / "source.db"
+    source.write_bytes(PAYLOAD)
+    store = make_store(tmp_path, retention_generations=2)
+    for index in range(4):
+        store.publish(
+            source,
+            make_manifest(
+                generation_id=f"generation-{index}",
+                created_at=f"2026-12-30T06:1{index}:00Z",
+            ),
+        )
+
+    removed = store.prune_verified_generations()
+
+    assert set(removed) == {"generation-0", "generation-1"}
+    remaining = {path.name for path in store.generations_dir.iterdir()}
+    assert remaining == {"generation-2", "generation-3"}
+
+
+def test_retention_never_removes_the_only_verified_generation(tmp_path):
+    source = tmp_path / "source.db"
+    source.write_bytes(PAYLOAD)
+    store = make_store(tmp_path, retention_generations=1)
+    store.publish(source, make_manifest())
+
+    assert store.prune_verified_generations() == ()
+    assert len(list(store.generations_dir.iterdir())) == 1
+
+
+def test_retention_fails_closed_if_any_generation_is_corrupt(tmp_path):
+    source = tmp_path / "source.db"
+    source.write_bytes(PAYLOAD)
+    store = make_store(tmp_path, retention_generations=1)
+    for index in range(3):
+        store.publish(
+            source,
+            make_manifest(
+                generation_id=f"generation-{index}",
+                created_at=f"2026-12-30T06:1{index}:00Z",
+            ),
+        )
+    corrupt = store.generations_dir / "generation-0" / "snapshot.db"
+    corrupt.write_bytes(b"X" + PAYLOAD[1:])
+
+    with pytest.raises(BackupStoreError, match="retention aborted"):
+        store.prune_verified_generations()
+
+    assert len(list(store.generations_dir.iterdir())) == 3
+
+
+def test_retention_fails_closed_on_symlink_entry(tmp_path):
+    source = tmp_path / "source.db"
+    source.write_bytes(PAYLOAD)
+    store = make_store(tmp_path, retention_generations=1)
+    store.publish(source, make_manifest())
+    target = tmp_path / "outside"
+    target.mkdir()
+    link = store.generations_dir / "unexpected-link"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are unavailable on this platform")
+
+    with pytest.raises(BackupStoreError, match="unsafe entry"):
+        store.prune_verified_generations()
+
+    assert (store.generations_dir / "generation-001").exists()
+    assert target.exists()
+
+
+def test_retention_rejects_directory_name_manifest_id_mismatch(tmp_path):
+    source = tmp_path / "source.db"
+    source.write_bytes(PAYLOAD)
+    store = make_store(tmp_path, retention_generations=1)
+    published = store.publish(source, make_manifest())
+    mismatched = store.generations_dir / "generation-999"
+    published.rename(mismatched)
+
+    with pytest.raises(BackupStoreError, match="ID does not match"):
+        store.prune_verified_generations()
+
+    assert mismatched.exists()
