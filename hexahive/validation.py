@@ -191,6 +191,13 @@ class ValidatorRegistry:
         ]
         return max(versions, default=0) + 1
 
+    def next_registration_version(self, validator_id: str) -> int:
+        """Return the next lifecycle version for a validator identity."""
+        if not isinstance(validator_id, str) or not validator_id or len(validator_id) > 128:
+            raise ValueError("validator_id must contain 1..128 characters")
+        with self._lock:
+            return self._next_version(validator_id)
+
     def require_governance(self, authority: Any) -> None:
         """Enable fail-closed governance checks after trusted genesis bootstrap."""
         if getattr(authority, "registry", None) is not self:

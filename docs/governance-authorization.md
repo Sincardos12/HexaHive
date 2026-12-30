@@ -61,3 +61,19 @@ prototype rather than a replicated policy authority.
 Genesis trust is explicit: the constructor requires a policy signed by the
 private key corresponding to the configured genesis key ID. The trust anchor
 itself must be provisioned securely out of band.
+
+
+## IdentityDirectory mutation boundary
+
+The legacy `IdentityDirectory` was identified as a second admission/revocation
+path that could otherwise bypass ValidatorRegistry governance. It now supports
+a governance-required configuration bound to the exact ValidatorRegistry and
+GovernanceAuthority instances. In this mode, admission and revocation delegate
+to the registry's certificate-verified mutation methods, and `build_registry()`
+returns the same authoritative registry rather than constructing a permissive
+copy. The local identity event projection also rejects ordinary UPDATE/DELETE.
+
+The default standalone IdentityDirectory remains a development/bootstrap
+convenience and is not production-authorized. Production must pass the shared
+registry and authority and enable governance-required mode before exposing
+identity mutations.
