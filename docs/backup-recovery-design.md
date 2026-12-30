@@ -350,5 +350,16 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - Standard CI run 52723827262: **335 passed, 3 skipped, 1 warning in 7.53 seconds**. The warning is from the existing GitHub Actions Node.js 20 deprecation notice, not a pytest failure.
 - Added a disposable MinIO integration workflow. The MinIO community image is pulled from a GHCR mirror because the former Docker Hub and Quay references failed in CI. The mirror is a third-party distribution, not an upstream-controlled registry. The workflow runs MinIO and the tests on the same GitHub Actions host.
 - Live MinIO run 52723679987 passed the integration test in 0.48 seconds. It proves S3 API compatibility, upload/read-back, immutable conflict behavior, restore into a new local directory, real invalid-credential rejection and fail-closed behavior for an unreachable endpoint. All actions run on one GitHub Actions host; this does **not** prove independent-host, cross-region, or off-site failure-domain recovery.
+- Extended the live etcd 3.7.5 pilot to publish the actual authenticated etcd snapshot to MinIO, download it into a fresh local backup store, and then start the restored etcd process through the supervised restore path. The test compares the exact pre-snapshot transaction marker bytes, confirms the post-snapshot marker is absent, verifies the original local generation remains unchanged, and checks remote backup/restore audit event order.
+- Live end-to-end remote recovery pilot run 52724618040: **30 passed in 61.65 seconds**. This remains a same-host GitHub Actions run with a disposable MinIO container, not an independent-host recovery proof.
+- One observed remote-recovery measurement per snapshot size:
+
+| Marker payload | Snapshot bytes | RPO | Remote upload | Download + verify + local publish | End-to-end RTO |
+|---:|---:|---:|---:|---:|---:|
+| 16 KiB | 102,432 | 299 ms | 22 ms | 11 ms | 1,406 ms |
+| 128 KiB | 274,464 | 306 ms | 21 ms | 12 ms | 704 ms |
+| 512 KiB | 1,085,472 | 312 ms | 29 ms | 14 ms | 1,118 ms |
+
+- End-to-end RTO starts at the remote restore audit event and ends after the separate etcd process passes authenticated exact-byte marker read-back. The single-run figures include remote download/verification/local publication and supervised etcd startup/read-back. They are initial observations only, not a statistically valid performance curve or production objective.
 - No production credentials, paid cloud storage, cloud account, or production bucket were used.
 - Remaining work: inject a real mid-stream partial upload interruption against MinIO; add multipart upload above 5 GiB; design S3 Object Lock/versioning and least-privilege IAM; test separate-host recovery and remote audit; add interrupted restore/backup and key-management tests.
