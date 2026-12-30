@@ -738,3 +738,17 @@ authority and destination-side atomic fencing for every protected external write
 - [ ] Exercise writes during snapshot capture, clock skew and delayed marker acknowledgements.
 - [ ] Add failure injection for interrupted snapshot/restore, endpoint outages, and post-restore marker mismatches.
 - [ ] Add cross-instance backup/restore coordination and off-host independent recovery before considering production objectives.
+
+### Automatic audited backup retention — 2026-12-30
+
+- [x] `EtcdBackupService` invokes retention only after the new generation passes verification and `backup_completed` is persisted.
+- [x] `BackupGenerationStore` verifies all generations before pruning and retains the configured newest count.
+- [x] Audit each deletion with `generation_prune_started` before removal and `generation_pruned` after removal/fsync.
+- [x] Audit deletion errors as `generation_prune_failed`; audit fail-closed retention aborts as `generation_prune_aborted`.
+- [x] Unit tests prove successful pruning, audit-start failure prevents deletion, deletion failure does not claim success, automatic retention after successive backups, and corrupt generations block all pruning.
+- [x] Standard CI run 52716556165: 317 passed, 2 skipped, 1 warning in 8.54 seconds.
+- [x] Live etcd pilot run 52716556216: 30 passed in 56.85 seconds; three-size restore matrix remains successful.
+- [~] Retention is local to one configured filesystem store. Audit remains local JSONL and is not tamper-proof/off-host.
+- [ ] Test overlapping backup and restore activity against shared store locks and in-progress restore references.
+- [ ] Test crash interruption between prune-start audit, deletion, directory fsync, and completion audit.
+- [ ] Implement and validate off-host copies, independent recovery environments, secret isolation and key custody.
