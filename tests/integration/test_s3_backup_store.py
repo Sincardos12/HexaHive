@@ -102,3 +102,25 @@ def test_minio_remote_backup_readback_and_restore(tmp_path: Path):
             manifest.generation_id, invalid_destination
         )
     assert list(invalid_destination.generations_dir.glob("*")) == []
+
+    unavailable = S3ObjectStore.from_credentials(
+        endpoint_url="http://127.0.0.1:1",
+        region_name="us-east-1",
+        credential_provider=lambda: {
+            "aws_access_key_id": access_key,
+            "aws_secret_access_key": secret_key,
+        },
+    )
+    unavailable_destination = BackupGenerationStore(
+        tmp_path / "unavailable-endpoint-destination",
+        BackupPolicy(60, 2, 1024 * 1024),
+    )
+    unavailable_repository = RemoteBackupRepository(
+        unavailable, bucket=bucket, prefix="hexahive-ci",
+        max_snapshot_bytes=1024 * 1024,
+    )
+    with pytest.raises(ObjectStorageError):
+        unavailable_repository.restore_generation(
+            manifest.generation_id, unavailable_destination
+        )
+    assert list(unavailable_destination.generations_dir.glob("*")) == []
