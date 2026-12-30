@@ -160,11 +160,13 @@ def test_two_keys_for_same_validator_identity_do_not_count_twice(tmp_path):
     genesis_id = registry.register("genesis", genesis.public_key(), roles={"validator"}, effective_at=0)
     first = Ed25519PrivateKey.generate()
     second = Ed25519PrivateKey.generate()
+    third = Ed25519PrivateKey.generate()
     first_id = registry.register("same-person", first.public_key(), roles={"validator", "guardian"}, effective_at=0)
     second_id = registry.register("same-person", second.public_key(), roles={"validator", "coordinator"}, effective_at=0)
+    third_id = registry.register("other-person", third.public_key(), roles={"validator", "coordinator"}, effective_at=0)
     policy = GovernancePolicy.create(
         network_id="testnet", epoch=1, genesis_key_id=genesis_id,
-        approver_key_ids=[first_id, second_id], threshold=2,
+        approver_key_ids=[first_id, second_id, third_id], threshold=2,
         required_roles=["guardian", "coordinator"],
     )
     authority = GovernanceAuthority(
