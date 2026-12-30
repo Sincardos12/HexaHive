@@ -851,3 +851,17 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [~] The same-host integration test varies the runner fingerprint only to exercise the restore guard; it does not demonstrate separate physical runners or an independent failure domain.
 - [ ] Execute the real etcd workflow against an explicitly approved external HTTPS S3 test bucket on two distinct hosted runners; inspect full publish and restore logs and record both runner fingerprints.
 
+
+
+## Validation service journal/replay consistency — 2026-12-30
+
+- [x] Re-verify ValidationService, VoteRound, VoteJournal, and existing restart/concurrency tests at HEAD `33effa7ea2bbfc2c138c848db9c5347c8f4b87fa`.
+- [x] Confirmed journal-first ordering: SQLite commit precedes in-memory round application; a process crash in this interval is recoverable by startup replay.
+- [x] Harden in-process apply failure: after a durable journal commit, a failed VoteRound.submit now rebuilds volatile state from the authoritative journal before returning an error.
+- [x] Add fault-injection regression: persisted vote remains visible after a simulated apply failure, state is replayed, and retry is idempotent.
+- [x] Add restart regression for a quorum plus equivocation evidence; equivocated validator votes remain excluded after replay.
+- [~] Journal and in-memory update are not one atomic storage transaction; consistency is recovered by replay. A persistent replay failure is surfaced as a hard error and requires operator intervention.
+- [~] Validator registry remains an in-memory admission/revocation source. Durable, versioned membership snapshots and historical key-revocation semantics are not yet implemented.
+- [ ] Define immutable round-epoch membership snapshots and quorum policy hashes before introducing distributed HexaUnits.
+- [ ] Add persistent registry storage and explicit key-rotation/revocation effective-time semantics.
+- [ ] Design multi-process/distributed vote-journal replication and crash/replay semantics; SQLite journal remains local to one process/host.

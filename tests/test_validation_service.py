@@ -95,3 +95,39 @@ def test_concurrent_submissions_keep_journal_and_round_state_consistent(tmp_path
     assert outcomes == ["RECORDED", "RECORDED", "RECORDED"]
     assert service.result().status == "QUORUM_ACCEPT"
     assert len(journal.events("testnet", "round-1")) == 3
+
+
+def test_journal_commit_followed_by_round_apply_failure_rebuilds_consistent_state(tmp_path, monkeypatch):
+    registry, members, policy, journal = setup(tmp_path)
+    service = ValidationService(policy, registry, journal)
+    vote = make_vote(*members[0])
+    original_submit = service.round.submit
+    calls = {"count": 0}
+
+    def fail_once(candidate):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise RuntimeError("simulated in-memory apply failure")
+        return original_submit(candidate)
+
+    monkeypatch.setattr(service.round, "submit", fail_once)
+    with pytest.raises(RuntimeError, match="state was rebuilt"):
+        service.submit(vote)
+
+    assert len(journal.events("testnet", "round-1")) == 1
+    assert service.result().accepted == 1
+    assert service.submit(vote) == "DUPLICATE"
+    assert service.result().accepted == 1
+
+
+def test_replay_preserves_quorum_and_equivocation_after_restart(tmp_path):
+    registry, members, policy, journal = setup(tmp_path)
+    service = ValidationService(policy, registry, journal)
+    service.submit(make_vote(*members[0], "ACCEPT"))
+    service.submit(make_vote(*members[0], "REJECT"))
+    service.submit(make_vote(*members[1], "ACCEPT"))
+    restarted = ValidationService(policy, registry, journal)
+    result = restarted.result()
+    assert result.status == "CONFLICT"
+    assert result.accepted == 0
+    assert result.equivocated == (members[0][1],)

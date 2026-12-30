@@ -60,7 +60,20 @@ class ValidationService:
             event_type = self.journal.record(
                 vote, self.registry, expected_network_id=self.policy.network_id
             )
-            outcome = self.round.submit(vote)
+            try:
+                outcome = self.round.submit(vote)
+            except Exception as exc:
+                # The journal is authoritative. If in-memory application fails after
+                # commit, rebuild from durable evidence before returning control.
+                try:
+                    self._rebuild_from_journal()
+                except Exception as replay_exc:
+                    raise RuntimeError(
+                        "Vote was journaled but in-memory state could not be rebuilt"
+                    ) from replay_exc
+                raise RuntimeError(
+                    "Vote was journaled and round state was rebuilt after apply failure"
+                ) from exc
             if self._transaction_binding is None:
                 self._transaction_binding = binding
             if event_type == "EQUIVOCATION" and outcome != "EQUIVOCATION":
@@ -75,6 +88,12 @@ class ValidationService:
 
     def _replay(self) -> None:
         """Rebuild the provisional result from cryptographically reverified evidence."""
+        self._rebuild_from_journal()
+
+    def _rebuild_from_journal(self) -> None:
+        """Reset volatile state and replay the durable, verified journal."""
+        self.round = VoteRound(self.policy, self.registry)
+        self._transaction_binding = None
         events = self.journal.events(self.policy.network_id, self.policy.round_id)
         for event in events:
             if event["event_type"] == "DUPLICATE":
