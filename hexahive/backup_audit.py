@@ -44,6 +44,7 @@ class BackupAuditLog:
         elapsed_ms: int | None = None,
         rpo_ms: int | None = None,
         rto_ms: int | None = None,
+        snapshot_size_bytes: int | None = None,
         source_latest_revision: int | None = None,
         restored_latest_revision: int | None = None,
         markers_written: int | None = None,
@@ -76,7 +77,7 @@ class BackupAuditLog:
         ):
             raise BackupAuditError("elapsed_ms is invalid")
         for field, value in (
-            ("rpo_ms", rpo_ms), ("rto_ms", rto_ms),
+            ("rpo_ms", rpo_ms), ("rto_ms", rto_ms), ("snapshot_size_bytes", snapshot_size_bytes),
             ("source_latest_revision", source_latest_revision),
             ("restored_latest_revision", restored_latest_revision),
             ("markers_written", markers_written), ("markers_restored", markers_restored),
@@ -109,6 +110,7 @@ class BackupAuditLog:
             "elapsed_ms": elapsed_ms,
             "rpo_ms": rpo_ms,
             "rto_ms": rto_ms,
+            "snapshot_size_bytes": snapshot_size_bytes,
             "source_latest_revision": source_latest_revision,
             "restored_latest_revision": restored_latest_revision,
             "markers_written": markers_written,
