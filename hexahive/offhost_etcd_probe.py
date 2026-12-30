@@ -138,7 +138,7 @@ def _make_certificate(directory: Path, name: str, common_name: str, usage: str) 
     return cert, key
 
 
-def _create_tls(directory: Path) -> tuple[Path, Path, Path]:
+def _create_tls(directory: Path) -> tuple[Path, Path, Path, Path, Path]:
     ca_key, ca_cert = directory / "ca.key", directory / "ca.crt"
     _run([
         "openssl", "req", "-x509", "-newkey", "rsa:3072", "-sha256", "-nodes",
@@ -458,6 +458,9 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
     generation = repository.restore_generation(metadata["generation_id"], local_store)
     remote_restore_ms = max(0, int((time.monotonic() - remote_started) * 1000))
     manifest, verification = verify_generation(generation, max_snapshot_bytes=5 * 1024 * 1024 * 1024)
+    manifest_sha = hashlib.sha256((generation / "manifest.json").read_bytes()).hexdigest()
+    if manifest_sha != metadata.get("manifest_sha256"):
+        raise OffhostEtcdProbeError("restored remote manifest digest does not match publish-runner metadata")
     if (
         verification.sha256 != metadata["snapshot_sha256"]
         or verification.size_bytes != metadata["snapshot_size_bytes"]
