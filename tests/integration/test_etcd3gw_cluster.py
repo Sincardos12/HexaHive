@@ -1373,6 +1373,7 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config,
     )
     generation = backup_store.publish(host_snapshot, manifest)
     original_generation = generation
+    remote_audit = None
 
     # Exercise the actual etcd snapshot through remote S3-compatible storage
     # before the process supervisor restores it into its isolated data dir.
@@ -1656,6 +1657,25 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config,
         f"source_latest_revision={report.source_latest_revision} "
         f"restored_latest_revision={report.restored_latest_revision}"
     )
+    if remote_audit is not None:
+        remote_events = remote_audit.read_events()
+        remote_backup_completed = next(event for event in remote_events if event["event_type"] == "backup_completed")
+        remote_restore_started = next(event for event in remote_events if event["event_type"] == "restore_started")
+        remote_restore_completed = next(event for event in remote_events if event["event_type"] == "restore_completed")
+        remote_restore_started_at = datetime.fromisoformat(
+            remote_restore_started["timestamp"].replace("Z", "+00:00")
+        )
+        end_to_end_remote_rto_ms = max(
+            0, int((restore_completed_at - remote_restore_started_at).total_seconds() * 1000)
+        )
+        print(
+            f"REMOTE_RECOVERY_METRICS payload_size_bytes={payload_size_bytes} "
+            f"snapshot_size_bytes={report.snapshot_size_bytes} "
+            f"upload_ms={remote_backup_completed['elapsed_ms']} "
+            f"download_verify_publish_ms={remote_restore_completed['elapsed_ms']} "
+            f"end_to_end_rto_ms={end_to_end_remote_rto_ms} "
+            f"marker_rpo_ms={report.rpo_ms}"
+        )
     assert (original_generation / "snapshot.db").read_bytes() == snapshot_bytes
     assert (generation / "snapshot.db").read_bytes() == snapshot_bytes
 
