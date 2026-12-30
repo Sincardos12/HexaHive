@@ -547,3 +547,22 @@ authority and destination-side atomic fencing for every protected external write
 - [ ] Test interrupted backup, missing files, wrong credentials, failed restore startup, and unavailable storage.
 - [ ] Measure RPO/RTO with repeatable transaction markers and isolated restore timing.
 - [ ] Validate off-host/off-region copies, encryption, key custody, authorization, and independent failure domains.
+
+
+## Backup and recovery prototype checkpoint — 2026-12-30
+
+- [x] Add `docs/backup-recovery-design.md` with staged implementation, security invariants, failure matrix, and RPO/RTO definitions.
+- [x] Implement strict backup manifest and policy validation in `hexahive/backup_manifest.py`.
+- [x] Reject duplicate JSON keys, non-finite values, unsafe generation labels, invalid timestamps, unexpected fields, and malformed metadata.
+- [x] Implement streaming SHA-256, exact-size, regular-file, symlink, and configured size-limit checks.
+- [x] Implement local generation publication with Linux flock, private staging, fsync, manifest verification, and atomic rename.
+- [x] Refuse generation-ID overwrite; report stale staging directories without promoting or deleting them.
+- [x] Unit tests for manifest and local store; standard CI run 52694328464: 228 passed, 2 skipped, 1 warning in 7.74 seconds.
+- [~] Local single-host Linux filesystem prototype only; not connected to etcd snapshot creation and no production backup service.
+- [ ] Implement retention/rotation with invariant that last-known-good generation is never removed.
+- [ ] Implement authenticated etcd snapshot adapter with credential handling and live integration tests.
+- [ ] Implement isolated restore runner and failure cleanup tests.
+- [ ] Implement audit events and one-shot configurable backup interval runner.
+- [ ] Test interrupted snapshots, manifest writes, disk-full, missing files, wrong credentials, failed startup, and unavailable storage.
+- [ ] Measure RPO/RTO using revision-bound write markers and isolated restore timing.
+- [ ] Validate off-host/off-region copies, encryption, key custody, restore authorization, and independent failure domains.
