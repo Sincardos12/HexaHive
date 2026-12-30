@@ -179,7 +179,7 @@ def _etcdctl(
 def _put_binary_marker(
     endpoint: str, ca: Path, cert: Path, key: Path, *,
     username: str, password: str, marker_key: bytes, marker_value: bytes,
-) -> None:
+) -> int:
     context = ssl.create_default_context(cafile=str(ca))
     context.load_cert_chain(str(cert), str(key))
 
@@ -206,12 +206,18 @@ def _put_binary_marker(
     encoded_key = base64.b64encode(marker_key).decode("ascii")
     encoded_value = base64.b64encode(marker_value).decode("ascii")
     written = post("/v3/kv/put", {"key": encoded_key, "value": encoded_value}, token)
-    if not written.get("header"):
+    header = written.get("header")
+    if not isinstance(header, dict) or not header.get("revision"):
         raise OffhostEtcdProbeError("etcd did not acknowledge the binary marker write")
+    try:
+        write_revision = int(header["revision"])
+    except (TypeError, ValueError) as exc:
+        raise OffhostEtcdProbeError("etcd marker write revision is invalid") from exc
     readback = post("/v3/kv/range", {"key": encoded_key}, token)
     kvs = readback.get("kvs", [])
     if not isinstance(kvs, list) or not kvs or base64.b64decode(kvs[0]["value"], validate=True) != marker_value:
         raise OffhostEtcdProbeError("source etcd binary marker read-back did not match")
+    return write_revision
 
 def _write_metadata(path: Path, value: dict[str, Any]) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -254,6 +260,21 @@ def _read_metadata(path: Path) -> dict[str, Any]:
     manifest_sha = raw.get("manifest_sha256")
     if not isinstance(manifest_sha, str) or len(manifest_sha) != 64 or any(ch not in "0123456789abcdef" for ch in manifest_sha):
         raise OffhostEtcdProbeError("manifest SHA-256 metadata is invalid")
+    source_latest_revision = raw.get("source_latest_revision")
+    if isinstance(source_latest_revision, bool) or not isinstance(source_latest_revision, int) or source_latest_revision <= revision:
+        raise OffhostEtcdProbeError("source latest revision must be newer than the snapshot")
+    try:
+        post_snapshot_at = datetime.fromisoformat(str(raw["post_snapshot_written_at"]).replace("Z", "+00:00"))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise OffhostEtcdProbeError("post-snapshot marker timestamp is invalid") from exc
+    if post_snapshot_at.tzinfo is None or post_snapshot_at.utcoffset() != timezone.utc.utcoffset(post_snapshot_at):
+        raise OffhostEtcdProbeError("post-snapshot marker timestamp must be UTC")
+    try:
+        post_snapshot_key = base64.b64decode(raw["post_snapshot_key_b64"], validate=True)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise OffhostEtcdProbeError("post-snapshot marker key is invalid") from exc
+    if not post_snapshot_key or len(post_snapshot_key) > 4096:
+        raise OffhostEtcdProbeError("post-snapshot marker key is outside configured bounds")
     fingerprint = raw.get("backup_runner_fingerprint")
     if not isinstance(fingerprint, str) or len(fingerprint) != 64 or any(ch not in "0123456789abcdef" for ch in fingerprint):
         raise OffhostEtcdProbeError("backup runner fingerprint is invalid")
@@ -358,7 +379,7 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
                 )
                 _etcdctl("user", "grant-role", APP_USER, APP_USER, endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
                 _etcdctl("auth", "enable", endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
-                _put_binary_marker(
+                marker_revision = _put_binary_marker(
                     SOURCE_ENDPOINT, ca, client_cert, client_key,
                     username=APP_USER, password=app_password,
                     marker_key=marker_key, marker_value=marker_value,
@@ -389,6 +410,18 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
                 )
                 generation = backup.create(generation_id=generation_id)
                 manifest, verification = verify_generation(generation)
+                if marker_revision > manifest.revision:
+                    raise OffhostEtcdProbeError("pre-snapshot marker revision is newer than the snapshot")
+                post_snapshot_key = f"/hexahive/offhost-post/{generation_id}".encode("ascii")
+                post_snapshot_value = b"HEXAHIVE-POST-SNAPSHOT-MARKER:" + secrets.token_bytes(16)
+                post_snapshot_revision = _put_binary_marker(
+                    SOURCE_ENDPOINT, ca, client_cert, client_key,
+                    username=APP_USER, password=app_password,
+                    marker_key=post_snapshot_key, marker_value=post_snapshot_value,
+                )
+                post_snapshot_written_at = datetime.now(timezone.utc)
+                if post_snapshot_revision <= manifest.revision:
+                    raise OffhostEtcdProbeError("post-snapshot marker did not advance etcd revision")
             finally:
                 if process.poll() is None:
                     process.terminate()
@@ -410,6 +443,9 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
         "snapshot_sha256": verification.sha256,
         "snapshot_size_bytes": verification.size_bytes,
         "snapshot_revision": manifest.revision,
+        "source_latest_revision": post_snapshot_revision,
+        "post_snapshot_written_at": post_snapshot_written_at.isoformat().replace("+00:00", "Z"),
+        "post_snapshot_key_b64": base64.b64encode(post_snapshot_key).decode("ascii"),
         "manifest_sha256": manifest_sha,
         "marker_key_b64": base64.b64encode(marker_key).decode("ascii"),
         "marker_value_b64": base64.b64encode(marker_value).decode("ascii"),
