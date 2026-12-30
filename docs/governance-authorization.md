@@ -49,10 +49,14 @@ establish distributed consensus or prove that the command journal is replicated.
 All administrative paths must still be configured with governance-required mode
 before being exposed to operators.
 
-Governance policy transitions between epochs are deliberately fail-closed:
-a database already bound to one policy rejects opening under a different
-policy. A signed policy-transition protocol must be implemented before
-governance policy rotation is supported.
+Governance policy transitions between epochs are now supported through an
+explicit `GOVERNANCE_POLICY_TRANSITION` proposal approved under the currently
+trusted policy. The transition must advance exactly one epoch, preserve the
+network ID, carry a genesis-key signature for the new snapshot, and prove that
+the new approver set is active, meets its threshold with distinct validator
+identities, and covers the required roles. The transition and its certificate
+are retained in append-only local policy history. This remains a local SQLite
+prototype rather than a replicated policy authority.
 
 Genesis trust is explicit: the constructor requires a policy signed by the
 private key corresponding to the configured genesis key ID. The trust anchor

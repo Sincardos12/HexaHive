@@ -290,6 +290,7 @@ class GovernanceAuthority:
         self.database_path = database_path
         self.policy = policy
         self.registry = registry
+        self._genesis_signature = genesis_signature
         Path(database_path).parent.mkdir(parents=True, exist_ok=True)
         expected_policy_hash = hashlib.sha256(
             POLICY_DOMAIN + _canonical(policy.snapshot())
@@ -319,6 +320,40 @@ class GovernanceAuthority:
                 )
             elif stored_policy[0] != policy.policy_hash or stored_policy[1] != policy_json:
                 raise GovernanceError("governance policy is immutable in this database; authorized transition required")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS governance_policy_history (
+                    policy_hash TEXT PRIMARY KEY,
+                    policy_json TEXT NOT NULL,
+                    genesis_key_id TEXT NOT NULL,
+                    genesis_signature TEXT NOT NULL,
+                    previous_policy_hash TEXT,
+                    transition_certificate_json TEXT,
+                    effective_at INTEGER NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                )
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_policy_history_no_update
+                BEFORE UPDATE ON governance_policy_history
+                BEGIN SELECT RAISE(ABORT, 'governance policy history is append-only'); END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_policy_history_no_delete
+                BEFORE DELETE ON governance_policy_history
+                BEGIN SELECT RAISE(ABORT, 'governance policy history is append-only'); END
+            """)
+            history = conn.execute(
+                "SELECT policy_hash,policy_json FROM governance_policy_history ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
+            if history is None:
+                conn.execute("""
+                    INSERT INTO governance_policy_history
+                    (policy_hash,policy_json,genesis_key_id,genesis_signature,
+                     previous_policy_hash,transition_certificate_json,effective_at)
+                    VALUES(?,?,?,?,NULL,NULL,0)
+                """, (policy.policy_hash, policy_json, policy.genesis_key_id, genesis_signature))
+            elif history[0] != policy.policy_hash or history[1] != policy_json:
+                raise GovernanceError("supplied governance policy is not the latest authorized policy history")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS governance_proposals (
                     proposal_id TEXT PRIMARY KEY, proposal_json TEXT NOT NULL,
@@ -392,6 +427,125 @@ class GovernanceAuthority:
             "INSERT INTO governance_audit(event_type,event_json,previous_hash,event_hash) VALUES(?,?,?,?)",
             (event_type, serialized, previous, digest),
         )
+
+    def transition_policy(
+        self, new_policy: GovernancePolicy, certificate: GovernanceCertificate,
+        *, new_genesis_signature: str, effective_at: int,
+    ) -> dict[str, Any]:
+        """Apply a next-epoch policy only with an old-policy quorum certificate."""
+        if not isinstance(new_policy, GovernancePolicy):
+            raise GovernanceError("new_policy must be a GovernancePolicy")
+        if type(effective_at) is not int or effective_at < 0:
+            raise GovernanceError("effective_at must be a non-negative UTC Unix millisecond timestamp")
+        expected_hash = hashlib.sha256(
+            POLICY_DOMAIN + _canonical(new_policy.snapshot())
+        ).hexdigest()
+        if expected_hash != new_policy.policy_hash:
+            raise GovernanceError("new governance policy hash does not match its canonical snapshot")
+        if new_policy.network_id != self.policy.network_id:
+            raise GovernanceError("governance policy transition cannot change network_id")
+        if new_policy.epoch != self.policy.epoch + 1:
+            raise GovernanceError("governance policy transition must advance exactly one epoch")
+        genesis_identity = self.registry.resolve(
+            new_policy.genesis_key_id, at_time=effective_at
+        )
+        if genesis_identity is None or not genesis_identity.active:
+            raise GovernanceError("new genesis trust anchor is not valid at transition time")
+        _verify(
+            genesis_identity.public_key, new_genesis_signature,
+            GENESIS_DOMAIN, new_policy.snapshot(),
+        )
+
+        identities: dict[str, set[str]] = {}
+        for key_id in new_policy.approver_key_ids:
+            identity = self.registry.resolve(key_id, at_time=effective_at)
+            if identity is None or not identity.active:
+                raise GovernanceError("new governance approver is not active at transition time")
+            identities.setdefault(identity.validator_id, set()).update(identity.roles)
+        if len(identities) < new_policy.threshold:
+            raise GovernanceError("new policy has fewer distinct active validator identities than its threshold")
+        role_sets = list(identities.values())
+        required_roles = list(new_policy.required_roles)
+
+        def cover_roles(index: int, used: set[int]) -> bool:
+            if index == len(required_roles):
+                return True
+            role = required_roles[index]
+            for identity_index, roles in enumerate(role_sets):
+                if identity_index not in used and role in roles:
+                    if cover_roles(index + 1, used | {identity_index}):
+                        return True
+            return False
+
+        if not cover_roles(0, set()):
+            raise GovernanceError("new policy approver set cannot cover required roles with distinct identities")
+
+        transition_payload = {
+            "previous_policy_hash": self.policy.policy_hash,
+            "new_policy_snapshot": new_policy.snapshot(),
+            "new_policy_hash": new_policy.policy_hash,
+            "new_genesis_signature": new_genesis_signature,
+            "effective_at": effective_at,
+        }
+        self.verify_certificate(
+            certificate, action="GOVERNANCE_POLICY_TRANSITION",
+            payload=transition_payload, now=effective_at,
+        )
+        serialized_policy = _canonical(new_policy.snapshot()).decode("utf-8")
+        serialized_certificate = _canonical(certificate.to_dict()).decode("utf-8")
+        with sqlite3.connect(self.database_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current = conn.execute(
+                "SELECT policy_hash,policy_json FROM governance_policy_binding WHERE singleton=1"
+            ).fetchone()
+            if current is None or current[0] != self.policy.policy_hash:
+                conn.rollback()
+                raise GovernanceError("governance policy binding changed concurrently")
+            conn.execute(
+                "INSERT INTO governance_policy_history "
+                "(policy_hash,policy_json,genesis_key_id,genesis_signature,"
+                "previous_policy_hash,transition_certificate_json,effective_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (
+                    new_policy.policy_hash, serialized_policy, new_policy.genesis_key_id,
+                    new_genesis_signature, self.policy.policy_hash,
+                    serialized_certificate, effective_at,
+                ),
+            )
+            conn.execute(
+                "UPDATE governance_policy_binding SET policy_hash=?,policy_json=? WHERE singleton=1",
+                (new_policy.policy_hash, serialized_policy),
+            )
+            self._audit(conn, "POLICY_TRANSITION", {
+                "previous_policy_hash": self.policy.policy_hash,
+                "new_policy_hash": new_policy.policy_hash,
+                "effective_at": effective_at,
+                "certificate_hash": certificate.certificate_hash,
+            })
+            conn.commit()
+        self.policy = new_policy
+        self._genesis_signature = new_genesis_signature
+        return {
+            "previous_policy_hash": current[0],
+            "policy_hash": new_policy.policy_hash,
+            "epoch": new_policy.epoch,
+            "effective_at": effective_at,
+        }
+
+    def policy_history(self) -> list[dict[str, Any]]:
+        with sqlite3.connect(self.database_path) as conn:
+            rows = conn.execute("""
+                SELECT policy_hash,policy_json,genesis_key_id,genesis_signature,
+                       previous_policy_hash,transition_certificate_json,effective_at,created_at
+                FROM governance_policy_history ORDER BY rowid
+            """).fetchall()
+        return [{
+            "policy_hash": row[0], "policy": json.loads(row[1]),
+            "genesis_key_id": row[2], "genesis_signature": row[3],
+            "previous_policy_hash": row[4],
+            "transition_certificate": json.loads(row[5]) if row[5] else None,
+            "effective_at": row[6], "created_at": row[7],
+        } for row in rows]
 
     def submit_proposal(self, proposal: GovernanceProposal) -> None:
         if not isinstance(proposal, GovernanceProposal):
