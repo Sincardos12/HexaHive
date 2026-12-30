@@ -94,7 +94,7 @@ class EtcdV3RestoreProbe:
         body = None if payload is None else json.dumps(payload, separators=(",", ":")).encode()
         request = Request(url, data=body, headers=headers, method=method)
         with urlopen(request, timeout=timeout, context=self.context) as response:
-            raw = response.read(1024 * 1024)
+            raw = response.read(16 * 1024 * 1024)
         value = json.loads(raw)
         if not isinstance(value, dict):
             raise RestoreSupervisorError("etcd endpoint returned a non-object response")
