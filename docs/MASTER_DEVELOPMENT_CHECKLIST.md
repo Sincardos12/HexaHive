@@ -530,3 +530,20 @@ authority and destination-side atomic fencing for every protected external write
 - [ ] Measure and define recovery point objective (RPO) and recovery time objective (RTO) using repeatable failure tests.
 - [ ] Validate backup access controls, signing/encryption key custody, and restore authorization.
 - [ ] Repeat backup/restore across independent hosts and failure domains.
+
+
+### Truncated snapshot rejection and source integrity checkpoint — 2026-12-30
+
+- [x] Copy a valid snapshot and truncate a separate copy to 50% of its original size.
+- [x] Verify `etcdutl snapshot status` rejects the truncated copy.
+- [x] Verify `etcdutl snapshot restore` rejects the truncated copy.
+- [x] After both negative checks, read the original key/value from the still-running source cluster.
+- [x] Correct the test's bytes-versus-string assertion and include stdout/stderr in unexpected-acceptance diagnostics.
+- [x] Live etcd v3.7.5 pilot: 26 integration tests passed in 50.34 seconds (run 52693046023).
+- [x] Standard CI: 189 passed, 2 skipped, 1 warning in 8.19 seconds (run 52693046068).
+- [x] Host-side temporary snapshot copy is scoped to TemporaryDirectory; pilot EXIT cleanup removes disposable etcd containers, bridge network, nginx, and temporary certificates.
+- [~] Cleanup is guaranteed by the normal script EXIT trap, not independently tested under runner crash or forced termination; all tests run on one GitHub-hosted machine.
+- [ ] Design and implement automated backup cadence, verified generation storage, retention/rotation, and audit records.
+- [ ] Test interrupted backup, missing files, wrong credentials, failed restore startup, and unavailable storage.
+- [ ] Measure RPO/RTO with repeatable transaction markers and isolated restore timing.
+- [ ] Validate off-host/off-region copies, encryption, key custody, authorization, and independent failure domains.
