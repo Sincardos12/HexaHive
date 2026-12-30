@@ -510,3 +510,23 @@ authority and destination-side atomic fencing for every protected external write
 - [~] This is a same-host three-container recovery test; it does not establish independent-host or cross-region recovery.
 - [ ] Add disk corruption, backup/restore, retention and compaction recovery tests.
 - [ ] Repeat catch-up with independent destination storage and network infrastructure.
+
+
+
+### Authenticated etcd snapshot restore/read-back checkpoint — 2026-12-30
+
+- [x] Write a unique application key/value before taking the snapshot.
+- [x] Create the snapshot through the authenticated etcd endpoint.
+- [x] Verify snapshot metadata with `etcdutl snapshot status`.
+- [x] Restore into a separate data directory without joining or mutating the running cluster.
+- [x] Start a separate etcd process from the restored data directory on dedicated loopback ports.
+- [x] Authenticate to the restored process and read back the original key/value exactly.
+- [x] Live etcd v3.7.5 pilot: 26 integration tests passed in 48.22 seconds.
+- [x] Standard CI: 189 passed, 2 skipped, 1 warning in 7.06 seconds.
+- [~] Verified only in a disposable, same-host GitHub Actions container environment; this is not off-host backup durability or production disaster recovery.
+- [ ] Add corrupted/truncated snapshot rejection tests and verify the source cluster remains unaffected.
+- [ ] Test failed restore startup, unavailable storage, wrong credentials, and interrupted restore behavior.
+- [ ] Define automated backup cadence, retention/rotation, off-host/off-region copy, encryption, integrity monitoring, and alerting.
+- [ ] Measure and define recovery point objective (RPO) and recovery time objective (RTO) using repeatable failure tests.
+- [ ] Validate backup access controls, signing/encryption key custody, and restore authorization.
+- [ ] Repeat backup/restore across independent hosts and failure domains.
