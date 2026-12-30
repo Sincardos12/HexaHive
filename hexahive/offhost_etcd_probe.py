@@ -615,11 +615,6 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
     restore_events = restore_audit.read_events()
     if [event["event_type"] for event in restore_events] != ["restore_started", "restore_completed"]:
         raise OffhostEtcdProbeError("local etcd restore audit lifecycle is incomplete")
-    remote_events = remote_audit.read_events()
-    if [event["event_type"] for event in remote_events] != [
-        "restore_started", "restore_completed", "restore_started", "restore_completed"
-    ]:
-        raise OffhostEtcdProbeError("remote S3 restore/read-back audit lifecycle is incomplete")
     if restored_manifest.generation_id != manifest.generation_id:
         raise OffhostEtcdProbeError("restored etcd manifest generation changed")
     if restored_verification.sha256 != verification.sha256:
@@ -648,6 +643,12 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
         or post_recovery_verification.sha256 != verification.sha256
     ):
         raise OffhostEtcdProbeError("remote S3 generation changed during restore")
+
+    remote_events = remote_audit.read_events()
+    if [event["event_type"] for event in remote_events] != [
+        "restore_started", "restore_completed", "restore_started", "restore_completed"
+    ]:
+        raise OffhostEtcdProbeError("remote S3 restore/read-back audit lifecycle is incomplete")
 
     return {
         "generation_id": manifest.generation_id,
