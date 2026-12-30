@@ -76,10 +76,7 @@ def test_real_etcd_snapshot_restore_round_trip(tmp_path: Path) -> None:
 
     marker_key = f"/hexahive/recovery/{uuid.uuid4().hex}".encode("ascii")
     marker_value = b"HH-ETCD-REAL-SNAPSHOT\x00\xff" + uuid.uuid4().bytes + b"\x00tail"
-    _etcdctl("put", marker_key.decode("ascii"), marker_value.decode("latin1"),
-             user=f"{username}:{password}")
-    # etcdctl's command-line value is text. Confirm the source bytes via the
-    # v3 gateway's base64 representation through the stdlib restore probe.
+    # Use the v3 gateway's base64 wire format so the marker is genuinely binary.
     from hexahive.restore_supervisor import EtcdV3RestoreProbe
     import base64
     import json
@@ -93,6 +90,13 @@ def test_real_etcd_snapshot_restore_round_trip(tmp_path: Path) -> None:
                        headers={"Content-Type": "application/json"}, method="POST")
     with urlopen(auth_req, context=context, timeout=5) as response:
         token = json.loads(response.read())["token"]
+    put_req = Request(endpoint + "/v3/kv/put",
+                      data=json.dumps({"key": base64.b64encode(marker_key).decode(),
+                                       "value": base64.b64encode(marker_value).decode()}).encode(),
+                      headers={"Content-Type": "application/json", "Authorization": token},
+                      method="POST")
+    with urlopen(put_req, context=context, timeout=5) as response:
+        assert json.loads(response.read()).get("header")
     range_req = Request(endpoint + "/v3/kv/range",
                         data=json.dumps({"key": base64.b64encode(marker_key).decode()}).encode(),
                         headers={"Content-Type": "application/json", "Authorization": token},
