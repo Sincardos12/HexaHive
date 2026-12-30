@@ -9,7 +9,7 @@ import pytest
 
 from hexahive.backup_manifest import BackupManifest, BackupPolicy
 from hexahive.backup_store import BackupGenerationStore
-from hexahive.object_storage import RemoteBackupRepository, S3ObjectStore
+from hexahive.object_storage import ObjectStorageError, RemoteBackupRepository, S3ObjectStore
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("HEXAHIVE_S3_ENDPOINT"),
@@ -79,3 +79,26 @@ def test_minio_remote_backup_readback_and_restore(tmp_path: Path):
     assert (restored / "snapshot.db").read_bytes() == payload
     with pytest.raises(Exception):
         repository.publish_generation(generation)
+
+    # A real MinIO authentication rejection must fail closed before local publication.
+    invalid_credentials = S3ObjectStore.from_credentials(
+        endpoint_url=endpoint,
+        region_name="us-east-1",
+        credential_provider=lambda: {
+            "aws_access_key_id": "invalid-access",
+            "aws_secret_access_key": "invalid-secret",
+        },
+    )
+    invalid_destination = BackupGenerationStore(
+        tmp_path / "invalid-credential-destination",
+        BackupPolicy(60, 2, 1024 * 1024),
+    )
+    invalid_repository = RemoteBackupRepository(
+        invalid_credentials, bucket=bucket, prefix="hexahive-ci",
+        max_snapshot_bytes=1024 * 1024,
+    )
+    with pytest.raises(ObjectStorageError):
+        invalid_repository.restore_generation(
+            manifest.generation_id, invalid_destination
+        )
+    assert list(invalid_destination.generations_dir.glob("*")) == []
