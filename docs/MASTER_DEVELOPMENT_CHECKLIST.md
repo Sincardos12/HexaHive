@@ -727,13 +727,13 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Enforce snapshot revision boundary: every source marker at/below the snapshot revision must be present in restored evidence; newer markers must be absent.
 - [x] Add `recovery_measured` audit event with RPO/RTO milliseconds, marker counts/IDs, snapshot revision and source/restored revisions.
 - [x] Extend live etcd 3.7.5 pilot with pre-snapshot and post-snapshot transaction markers; authenticate and compare restored marker bytes; prove post-snapshot marker is absent.
-- [x] Standard CI run 52718273482: 320 passed, 2 skipped, 1 warning in 7.57 seconds.
-- [x] Live etcd 3.7.5 pilot runs 52715663898 (30 passed, 56.03s), 52717335749 (30 passed, 54.11s), and 52718273591 (30 passed, 70.11s).
-- [x] 16 KiB marker payload, 90,144 snapshot bytes: RPO 302/304/302 ms; RTO 899/507/1,299 ms across three trials.
-- [x] 128 KiB marker payload, 262,176 snapshot bytes: RPO 307/315/312 ms; RTO 896/620/1,395 ms across three trials.
-- [x] 512 KiB marker payload, 1,073,184 snapshot bytes: RPO 315/327/326 ms; RTO 1,416/821/827 ms across three trials.
+- [x] Standard CI run 52719640933: 321 passed, 2 skipped, 1 warning in 8.20 seconds.
+- [x] Live etcd 3.7.5 pilot runs 52715663898 (30 passed, 56.03s), 52717335749 (30 passed, 54.11s), 52718273591 (30 passed, 70.11s), and 52719521762 (30 passed, 58.26s).
+- [x] 16 KiB marker payload, 90,144 snapshot bytes: RPO 302/304/302/280 ms; RTO 899/507/1,299/459 ms across four trials.
+- [x] 128 KiB marker payload, 262,176 snapshot bytes: RPO 307/315/312/270 ms; RTO 896/620/1,395/653 ms across four trials.
+- [x] 512 KiB marker payload, 1,073,184 snapshot bytes: RPO 315/327/326/274 ms; RTO 1,416/821/827/1,362 ms across four trials.
 - [x] Each cycle verifies byte-exact restored marker, absence of the post-snapshot marker, audit record, unchanged source snapshot and continued source-cluster readability.
-- [~] Three observations per size on one CI host; not sufficient statistical evidence for production guarantees.
+- [~] Four observations per size on one CI host; not sufficient statistical evidence for production guarantees.
 - [ ] Add more trials and larger snapshots within the tested gateway limits; record variance.
 - [ ] Exercise writes during snapshot capture, clock skew and delayed marker acknowledgements.
 - [ ] Add failure injection for interrupted snapshot/restore, endpoint outages, and post-restore marker mismatches.
@@ -747,10 +747,11 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Audit deletion errors as `generation_prune_failed`; audit fail-closed retention aborts as `generation_prune_aborted`.
 - [x] Unit tests prove successful pruning, audit-start failure prevents deletion, deletion failure does not claim success, automatic retention after successive backups, and corrupt generations block all pruning.
 - [x] Standard CI run 52718273482: 320 passed, 2 skipped, 1 warning in 7.57 seconds.
-- [x] Live etcd pilot run 52718273591: 30 passed in 70.11 seconds; three-size restore matrix and real failure injections remain successful.
+- [x] Live etcd pilot run 52719521762: 30 passed in 58.26 seconds; three-size restore matrix and real failure injections remain successful.
 - [~] Retention is local to one configured filesystem store. Audit remains local JSONL and is not tamper-proof/off-host.
 - [x] Test same-host backup/restore overlap in both directions using the shared `BackupRunCoordinator.lock_path`.
 - [~] Direct snapshot-adapter calls that bypass `BackupRunCoordinator` are not coordinated; multi-host coordination remains open.
+- [~] Simulate interrupted backup capture: last verified generation is preserved, partial staging remains identifiable, and retention is not run after backup failure. Standard CI run 52719640933 includes this test.
 - [ ] Test crash interruption between prune-start audit, deletion, directory fsync, and completion audit.
 - [ ] Implement and validate off-host copies, independent recovery environments, secret isolation and key custody.
 
