@@ -3,7 +3,12 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import re
+import sqlite3
+import threading
+import time
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any
 
@@ -32,15 +37,58 @@ class ValidatorIdentity:
     public_key: Ed25519PublicKey
     roles: frozenset[str]
     active: bool = True
+    registered_at: int = 0
+    revoked_at: int | None = None
+    registration_version: int = 1
 
 
 class ValidatorRegistry:
-    """Explicit local admission list; registration is a trusted administrative action."""
+    """Validator registry with optional SQLite persistence and event history.
+
+    Effective timestamps are UTC Unix milliseconds. The in-memory mode remains
+    available for tests; SQLite mode reloads its append-only lifecycle events.
+    """
 
     ALLOWED_ROLES = frozenset({"validator", "guardian", "coordinator", "assessor"})
 
-    def __init__(self) -> None:
+    def __init__(self, db_path: str | None = None) -> None:
+        if db_path == ":memory:":
+            raise ValueError("Use ValidatorRegistry() for in-memory operation; SQLite registry requires a file path")
+        self.db_path = db_path
         self._validators: dict[str, ValidatorIdentity] = {}
+        self._events: list[dict[str, Any]] = []
+        self._lock = threading.RLock()
+        if db_path is not None:
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+            with self._connect() as conn:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS validator_registry_events (
+                        event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_type TEXT NOT NULL CHECK(event_type IN ('REGISTER','REVOKE')),
+                        validator_id TEXT NOT NULL,
+                        key_id TEXT NOT NULL,
+                        public_key_b64 TEXT NOT NULL,
+                        roles_json TEXT NOT NULL,
+                        registration_version INTEGER NOT NULL,
+                        effective_at INTEGER NOT NULL,
+                        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                    )
+                """)
+                conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS validator_registry_events_no_update
+                    BEFORE UPDATE ON validator_registry_events
+                    BEGIN SELECT RAISE(ABORT, 'validator registry audit is append-only'); END
+                """)
+                conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS validator_registry_events_no_delete
+                    BEFORE DELETE ON validator_registry_events
+                    BEGIN SELECT RAISE(ABORT, 'validator registry audit is append-only'); END
+                """)
+            self._load_events()
+
+    @staticmethod
+    def _now_ms() -> int:
+        return int(time.time() * 1000)
 
     @staticmethod
     def key_id(public_key: Ed25519PublicKey) -> str:
@@ -49,12 +97,105 @@ class ValidatorRegistry:
         )
         return hashlib.sha256(b"HexaHive:ValidatorKey:v1\x00" + raw).hexdigest()
 
+    def _connect(self) -> sqlite3.Connection:
+        if self.db_path is None:
+            raise RuntimeError("Persistent registry storage is not configured")
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    @staticmethod
+    def _identity_at(identity: ValidatorIdentity, at_time: int) -> ValidatorIdentity:
+        active = (
+            identity.registered_at <= at_time
+            and (identity.revoked_at is None or at_time < identity.revoked_at)
+        )
+        return ValidatorIdentity(
+            identity.validator_id, identity.public_key, identity.roles, active,
+            identity.registered_at, identity.revoked_at, identity.registration_version,
+        )
+
+    def _load_events(self) -> None:
+        with self._connect() as conn:
+            rows = conn.execute("""
+                SELECT event_type, validator_id, key_id, public_key_b64,
+                       roles_json, registration_version, effective_at, created_at
+                FROM validator_registry_events ORDER BY event_id
+            """).fetchall()
+        for row in rows:
+            public_bytes = base64.b64decode(row["public_key_b64"], validate=True)
+            public_key = Ed25519PublicKey.from_public_bytes(public_bytes)
+            key_id = self.key_id(public_key)
+            if key_id != row["key_id"]:
+                raise ValueError("Validator registry audit contains a mismatched key identifier")
+            roles = frozenset(json.loads(row["roles_json"]))
+            if not roles or not roles.issubset(self.ALLOWED_ROLES):
+                raise ValueError("Validator registry audit contains invalid roles")
+            event = {
+                "event_type": row["event_type"],
+                "validator_id": row["validator_id"],
+                "key_id": row["key_id"],
+                "roles": sorted(roles),
+                "registration_version": row["registration_version"],
+                "effective_at": row["effective_at"],
+                "created_at": row["created_at"],
+            }
+            self._events.append(event)
+            if row["event_type"] == "REGISTER":
+                if key_id in self._validators:
+                    raise ValueError("Validator registry audit registers a key more than once")
+                self._validators[key_id] = ValidatorIdentity(
+                    row["validator_id"], public_key, roles, True,
+                    row["effective_at"], None, row["registration_version"],
+                )
+            else:
+                previous = self._validators.get(key_id)
+                if previous is None or previous.validator_id != row["validator_id"]:
+                    raise ValueError("Validator registry audit revokes an unknown key")
+                if previous.revoked_at is not None:
+                    raise ValueError("Validator registry audit revokes a key more than once")
+                self._validators[key_id] = ValidatorIdentity(
+                    previous.validator_id, previous.public_key, previous.roles, False,
+                    previous.registered_at, row["effective_at"], previous.registration_version,
+                )
+
+    def _persist_events(self, events: list[dict[str, Any]]) -> None:
+        if self.db_path is None:
+            self._events.extend({
+                key: value for key, value in event.items() if key != "public_key_b64"
+            } for event in events)
+            return
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for event in events:
+                conn.execute("""
+                    INSERT INTO validator_registry_events
+                    (event_type, validator_id, key_id, public_key_b64, roles_json,
+                     registration_version, effective_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    event["event_type"], event["validator_id"], event["key_id"],
+                    event["public_key_b64"], json.dumps(event["roles"], separators=(",", ":")),
+                    event["registration_version"], event["effective_at"],
+                ))
+        self._events.extend({
+            key: value for key, value in event.items() if key != "public_key_b64"
+        } for event in events)
+
+    def _next_version(self, validator_id: str) -> int:
+        versions = [
+            item.registration_version for item in self._validators.values()
+            if item.validator_id == validator_id
+        ]
+        return max(versions, default=0) + 1
+
     def register(
         self,
         validator_id: str,
         public_key: Ed25519PublicKey,
         *,
         roles: set[str] | frozenset[str] = frozenset({"validator"}),
+        effective_at: int | None = None,
     ) -> str:
         if not isinstance(validator_id, str) or not validator_id or len(validator_id) > 128:
             raise ValueError("validator_id must contain 1..128 characters")
@@ -64,27 +205,164 @@ class ValidatorRegistry:
             raise ValueError("roles must be a non-empty set of allowed roles")
         if any(not isinstance(role, str) for role in roles) or not roles.issubset(self.ALLOWED_ROLES):
             raise ValueError("roles must be a non-empty subset of allowed roles")
+        timestamp = self._now_ms() if effective_at is None else effective_at
+        if type(timestamp) is not int or timestamp < 0:
+            raise ValueError("effective_at must be a non-negative UTC Unix millisecond timestamp")
         key_id = self.key_id(public_key)
-        existing = self._validators.get(key_id)
-        if existing and existing.validator_id != validator_id:
-            raise ValueError("Key is already registered to another validator identity")
-        self._validators[key_id] = ValidatorIdentity(
-            validator_id, public_key, frozenset(roles), True
-        )
+        roles_frozen = frozenset(roles)
+        with self._lock:
+            existing = self._validators.get(key_id)
+            if existing is not None:
+                if existing.validator_id != validator_id:
+                    raise ValueError("Key is already registered to another validator identity")
+                if existing.revoked_at is not None:
+                    raise ValueError("A revoked validator key cannot be registered again")
+                if existing.roles != roles_frozen:
+                    raise ValueError("Changing validator roles requires an authorized lifecycle event")
+                return key_id
+            version = self._next_version(validator_id)
+            event = {
+                "event_type": "REGISTER", "validator_id": validator_id,
+                "key_id": key_id,
+                "public_key_b64": base64.b64encode(public_key.public_bytes(
+                    serialization.Encoding.Raw, serialization.PublicFormat.Raw
+                )).decode("ascii"),
+                "roles": sorted(roles_frozen),
+                "registration_version": version, "effective_at": timestamp,
+            }
+            self._persist_events([event])
+            self._validators[key_id] = self._identity_at(
+                ValidatorIdentity(validator_id, public_key, roles_frozen, True, timestamp, None, version),
+                self._now_ms(),
+            )
         return key_id
 
-    def revoke(self, key_id: str) -> bool:
-        identity = self._validators.get(key_id)
-        if identity is None:
-            return False
-        self._validators[key_id] = ValidatorIdentity(
-            identity.validator_id, identity.public_key, identity.roles, False
-        )
-        return True
+    def revoke(self, key_id: str, *, effective_at: int | None = None) -> bool:
+        timestamp = self._now_ms() if effective_at is None else effective_at
+        if type(timestamp) is not int or timestamp < 0:
+            raise ValueError("effective_at must be a non-negative UTC Unix millisecond timestamp")
+        with self._lock:
+            identity = self._validators.get(key_id)
+            if identity is None or identity.revoked_at is not None:
+                return False
+            if timestamp < identity.registered_at:
+                raise ValueError("A key cannot be revoked before its registration time")
+            public_b64 = base64.b64encode(identity.public_key.public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw
+            )).decode("ascii")
+            event = {
+                "event_type": "REVOKE", "validator_id": identity.validator_id,
+                "key_id": key_id, "public_key_b64": public_b64,
+                "roles": sorted(identity.roles),
+                "registration_version": identity.registration_version,
+                "effective_at": timestamp,
+            }
+            self._persist_events([event])
+            self._validators[key_id] = self._identity_at(
+                ValidatorIdentity(
+                    identity.validator_id, identity.public_key, identity.roles, False,
+                    identity.registered_at, timestamp, identity.registration_version,
+                ),
+                self._now_ms(),
+            )
+            return True
 
-    def resolve(self, key_id: str) -> ValidatorIdentity | None:
-        return self._validators.get(key_id)
+    def rotate(
+        self,
+        old_key_id: str,
+        new_public_key: Ed25519PublicKey,
+        *,
+        roles: set[str] | frozenset[str] | None = None,
+        effective_at: int | None = None,
+    ) -> str:
+        """Atomically revoke one key and register its successor for the same identity."""
+        if not isinstance(new_public_key, Ed25519PublicKey):
+            raise TypeError("new_public_key must be an Ed25519 public key")
+        timestamp = self._now_ms() if effective_at is None else effective_at
+        if type(timestamp) is not int or timestamp < 0:
+            raise ValueError("effective_at must be a non-negative UTC Unix millisecond timestamp")
+        with self._lock:
+            old = self._validators.get(old_key_id)
+            if old is None or old.revoked_at is not None:
+                raise ValueError("The old validator key must be active")
+            if timestamp < old.registered_at:
+                raise ValueError("Rotation cannot precede the old key registration")
+            new_key_id = self.key_id(new_public_key)
+            if new_key_id == old_key_id or new_key_id in self._validators:
+                raise ValueError("The replacement validator key must be new")
+            if roles is not None and not isinstance(roles, (set, frozenset)):
+                raise ValueError("roles must be a set or frozenset")
+            new_roles = old.roles if roles is None else frozenset(roles)
+            if not new_roles or not new_roles.issubset(self.ALLOWED_ROLES):
+                raise ValueError("roles must be a non-empty subset of allowed roles")
+            version = self._next_version(old.validator_id)
+            old_public_b64 = base64.b64encode(old.public_key.public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw
+            )).decode("ascii")
+            new_public_b64 = base64.b64encode(new_public_key.public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw
+            )).decode("ascii")
+            events = [
+                {
+                    "event_type": "REVOKE", "validator_id": old.validator_id,
+                    "key_id": old_key_id, "public_key_b64": old_public_b64,
+                    "roles": sorted(old.roles),
+                    "registration_version": old.registration_version,
+                    "effective_at": timestamp,
+                },
+                {
+                    "event_type": "REGISTER", "validator_id": old.validator_id,
+                    "key_id": new_key_id, "public_key_b64": new_public_b64,
+                    "roles": sorted(new_roles),
+                    "registration_version": version, "effective_at": timestamp,
+                },
+            ]
+            self._persist_events(events)
+            self._validators[old_key_id] = self._identity_at(
+                ValidatorIdentity(
+                    old.validator_id, old.public_key, old.roles, False,
+                    old.registered_at, timestamp, old.registration_version,
+                ),
+                self._now_ms(),
+            )
+            self._validators[new_key_id] = self._identity_at(
+                ValidatorIdentity(
+                    old.validator_id, new_public_key, new_roles, True,
+                    timestamp, None, version,
+                ),
+                self._now_ms(),
+            )
+            return new_key_id
 
+    def resolve(self, key_id: str, *, at_time: int | None = None) -> ValidatorIdentity | None:
+        timestamp = self._now_ms() if at_time is None else at_time
+        if type(timestamp) is not int or timestamp < 0:
+            raise ValueError("at_time must be a non-negative UTC Unix millisecond timestamp")
+        with self._lock:
+            identity = self._validators.get(key_id)
+            if identity is None:
+                return None
+            return self._identity_at(identity, timestamp)
+
+    def history(self, key_id: str) -> list[dict[str, Any]]:
+        """Return append-only lifecycle audit events for one public-key identifier."""
+        if self.db_path is not None:
+            with self._connect() as conn:
+                rows = conn.execute("""
+                    SELECT event_type, validator_id, key_id, roles_json,
+                           registration_version, effective_at, created_at
+                    FROM validator_registry_events WHERE key_id=? ORDER BY event_id
+                """, (key_id,)).fetchall()
+            return [{
+                "event_type": row["event_type"],
+                "validator_id": row["validator_id"],
+                "key_id": row["key_id"],
+                "roles": json.loads(row["roles_json"]),
+                "registration_version": row["registration_version"],
+                "effective_at": row["effective_at"],
+                "created_at": row["created_at"],
+            } for row in rows]
+        return [dict(event) for event in self._events if event["key_id"] == key_id]
 
 def _vote_body(vote: dict[str, Any]) -> bytes:
     try:
@@ -150,7 +428,10 @@ def verify_vote(
     expected_network_id: str,
     expected_epoch: int | None = None,
     expected_policy_hash: str | None = None,
+    verification_time: int | None = None,
 ) -> ValidatorIdentity:
+    if verification_time is not None and (type(verification_time) is not int or verification_time < 0):
+        raise ValueError("verification_time must be a non-negative UTC Unix millisecond timestamp")
     if (expected_epoch is None) != (expected_policy_hash is None):
         raise ValueError("expected_epoch and expected_policy_hash must be supplied together")
     base_fields = {
@@ -205,7 +486,7 @@ def verify_vote(
     if base64.urlsafe_b64encode(signature).decode("ascii").rstrip("=") != signature_text:
         raise VoteError("Non-canonical signature encoding")
 
-    identity = registry.resolve(vote["validator_key_id"])
+    identity = registry.resolve(vote["validator_key_id"], at_time=verification_time)
     if identity is None:
         raise VoteError("Unknown validator key")
     if not identity.active:

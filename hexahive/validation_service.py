@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 import threading
+import time
 
 from hexahive.rounds import RoundPolicy, VoteRound
 from hexahive.validation import ValidatorRegistry, VoteError, verify_vote
@@ -33,13 +34,14 @@ class ValidationService:
         self._lock = threading.RLock()
         self._replay()
 
-    def _check_policy(self, vote: dict[str, Any]) -> None:
+    def _check_policy(self, vote: dict[str, Any], *, verification_time: int | None = None) -> None:
         identity = verify_vote(
             vote,
             self.registry,
             expected_network_id=self.policy.network_id,
             expected_epoch=self.policy.epoch,
             expected_policy_hash=self.policy_hash,
+            verification_time=verification_time,
         )
         key_id = vote["validator_key_id"]
         if key_id not in self.policy.eligible_validator_keys:
@@ -57,17 +59,19 @@ class ValidationService:
     def submit(self, vote: dict[str, Any]) -> str:
         """Verify, journal, then apply a vote atomically within this process."""
         with self._lock:
-            self._check_policy(vote)
+            accepted_at = int(time.time() * 1000)
+            self._check_policy(vote, verification_time=accepted_at)
             binding = (
                 vote["transaction_id"],
                 vote["payload_hash"],
                 vote["state_version"],
             )
             event_type = self.journal.record(
-                vote, self.registry, expected_network_id=self.policy.network_id
+                vote, self.registry, expected_network_id=self.policy.network_id,
+                accepted_at=accepted_at,
             )
             try:
-                outcome = self.round.submit(vote)
+                outcome = self.round.submit(vote, verification_time=accepted_at)
             except Exception as exc:
                 # The journal is authoritative. If in-memory application fails after
                 # commit, rebuild from durable evidence before returning control.
@@ -105,12 +109,13 @@ class ValidationService:
             if event["event_type"] == "DUPLICATE":
                 continue
             vote = event["vote"]
-            self._check_policy(vote)
+            accepted_at = event["accepted_at"]
+            self._check_policy(vote, verification_time=accepted_at)
             binding = (
                 vote["transaction_id"],
                 vote["payload_hash"],
                 vote["state_version"],
             )
-            self.round.submit(vote)
+            self.round.submit(vote, verification_time=accepted_at)
             if self._transaction_binding is None:
                 self._transaction_binding = binding

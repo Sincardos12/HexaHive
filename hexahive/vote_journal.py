@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import hashlib
+import time
 
 import rfc8785
 from pathlib import Path
@@ -29,6 +30,7 @@ class VoteJournal:
                     vote_json TEXT NOT NULL,
                     vote_fingerprint TEXT NOT NULL,
                     event_type TEXT NOT NULL CHECK(event_type IN ('RECORDED','DUPLICATE','EQUIVOCATION')),
+                    accepted_at INTEGER NOT NULL,
                     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
                 )
             """)
@@ -44,6 +46,15 @@ class VoteJournal:
                     PRIMARY KEY (network_id, round_id)
                 )
             """)
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(validation_vote_events)")}
+            if "accepted_at" not in columns:
+                conn.execute("ALTER TABLE validation_vote_events ADD COLUMN accepted_at INTEGER")
+                conn.execute("""
+                    UPDATE validation_vote_events
+                    SET accepted_at = CAST(strftime('%s', created_at) AS INTEGER) * 1000
+                    WHERE accepted_at IS NULL
+                """)
+
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_vote_events_round
                 ON validation_vote_events(network_id, round_id, event_id)
@@ -113,15 +124,24 @@ class VoteJournal:
         encoded = json.dumps(vote, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
-    def record(self, vote: dict[str, Any], registry, *, expected_network_id: str) -> str:
-        """Verify cryptographic evidence before persisting it in the journal."""
+    def record(
+        self, vote: dict[str, Any], registry, *, expected_network_id: str,
+        accepted_at: int | None = None,
+    ) -> str:
+        """Verify cryptographic evidence and persist its trusted acceptance time."""
         network_id = vote.get("network_id")
         round_id = vote.get("round_id")
         validator_key_id = vote.get("validator_key_id")
         if not all(isinstance(v, str) and v for v in (network_id, round_id, validator_key_id)):
             raise ValueError("vote requires network_id, round_id, and validator_key_id")
         from hexahive.validation import verify_vote
-        verify_vote(vote, registry, expected_network_id=expected_network_id)
+        timestamp = int(time.time() * 1000) if accepted_at is None else accepted_at
+        if type(timestamp) is not int or timestamp < 0:
+            raise ValueError("accepted_at must be a non-negative UTC Unix millisecond timestamp")
+        verify_vote(
+            vote, registry, expected_network_id=expected_network_id,
+            verification_time=timestamp,
+        )
         fingerprint = self._fingerprint(vote)
         serialized = json.dumps(vote, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         with self._connect() as conn:
@@ -143,15 +163,15 @@ class VoteJournal:
                 event_type = "RECORDED"
             conn.execute("""
                 INSERT INTO validation_vote_events
-                (network_id, round_id, validator_key_id, vote_json, vote_fingerprint, event_type)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (network_id, round_id, validator_key_id, serialized, fingerprint, event_type))
+                (network_id, round_id, validator_key_id, vote_json, vote_fingerprint, event_type, accepted_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (network_id, round_id, validator_key_id, serialized, fingerprint, event_type, timestamp))
         return event_type
 
     def events(self, network_id: str, round_id: str) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute("""
-                SELECT event_id, validator_key_id, vote_json, event_type, created_at
+                SELECT event_id, validator_key_id, vote_json, event_type, accepted_at, created_at
                 FROM validation_vote_events
                 WHERE network_id=? AND round_id=? ORDER BY event_id
             """, (network_id, round_id)).fetchall()
@@ -160,5 +180,6 @@ class VoteJournal:
             "validator_key_id": row["validator_key_id"],
             "vote": json.loads(row["vote_json"]),
             "event_type": row["event_type"],
+            "accepted_at": row["accepted_at"],
             "created_at": row["created_at"],
         } for row in rows]

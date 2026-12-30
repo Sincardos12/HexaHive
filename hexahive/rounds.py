@@ -68,7 +68,7 @@ class VoteRound:
     _equivocated: set[str] = field(default_factory=set)
     _transaction_binding: tuple[str, str, str] | None = None
 
-    def submit(self, vote: dict[str, Any]) -> str:
+    def submit(self, vote: dict[str, Any], *, verification_time: int | None = None) -> str:
         """Store one verified vote. Exact retry is idempotent; conflicting retry is equivocation."""
         verify_vote(
             vote,
@@ -76,6 +76,7 @@ class VoteRound:
             expected_network_id=self.policy.network_id,
             expected_epoch=self.policy.epoch,
             expected_policy_hash=self.policy.policy_hash,
+            verification_time=verification_time,
         )
         key_id = vote["validator_key_id"]
         if key_id not in self.policy.eligible_validator_keys:

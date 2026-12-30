@@ -122,3 +122,32 @@ def test_round_policy_mutation_is_rejected_for_existing_round(tmp_path):
     for changed in (changed_membership, changed_quorum, changed_epoch):
         with pytest.raises(ValueError, match="immutable"):
             journal.bind_round_policy(changed)
+
+
+def test_journal_migrates_existing_vote_events_with_acceptance_time(tmp_path):
+    import sqlite3
+
+    path = str(tmp_path / "legacy-votes.db")
+    with sqlite3.connect(path) as conn:
+        conn.execute("""
+            CREATE TABLE validation_vote_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                network_id TEXT NOT NULL,
+                round_id TEXT NOT NULL,
+                validator_key_id TEXT NOT NULL,
+                vote_json TEXT NOT NULL,
+                vote_fingerprint TEXT NOT NULL,
+                event_type TEXT NOT NULL CHECK(event_type IN ('RECORDED','DUPLICATE','EQUIVOCATION')),
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+            )
+        """)
+        conn.execute("""
+            INSERT INTO validation_vote_events
+            (network_id, round_id, validator_key_id, vote_json, vote_fingerprint, event_type, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, ("testnet", "old-round", "a" * 64, "{}", "b" * 64, "RECORDED", "2026-12-30T20:00:00.000Z"))
+
+    events = VoteJournal(path).events("testnet", "old-round")
+    assert len(events) == 1
+    assert isinstance(events[0]["accepted_at"], int)
+    assert events[0]["accepted_at"] > 0

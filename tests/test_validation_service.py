@@ -105,11 +105,11 @@ def test_journal_commit_followed_by_round_apply_failure_rebuilds_consistent_stat
     original_submit = service.round.submit
     calls = {"count": 0}
 
-    def fail_once(candidate):
+    def fail_once(candidate, **kwargs):
         calls["count"] += 1
         if calls["count"] == 1:
             raise RuntimeError("simulated in-memory apply failure")
-        return original_submit(candidate)
+        return original_submit(candidate, **kwargs)
 
     monkeypatch.setattr(service.round, "submit", fail_once)
     with pytest.raises(RuntimeError, match="state was rebuilt"):
@@ -206,3 +206,44 @@ def test_service_rejects_policy_bound_vote_for_another_round(tmp_path):
     with pytest.raises(VoteError, match="different round"):
         service.submit(vote)
     assert journal.events("testnet", "round-1") == []
+
+
+def test_historical_vote_remains_valid_after_effective_key_revocation(tmp_path):
+    registry_path = str(tmp_path / "validators.db")
+    journal_path = str(tmp_path / "votes.db")
+    registry = ValidatorRegistry(registry_path)
+    members = []
+    for index in range(3):
+        private = Ed25519PrivateKey.generate()
+        key_id = registry.register(f"historical-validator-{index}", private.public_key())
+        members.append((private, key_id))
+    policy = RoundPolicy("testnet", "round-history", frozenset(key for _, key in members), 2)
+    journal = VoteJournal(journal_path)
+    service = ValidationService(policy, registry, journal)
+    vote = sign_vote(
+        members[0][0], network_id="testnet", transaction_id="tx-history",
+        payload_hash="a" * 64, round_id="round-history",
+        validator_key_id=members[0][1], decision="ACCEPT",
+        reason_codes=[], state_version="state-1", issued_at=10,
+        epoch=policy.epoch, policy_hash=policy.policy_hash,
+    )
+    assert service.submit(vote) == "RECORDED"
+    accepted_at = journal.events("testnet", "round-history")[0]["accepted_at"]
+    assert registry.revoke(members[0][1], effective_at=accepted_at + 10) is True
+
+    reopened_registry = ValidatorRegistry(registry_path)
+    reopened_journal = VoteJournal(journal_path)
+    restarted = ValidationService(policy, reopened_registry, reopened_journal)
+    assert restarted.result().accepted == 1
+
+    import time
+    time.sleep(0.02)
+    later_vote = sign_vote(
+        members[0][0], network_id="testnet", transaction_id="tx-history",
+        payload_hash="a" * 64, round_id="round-history",
+        validator_key_id=members[0][1], decision="REJECT",
+        reason_codes=[], state_version="state-1", issued_at=11,
+        epoch=policy.epoch, policy_hash=policy.policy_hash,
+    )
+    with pytest.raises(VoteError, match="revoked"):
+        restarted.submit(later_vote)

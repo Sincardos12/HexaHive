@@ -153,3 +153,63 @@ def test_legacy_vote_remains_verifiable_but_not_policy_acceptable():
             vote, registry, expected_network_id="testnet",
             expected_epoch=0, expected_policy_hash="c" * 64,
         )
+
+
+def test_persistent_registry_reloads_key_state_and_audit_history(tmp_path):
+    import time
+
+    path = str(tmp_path / "validators.db")
+    now = int(time.time() * 1000)
+    private_key = Ed25519PrivateKey.generate()
+    registry = ValidatorRegistry(path)
+    key_id = registry.register(
+        "durable-validator", private_key.public_key(), effective_at=now - 1000
+    )
+    assert registry.resolve(key_id, at_time=now).active is True
+    assert registry.revoke(key_id, effective_at=now + 1000) is True
+
+    reopened = ValidatorRegistry(path)
+    assert reopened.resolve(key_id, at_time=now).active is True
+    assert reopened.resolve(key_id, at_time=now + 1000).active is False
+    history = reopened.history(key_id)
+    assert [event["event_type"] for event in history] == ["REGISTER", "REVOKE"]
+    assert history[0]["registration_version"] == 1
+
+
+def test_persistent_registry_rotates_keys_atomically_and_versions_identity(tmp_path):
+    import time
+
+    path = str(tmp_path / "validators.db")
+    now = int(time.time() * 1000)
+    old_private = Ed25519PrivateKey.generate()
+    new_private = Ed25519PrivateKey.generate()
+    registry = ValidatorRegistry(path)
+    old_key_id = registry.register(
+        "rotating-validator", old_private.public_key(), effective_at=now - 1000
+    )
+    new_key_id = registry.rotate(old_key_id, new_private.public_key(), effective_at=now + 1000)
+
+    reopened = ValidatorRegistry(path)
+    assert reopened.resolve(old_key_id, at_time=now).active is True
+    assert reopened.resolve(old_key_id, at_time=now + 1000).active is False
+    assert reopened.resolve(new_key_id, at_time=now).active is False
+    assert reopened.resolve(new_key_id, at_time=now + 1000).active is True
+    assert reopened.resolve(new_key_id).registration_version == 2
+    assert [event["event_type"] for event in reopened.history(old_key_id)] == ["REGISTER", "REVOKE"]
+
+
+def test_persistent_registry_audit_events_reject_update_and_delete(tmp_path):
+    import sqlite3
+
+    path = str(tmp_path / "validators.db")
+    private_key = Ed25519PrivateKey.generate()
+    registry = ValidatorRegistry(path)
+    key_id = registry.register("audit-validator", private_key.public_key())
+    with sqlite3.connect(path) as conn:
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute(
+                "UPDATE validator_registry_events SET validator_id=? WHERE key_id=?",
+                ("tampered", key_id),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute("DELETE FROM validator_registry_events WHERE key_id=?", (key_id,))
