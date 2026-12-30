@@ -1473,6 +1473,9 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
         DockerEtcdProbe(),
         audit=restore_audit,
         process_factory=start_docker_etcd,
+        credential_provider=lambda: (
+            os.environ["ETCD_PILOT_ROOT_USER"], os.environ["ETCD_PILOT_ROOT_PASSWORD"]
+        ),
     )
     restored_path, restored_manifest, restored_verification = supervisor.restore_and_verify(
         generation, host_restore_dir, marker_key=key.encode(), marker_value=value.encode()
