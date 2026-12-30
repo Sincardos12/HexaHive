@@ -29,11 +29,14 @@ class FakeS3Client:
     def __init__(self):
         self.objects: dict[tuple[str, str], tuple[bytes, dict[str, str], str | None]] = {}
         self.fail_put_key: str | None = None
+        self.corrupt_get_key: str | None = None
+        self.calls: list[tuple[str, str]] = []
 
     def put_object(self, *, Bucket, Key, Body, Metadata, IfNoneMatch, **kwargs):
         assert IfNoneMatch == "*"
         if Key == self.fail_put_key:
             raise OSError("injected upload interruption")
+        self.calls.append(("put", Key))
         identity = (Bucket, Key)
         if identity in self.objects:
             raise FakeClientError("PreconditionFailed")
@@ -41,6 +44,9 @@ class FakeS3Client:
 
     def get_object(self, *, Bucket, Key):
         payload, _, _ = self.objects[(Bucket, Key)]
+        if Key == self.corrupt_get_key:
+            payload = b"corrupted read-back"
+        self.calls.append(("get", Key))
         return {"Body": BytesIO(payload)}
 
     def head_object(self, *, Bucket, Key):
@@ -51,6 +57,7 @@ class FakeS3Client:
         return result
 
     def delete_object(self, *, Bucket, Key):
+        self.calls.append(("delete", Key))
         self.objects.pop((Bucket, Key), None)
 
 
@@ -131,6 +138,11 @@ def test_remote_publication_uploads_snapshot_before_manifest_and_reads_back(tmp_
     result = repository.publish_generation(generation)
 
     assert result == "remote-generation-001"
+    assert client.calls[:2] == [
+        ("put", "backups/remote-generation-001/snapshot.db"),
+        ("get", "backups/remote-generation-001/snapshot.db"),
+    ]
+    assert client.calls.index(("put", "backups/remote-generation-001/manifest.json")) > client.calls.index(("get", "backups/remote-generation-001/snapshot.db"))
     assert ("hexahive-test-bucket", "backups/remote-generation-001/snapshot.db") in client.objects
     assert ("hexahive-test-bucket", "backups/remote-generation-001/manifest.json") in client.objects
     assert [event["event_type"] for event in audit.read_events()] == [
@@ -233,3 +245,34 @@ def test_remote_manifest_generation_mismatch_is_rejected(tmp_path):
         repository.restore_generation("remote-generation-001", destination)
 
     assert list(destination.generations_dir.glob("*")) == []
+
+
+
+def test_corrupt_remote_readback_prevents_manifest_publication_and_cleans_snapshot(tmp_path):
+    generation = make_local_generation(tmp_path)
+    client = FakeS3Client()
+    client.corrupt_get_key = "backups/remote-generation-001/snapshot.db"
+    repository = make_repository(client)
+
+    with pytest.raises(ObjectStorageError, match="read-back integrity"):
+        repository.publish_generation(generation)
+
+    assert client.objects == {}
+    assert client.calls[-1] == ("delete", "backups/remote-generation-001/snapshot.db")
+
+
+def test_s3_server_side_encryption_is_applied_and_verified():
+    client = FakeS3Client()
+    adapter = S3ObjectStore(client, server_side_encryption="AES256")
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / "snapshot.db"
+        source.write_bytes(PAYLOAD)
+        adapter.put_file_if_absent(
+            "hexahive-test-bucket", "backups/generation/snapshot.db",
+            source, metadata={"sha256": hashlib.sha256(PAYLOAD).hexdigest()},
+        )
+        assert adapter.head_object(
+            "hexahive-test-bucket", "backups/generation/snapshot.db"
+        )["ServerSideEncryption"] == "AES256"
