@@ -277,3 +277,17 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - Added tests for backup-store-root overlap, empty pre-existing destinations, symlinked parent components, malformed peer ports, and invalid boolean snapshot hashes.
 - Standard CI run 52705600630: **271 passed, 2 skipped, 1 warning in 7.90 seconds**.
 - Live etcd pilot run 52705600688: **28 passed in 50.48 seconds**.
+
+
+### Supervised restore process lifecycle — 2026-12-30
+
+- Added `hexahive/restore_supervisor.py` with `EtcdRestoreProcessSupervisor`, `RestoreProcessConfig`, and the stdlib-based `EtcdV3RestoreProbe`.
+- The supervisor owns the end-to-end restore audit lifecycle. Configure the wrapped `EtcdSnapshotRestore` with `audit=None`; the supervisor records `restore_started`, `restore_completed`, or `restore_failed` and includes elapsed milliseconds on terminal events.
+- It verifies the backup generation through the existing restore adapter, launches a separate etcd process with dedicated loopback client and peer ports, polls for bounded startup, checks the HTTP health endpoint, authenticates through etcd JWT login, reads the exact requested KV key, and compares decoded value bytes.
+- Process shutdown is bounded: terminate then wait; if terminate fails or wait times out, kill then wait. If the process still cannot be confirmed stopped, the supervisor preserves its data directory and reports cleanup failure rather than deleting files underneath a potentially running process.
+- Failed restores remove their isolated data directory. Successful data is also removed by default; retention is possible only with the explicit `keep_successful_data=True` setting. The source backup generation is not modified.
+- A per-instance non-blocking lock rejects overlapping calls made through the same supervisor object.
+- Failure-injection unit tests cover process launch failure, crash during initialization, unreachable/failed probe cases (including mocked authentication/marker failures), bounded health timeout, terminate-to-kill escalation, kill/wait timeout, cleanup failure, audit-start failure, concurrent calls, default cleanup, explicit successful-data retention, and source-generation immutability.
+- Standard CI run 52709936795 on commit `35360dd2f7e1f4e4f60cce3643951c417b4106d9`: **286 passed, 2 skipped, 1 warning in 7.86 seconds**.
+- Scope limitations: these supervisor tests use injected fake process/probe implementations. The new supervisor has not yet been exercised end-to-end against a live etcd 3.7.5 process in the three-member pilot. The current lock is in-process only and does not coordinate separate supervisor instances or the full snapshot-capture phase of a backup. Local JSONL audit remains non-tamper-proof and non-remote. No independent-host recovery, production RPO/RTO, or production process supervision is established.
+- Next: add a live etcd 3.7.5 supervisor pilot; test the concrete HTTP/JWT probe, credential expiry, exact marker mismatch, process exit after readiness, cross-instance locking and backup/restore overlap; then add measured RPO/RTO and retention only after successful verification.
