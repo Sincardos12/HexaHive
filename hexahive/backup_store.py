@@ -11,6 +11,7 @@ import os
 import shutil
 import stat
 import tempfile
+import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -158,8 +159,17 @@ class BackupGenerationStore:
                     if not published and staging_path.exists():
                         shutil.rmtree(staging_path, ignore_errors=True)
 
-    def prune_verified_generations(self) -> tuple[str, ...]:
-        """Retain the newest verified generations; fail closed on any invalid entry."""
+    def prune_verified_generations(
+        self,
+        *,
+        audit: BackupAuditLog | None = None,
+        operation_id: str | None = None,
+    ) -> tuple[str, ...]:
+        """Retain newest verified generations; audit each deletion when configured."""
+        if audit is not None and operation_id is None:
+            operation_id = uuid.uuid4().hex
+        if audit is None and operation_id is not None:
+            raise ValueError("operation_id requires an audit log")
         with self._locked():
             verified = []
             for entry in self.generations_dir.iterdir():
@@ -194,10 +204,43 @@ class BackupGenerationStore:
                     raise BackupStoreError(
                         f"retention aborted; unsafe generation path: {generation_id}"
                     )
-                shutil.rmtree(directory)
+                if audit is not None:
+                    try:
+                        audit.record(
+                            "generation_prune_started",
+                            operation_id=operation_id,
+                            result="started",
+                            generation_id=generation_id,
+                        )
+                    except BackupAuditError as exc:
+                        raise BackupStoreError("retention aborted because prune-start audit failed") from exc
+                try:
+                    shutil.rmtree(directory)
+                    self._fsync_directory(self.generations_dir)
+                except Exception as exc:
+                    if audit is not None:
+                        audit.record(
+                            "generation_prune_failed",
+                            operation_id=operation_id,
+                            result="failure",
+                            generation_id=generation_id,
+                            error_code=type(exc).__name__,
+                        )
+                    raise BackupStoreError(f"retention deletion failed: {generation_id}") from exc
                 removed.append(generation_id)
+                if audit is not None:
+                    try:
+                        audit.record(
+                            "generation_pruned",
+                            operation_id=operation_id,
+                            result="pruned",
+                            generation_id=generation_id,
+                        )
+                    except BackupAuditError as exc:
+                        raise BackupStoreError(
+                            f"generation deleted but prune-completion audit failed: {generation_id}"
+                        ) from exc
 
-            self._fsync_directory(self.generations_dir)
             return tuple(removed)
 
     def list_incomplete_staging(self) -> tuple[Path, ...]:
