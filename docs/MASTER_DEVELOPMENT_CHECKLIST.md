@@ -802,10 +802,12 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Add strict non-secret metadata validation and HTTPS-only S3 endpoint validation.
 - [x] Add manual two-job workflow `.github/workflows/offhost-recovery-pilot.yml`; backup and restore run on separate `ubuntu-24.04` hosted runners.
 - [x] Transfer only recovery metadata as an artifact; snapshot and manifest must be fetched from the external S3 endpoint by the restore runner.
+- [x] Store SHA-256 runner-host fingerprints in metadata and reject a restore attempt when both jobs appear to use the same host; raw hostnames are not persisted.
 - [x] Require explicit workflow_dispatch confirmation; require preconfigured external HTTPS endpoint, bucket and injected credentials.
 - [x] Add unit tests for end-to-end fake-store publication/restore, marker equality, tampering, malformed metadata, no secret values in metadata, and HTTP rejection.
 - [x] Standard CI run 52771960756: 351 passed, 3 skipped, 1 warning in 12.53 seconds.
 - [x] Standard CI run 52772062635: 351 passed, 3 skipped, 1 warning in 7.88 seconds.
+- [x] Final runner-fingerprint hardening run 52772410355: 353 passed, 3 skipped, 1 warning in 8.59 seconds.
 - [~] External workflow has not yet been dispatched: no external S3 endpoint, bucket or credentials are configured in this session.
 - [~] Current cross-runner probe uses a synthetic integrity-marker payload, not a real etcd snapshot. Do not mark independent etcd recovery complete.
 - [ ] Execute against external S3 from two distinct hosted runners and record runner identities/run IDs.
