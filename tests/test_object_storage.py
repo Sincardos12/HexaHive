@@ -32,6 +32,9 @@ class FakeS3Client:
         self.objects: dict[tuple[str, str], tuple[bytes, dict[str, str], str | None]] = {}
         self.fail_put_key: str | None = None
         self.corrupt_get_key: str | None = None
+        self.expire_get_key: str | None = None
+        self.interrupt_get_key: str | None = None
+        self.interrupted_body = None
         self.calls: list[tuple[str, str]] = []
         self._lock = Lock()
 
@@ -48,9 +51,30 @@ class FakeS3Client:
 
     def get_object(self, *, Bucket, Key):
         payload, _, _ = self.objects[(Bucket, Key)]
+        if Key == self.expire_get_key:
+            raise FakeClientError("ExpiredToken")
         if Key == self.corrupt_get_key:
             payload = b"corrupted read-back"
         self.calls.append(("get", Key))
+        if Key == self.interrupt_get_key:
+            class InterruptedBody:
+                def __init__(self, value):
+                    self.stream = BytesIO(value)
+                    self.read_calls = 0
+                    self.closed = False
+
+                def read(self, size=-1):
+                    self.read_calls += 1
+                    if self.read_calls == 1:
+                        return self.stream.read(min(size, 8))
+                    raise OSError("injected interrupted remote download")
+
+                def close(self):
+                    self.closed = True
+                    self.stream.close()
+
+            self.interrupted_body = InterruptedBody(payload)
+            return {"Body": self.interrupted_body}
         return {"Body": BytesIO(payload)}
 
     def head_object(self, *, Bucket, Key):
@@ -426,3 +450,46 @@ def test_download_does_not_create_directories_through_symlinked_parent(tmp_path)
         )
 
     assert not (real_directory / "new-subdirectory").exists()
+
+
+
+def test_expired_s3_credentials_fail_closed_without_local_publication(tmp_path):
+    generation = make_local_generation(tmp_path)
+    client = FakeS3Client()
+    repository = make_repository(client)
+    repository.publish_generation(generation)
+    client.expire_get_key = "backups/remote-generation-001/manifest.json"
+    audit = BackupAuditLog(tmp_path / "expired-token-audit.jsonl")
+    destination = BackupGenerationStore(
+        tmp_path / "expired-token-destination",
+        BackupPolicy(60, 3, 1024 * 1024),
+    )
+
+    with pytest.raises(ObjectStorageError, match="download failed"):
+        make_repository(client, audit=audit).restore_generation(
+            "remote-generation-001", destination
+        )
+
+    assert list(destination.generations_dir.glob("*")) == []
+    assert [event["event_type"] for event in audit.read_events()] == [
+        "restore_started", "restore_failed"
+    ]
+
+
+def test_interrupted_remote_download_removes_partial_file_and_local_generation(tmp_path):
+    generation = make_local_generation(tmp_path)
+    client = FakeS3Client()
+    repository = make_repository(client)
+    repository.publish_generation(generation)
+    client.interrupt_get_key = "backups/remote-generation-001/snapshot.db"
+    destination = BackupGenerationStore(
+        tmp_path / "interrupted-download-destination",
+        BackupPolicy(60, 3, 1024 * 1024),
+    )
+
+    with pytest.raises(ObjectStorageError, match="download failed"):
+        repository.restore_generation("remote-generation-001", destination)
+
+    assert client.interrupted_body is not None
+    assert client.interrupted_body.closed
+    assert list(destination.generations_dir.glob("*")) == []
