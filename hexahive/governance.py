@@ -1,0 +1,597 @@
+"""Cryptographically approved governance proposals and certificates.
+
+The genesis governance policy is pinned by an explicit trusted public key.
+This module provides local SQLite audit persistence; it is not distributed
+consensus and does not make the local database tamper-proof against its owner.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import sqlite3
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable
+
+import rfc8785
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
+
+POLICY_DOMAIN = b"HexaHive:GovernancePolicy:v1\\x00"
+GENESIS_DOMAIN = b"HexaHive:GovernanceGenesis:v1\\x00"
+PROPOSAL_DOMAIN = b"HexaHive:GovernanceProposal:v1\\x00"
+APPROVAL_DOMAIN = b"HexaHive:GovernanceApproval:v1\\x00"
+CERTIFICATE_DOMAIN = b"HexaHive:GovernanceCertificate:v1\\x00"
+_HEX = set("0123456789abcdef")
+
+
+class GovernanceError(ValueError):
+    """A governance proposal or approval is invalid or unauthorized."""
+
+
+def _canonical(value: Any) -> bytes:
+    try:
+        return rfc8785.dumps(value)
+    except Exception as exc:
+        raise GovernanceError("Governance data is not RFC 8785 canonicalizable") from exc
+
+
+def _key_id(public_key: Ed25519PublicKey) -> str:
+    raw = public_key.public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    return hashlib.sha256(b"HexaHive:GovernanceKey:v1\\x00" + raw).hexdigest()
+
+
+def _signature(private_key: Ed25519PrivateKey, domain: bytes, body: dict[str, Any]) -> str:
+    return base64.urlsafe_b64encode(
+        private_key.sign(domain + _canonical(body))
+    ).decode("ascii").rstrip("=")
+
+
+def _verify(public_key: Ed25519PublicKey, signature: str, domain: bytes, body: dict[str, Any]) -> None:
+    if not isinstance(signature, str) or len(signature) != 86:
+        raise GovernanceError("Invalid governance signature encoding")
+    try:
+        raw = base64.urlsafe_b64decode(signature + "=" * (-len(signature) % 4))
+        if base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") != signature:
+            raise ValueError("non-canonical")
+        public_key.verify(raw, domain + _canonical(body))
+    except (ValueError, InvalidSignature) as exc:
+        raise GovernanceError("Invalid governance signature") from exc
+
+
+@dataclass(frozen=True)
+class GovernancePolicy:
+    network_id: str
+    epoch: int
+    genesis_key_id: str
+    approver_key_ids: tuple[str, ...]
+    threshold: int
+    required_roles: tuple[str, ...]
+    policy_hash: str
+
+    @staticmethod
+    def body(
+        network_id: str, epoch: int, genesis_key_id: str,
+        approver_key_ids: Iterable[str], threshold: int,
+        required_roles: Iterable[str],
+    ) -> dict[str, Any]:
+        keys = tuple(sorted(set(approver_key_ids)))
+        roles = tuple(sorted(set(required_roles)))
+        if not isinstance(network_id, str) or not network_id or len(network_id) > 128:
+            raise GovernanceError("network_id must contain 1..128 characters")
+        if type(epoch) is not int or epoch < 0:
+            raise GovernanceError("governance epoch must be a non-negative integer")
+        if not isinstance(genesis_key_id, str) or len(genesis_key_id) != 64 or any(c not in _HEX for c in genesis_key_id):
+            raise GovernanceError("invalid genesis key identifier")
+        if not keys or any(not isinstance(k, str) or len(k) != 64 or any(c not in _HEX for c in k) for k in keys):
+            raise GovernanceError("approver keys must be non-empty SHA-256 key identifiers")
+        if type(threshold) is not int or threshold < 1 or threshold > len(keys):
+            raise GovernanceError("threshold must be between one and the approver count")
+        if not roles or any(not isinstance(role, str) or not role or len(role) > 64 for role in roles):
+            raise GovernanceError("required_roles must be non-empty role names")
+        if threshold < len(roles):
+            raise GovernanceError("threshold cannot be lower than required role coverage")
+        return {
+            "schema_version": 1, "network_id": network_id, "epoch": epoch,
+            "genesis_key_id": genesis_key_id, "approver_key_ids": list(keys),
+            "threshold": threshold, "required_roles": list(roles),
+        }
+
+    @classmethod
+    def create(
+        cls, *, network_id: str, epoch: int, genesis_key_id: str,
+        approver_key_ids: Iterable[str], threshold: int,
+        required_roles: Iterable[str],
+    ) -> "GovernancePolicy":
+        body = cls.body(network_id, epoch, genesis_key_id, approver_key_ids, threshold, required_roles)
+        policy_hash = hashlib.sha256(POLICY_DOMAIN + _canonical(body)).hexdigest()
+        return cls(
+            body["network_id"], body["epoch"], body["genesis_key_id"],
+            tuple(body["approver_key_ids"]), body["threshold"],
+            tuple(body["required_roles"]), policy_hash,
+        )
+
+    def snapshot(self) -> dict[str, Any]:
+        return self.body(
+            self.network_id, self.epoch, self.genesis_key_id,
+            self.approver_key_ids, self.threshold, self.required_roles,
+        )
+
+
+@dataclass(frozen=True)
+class GovernanceProposal:
+    proposal_id: str
+    network_id: str
+    governance_epoch: int
+    policy_hash: str
+    action: str
+    payload: dict[str, Any]
+    proposer_key_id: str
+    created_at: int
+    expires_at: int
+    signature: str
+
+    def signed_body(self) -> dict[str, Any]:
+        return {
+            "schema_version": 1, "proposal_id": self.proposal_id,
+            "network_id": self.network_id, "governance_epoch": self.governance_epoch,
+            "policy_hash": self.policy_hash, "action": self.action,
+            "payload": self.payload, "proposer_key_id": self.proposer_key_id,
+            "created_at": self.created_at, "expires_at": self.expires_at,
+        }
+
+    @classmethod
+    def create(
+        cls, *, policy: GovernancePolicy, action: str, payload: dict[str, Any],
+        proposer_key_id: str, private_key: Ed25519PrivateKey,
+        proposal_id: str, created_at: int, expires_at: int,
+    ) -> "GovernanceProposal":
+        if not isinstance(action, str) or not action or len(action) > 128:
+            raise GovernanceError("action must contain 1..128 characters")
+        if not isinstance(payload, dict):
+            raise GovernanceError("proposal payload must be an object")
+        if not isinstance(proposal_id, str) or not proposal_id or len(proposal_id) > 128:
+            raise GovernanceError("proposal_id must contain 1..128 characters")
+        if type(created_at) is not int or type(expires_at) is not int or created_at < 0 or expires_at <= created_at:
+            raise GovernanceError("proposal expiry must be after its non-negative creation time")
+        if _key_id(private_key.public_key()) != proposer_key_id:
+            raise GovernanceError("proposer private key does not match proposer_key_id")
+        unsigned = cls(
+            proposal_id, policy.network_id, policy.epoch, policy.policy_hash,
+            action, payload, proposer_key_id, created_at, expires_at, "",
+        )
+        return cls(**{**unsigned.__dict__, "signature": _signature(
+            private_key, PROPOSAL_DOMAIN, unsigned.signed_body()
+        )})
+
+
+@dataclass(frozen=True)
+class GovernanceApproval:
+    proposal_id: str
+    network_id: str
+    governance_epoch: int
+    policy_hash: str
+    payload_hash: str
+    approver_key_id: str
+    approver_role: str
+    decision: str
+    signed_at: int
+    signature: str
+
+    def signed_body(self) -> dict[str, Any]:
+        return {
+            "schema_version": 1, "proposal_id": self.proposal_id,
+            "network_id": self.network_id, "governance_epoch": self.governance_epoch,
+            "policy_hash": self.policy_hash, "payload_hash": self.payload_hash,
+            "approver_key_id": self.approver_key_id, "approver_role": self.approver_role,
+            "decision": self.decision, "signed_at": self.signed_at,
+        }
+
+    @classmethod
+    def create(
+        cls, *, proposal: GovernanceProposal, approver_role: str,
+        private_key: Ed25519PrivateKey, decision: str = "APPROVE",
+        signed_at: int | None = None,
+    ) -> "GovernanceApproval":
+        if decision not in {"APPROVE", "REJECT"}:
+            raise GovernanceError("decision must be APPROVE or REJECT")
+        if not isinstance(approver_role, str) or not approver_role:
+            raise GovernanceError("approver_role is required")
+        timestamp = int(time.time() * 1000) if signed_at is None else signed_at
+        if type(timestamp) is not int or timestamp < 0:
+            raise GovernanceError("signed_at must be a non-negative UTC Unix millisecond timestamp")
+        approver_key_id = _key_id(private_key.public_key())
+        body = {
+            "schema_version": 1, "proposal_id": proposal.proposal_id,
+            "network_id": proposal.network_id, "governance_epoch": proposal.governance_epoch,
+            "policy_hash": proposal.policy_hash,
+            "payload_hash": hashlib.sha256(_canonical(proposal.signed_body())).hexdigest(),
+            "approver_key_id": approver_key_id, "approver_role": approver_role,
+            "decision": decision, "signed_at": timestamp,
+        }
+        return cls(
+            body["proposal_id"], body["network_id"], body["governance_epoch"],
+            body["policy_hash"], body["payload_hash"], approver_key_id,
+            approver_role, decision, timestamp,
+            _signature(private_key, APPROVAL_DOMAIN, body),
+        )
+
+
+@dataclass(frozen=True)
+class GovernanceCertificate:
+    proposal_id: str
+    network_id: str
+    governance_epoch: int
+    policy_hash: str
+    action: str
+    payload_hash: str
+    approval_key_ids: tuple[str, ...]
+    approvals: tuple[dict[str, Any], ...]
+    issued_at: int
+    expires_at: int
+    certificate_hash: str
+
+
+class GovernanceAuthority:
+    """Local audited governance authority pinned to an explicit genesis key."""
+
+    def __init__(
+        self, database_path: str, policy: GovernancePolicy,
+        registry: Any, *, genesis_signature: str,
+    ) -> None:
+        if database_path == ":memory:":
+            raise ValueError("GovernanceAuthority requires a file-backed SQLite database")
+        self.database_path = database_path
+        self.policy = policy
+        self.registry = registry
+        Path(database_path).parent.mkdir(parents=True, exist_ok=True)
+        expected_policy_hash = hashlib.sha256(
+            POLICY_DOMAIN + _canonical(policy.snapshot())
+        ).hexdigest()
+        if expected_policy_hash != policy.policy_hash:
+            raise GovernanceError("governance policy hash does not match its canonical snapshot")
+        genesis_identity = registry.resolve(policy.genesis_key_id)
+        if genesis_identity is None or not genesis_identity.active:
+            raise GovernanceError("genesis trust anchor is not an active registered key")
+        _verify(genesis_identity.public_key, genesis_signature, GENESIS_DOMAIN, policy.snapshot())
+        with sqlite3.connect(database_path) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS governance_policy_binding (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                    policy_hash TEXT NOT NULL,
+                    policy_json TEXT NOT NULL
+                )
+            """)
+            policy_json = _canonical(policy.snapshot()).decode("utf-8")
+            stored_policy = conn.execute(
+                "SELECT policy_hash,policy_json FROM governance_policy_binding WHERE singleton=1"
+            ).fetchone()
+            if stored_policy is None:
+                conn.execute(
+                    "INSERT INTO governance_policy_binding(singleton,policy_hash,policy_json) VALUES(1,?,?)",
+                    (policy.policy_hash, policy_json),
+                )
+            elif stored_policy[0] != policy.policy_hash or stored_policy[1] != policy_json:
+                raise GovernanceError("governance policy is immutable in this database; authorized transition required")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS governance_proposals (
+                    proposal_id TEXT PRIMARY KEY, proposal_json TEXT NOT NULL,
+                    payload_hash TEXT NOT NULL, created_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL, status TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS governance_approvals (
+                    proposal_id TEXT NOT NULL, approver_key_id TEXT NOT NULL,
+                    approval_json TEXT NOT NULL, PRIMARY KEY(proposal_id, approver_key_id),
+                    FOREIGN KEY(proposal_id) REFERENCES governance_proposals(proposal_id)
+                )
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_proposals_no_delete
+                BEFORE DELETE ON governance_proposals
+                BEGIN SELECT RAISE(ABORT, 'governance proposals are retained'); END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_proposals_immutable
+                BEFORE UPDATE ON governance_proposals
+                WHEN OLD.proposal_json != NEW.proposal_json
+                  OR OLD.payload_hash != NEW.payload_hash
+                  OR OLD.created_at != NEW.created_at
+                  OR OLD.expires_at != NEW.expires_at
+                BEGIN SELECT RAISE(ABORT, 'governance proposal content is immutable'); END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_approvals_no_update
+                BEFORE UPDATE ON governance_approvals
+                BEGIN SELECT RAISE(ABORT, 'governance approvals are immutable'); END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_approvals_no_delete
+                BEFORE DELETE ON governance_approvals
+                BEGIN SELECT RAISE(ABORT, 'governance approvals are immutable'); END
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS governance_audit (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_type TEXT NOT NULL, event_json TEXT NOT NULL,
+                    previous_hash TEXT NOT NULL, event_hash TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                )
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_audit_no_update
+                BEFORE UPDATE ON governance_audit
+                BEGIN SELECT RAISE(ABORT, 'governance audit is append-only'); END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_audit_no_delete
+                BEFORE DELETE ON governance_audit
+                BEGIN SELECT RAISE(ABORT, 'governance audit is append-only'); END
+            """)
+            conn.execute("PRAGMA foreign_keys=ON")
+
+    @staticmethod
+    def sign_genesis_policy(policy: GovernancePolicy, private_key: Ed25519PrivateKey) -> str:
+        if _key_id(private_key.public_key()) != policy.genesis_key_id:
+            raise GovernanceError("genesis key does not match policy trust anchor")
+        return _signature(private_key, GENESIS_DOMAIN, policy.snapshot())
+
+    def _audit(self, conn: sqlite3.Connection, event_type: str, event: dict[str, Any]) -> None:
+        row = conn.execute("SELECT event_hash FROM governance_audit ORDER BY event_id DESC LIMIT 1").fetchone()
+        previous = row[0] if row else "0" * 64
+        serialized = _canonical({"type": event_type, "event": event}).decode("utf-8")
+        digest = hashlib.sha256(bytes.fromhex(previous) + serialized.encode("utf-8")).hexdigest()
+        conn.execute(
+            "INSERT INTO governance_audit(event_type,event_json,previous_hash,event_hash) VALUES(?,?,?,?)",
+            (event_type, serialized, previous, digest),
+        )
+
+    def submit_proposal(self, proposal: GovernanceProposal) -> None:
+        if not isinstance(proposal, GovernanceProposal):
+            raise GovernanceError("proposal must be a GovernanceProposal")
+        if (
+            proposal.network_id != self.policy.network_id
+            or proposal.governance_epoch != self.policy.epoch
+            or proposal.policy_hash != self.policy.policy_hash
+        ):
+            raise GovernanceError("proposal is bound to another governance policy")
+        proposer = self.registry.resolve(proposal.proposer_key_id, at_time=proposal.created_at)
+        if proposer is None or not proposer.active:
+            raise GovernanceError("proposal signer is not valid at creation time")
+        _verify(proposer.public_key, proposal.signature, PROPOSAL_DOMAIN, proposal.signed_body())
+        with sqlite3.connect(self.database_path) as conn:
+            conn.execute("PRAGMA foreign_keys=ON")
+            body = proposal.signed_body()
+            serialized = _canonical({**body, "signature": proposal.signature}).decode("utf-8")
+            digest = hashlib.sha256(_canonical(body)).hexdigest()
+            try:
+                conn.execute(
+                    "INSERT INTO governance_proposals VALUES(?,?,?,?,?,'OPEN')",
+                    (proposal.proposal_id, serialized, digest, proposal.created_at, proposal.expires_at),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise GovernanceError("proposal ID already exists") from exc
+            self._audit(conn, "PROPOSED", {"proposal_id": proposal.proposal_id, "payload_hash": digest})
+
+    def _load_proposal(self, conn: sqlite3.Connection, proposal_id: str) -> tuple[GovernanceProposal, str, str]:
+        row = conn.execute(
+            "SELECT proposal_json,payload_hash,status FROM governance_proposals WHERE proposal_id=?",
+            (proposal_id,),
+        ).fetchone()
+        if row is None:
+            raise GovernanceError("unknown proposal")
+        data = json.loads(row[0])
+        proposal = GovernanceProposal(
+            data["proposal_id"], data["network_id"], data["governance_epoch"],
+            data["policy_hash"], data["action"], data["payload"], data["proposer_key_id"],
+            data["created_at"], data["expires_at"], data["signature"],
+        )
+        if (
+            proposal.network_id != self.policy.network_id
+            or proposal.governance_epoch != self.policy.epoch
+            or proposal.policy_hash != self.policy.policy_hash
+            or hashlib.sha256(_canonical(proposal.signed_body())).hexdigest() != row[1]
+        ):
+            raise GovernanceError("stored governance proposal binding is invalid")
+        proposer = self.registry.resolve(proposal.proposer_key_id, at_time=proposal.created_at)
+        if proposer is None:
+            raise GovernanceError("stored proposal signer is unknown")
+        _verify(proposer.public_key, proposal.signature, PROPOSAL_DOMAIN, proposal.signed_body())
+        return proposal, row[1], row[2]
+
+    def approve(self, approval: GovernanceApproval, *, now: int | None = None) -> None:
+        if not isinstance(approval, GovernanceApproval):
+            raise GovernanceError("approval must be a GovernanceApproval")
+        timestamp = int(time.time() * 1000) if now is None else now
+        if type(timestamp) is not int or timestamp < 0:
+            raise GovernanceError("now must be a non-negative UTC Unix millisecond timestamp")
+        with sqlite3.connect(self.database_path) as conn:
+            conn.execute("PRAGMA foreign_keys=ON")
+            proposal, payload_hash, status = self._load_proposal(conn, approval.proposal_id)
+            if status != "OPEN":
+                raise GovernanceError("proposal is not open")
+            if timestamp >= proposal.expires_at:
+                raise GovernanceError("proposal has expired")
+            if (
+                approval.network_id != self.policy.network_id
+                or approval.governance_epoch != self.policy.epoch
+                or approval.policy_hash != self.policy.policy_hash
+                or approval.payload_hash != payload_hash
+            ):
+                raise GovernanceError("approval is bound to another proposal, epoch, or policy")
+            if approval.signed_at > timestamp or approval.signed_at < proposal.created_at:
+                raise GovernanceError("approval timestamp is outside the proposal validity window")
+            if approval.approver_key_id not in self.policy.approver_key_ids:
+                raise GovernanceError("approver is not authorized by the governance policy")
+            if approval.approver_role not in self.policy.required_roles:
+                raise GovernanceError("approver role is not required by the governance policy")
+            identity = self.registry.resolve(approval.approver_key_id, at_time=approval.signed_at)
+            if identity is None or not identity.active or approval.approver_role not in identity.roles:
+                raise GovernanceError("approver key or role was not valid at signing time")
+            _verify(identity.public_key, approval.signature, APPROVAL_DOMAIN, approval.signed_body())
+            existing_approvals = conn.execute(
+                "SELECT approval_json FROM governance_approvals WHERE proposal_id=?",
+                (approval.proposal_id,),
+            ).fetchall()
+            for existing_row in existing_approvals:
+                existing_approval = json.loads(existing_row[0])
+                existing_identity = self.registry.resolve(
+                    existing_approval["approver_key_id"],
+                    at_time=existing_approval["signed_at"],
+                )
+                if existing_identity is not None and existing_identity.validator_id == identity.validator_id:
+                    raise GovernanceError("validator identity has already approved this proposal")
+            try:
+                conn.execute(
+                    "INSERT INTO governance_approvals VALUES(?,?,?)",
+                    (approval.proposal_id, approval.approver_key_id,
+                     _canonical({**approval.signed_body(), "signature": approval.signature}).decode("utf-8")),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise GovernanceError("approver identity has already voted on this proposal") from exc
+            self._audit(conn, "APPROVAL", {
+                "proposal_id": approval.proposal_id, "approver_key_id": approval.approver_key_id,
+                "approver_role": approval.approver_role, "decision": approval.decision,
+            })
+
+    def certificate(self, proposal_id: str, *, now: int | None = None) -> GovernanceCertificate:
+        timestamp = int(time.time() * 1000) if now is None else now
+        if type(timestamp) is not int or timestamp < 0:
+            raise GovernanceError("now must be a non-negative UTC Unix millisecond timestamp")
+        with sqlite3.connect(self.database_path) as conn:
+            proposal, payload_hash, status = self._load_proposal(conn, proposal_id)
+            if status != "OPEN" or timestamp >= proposal.expires_at:
+                raise GovernanceError("proposal is not open or has expired")
+            rows = conn.execute(
+                "SELECT approval_json FROM governance_approvals WHERE proposal_id=? ORDER BY approver_key_id",
+                (proposal_id,),
+            ).fetchall()
+        approvals = [json.loads(row[0]) for row in rows]
+        if any(a["decision"] == "REJECT" for a in approvals):
+            raise GovernanceError("a recorded rejection vetoes certification")
+        approvals = [a for a in approvals if a["decision"] == "APPROVE"]
+        if len(approvals) < self.policy.threshold:
+            raise GovernanceError("governance approval threshold has not been reached")
+        key_ids = [a["approver_key_id"] for a in approvals]
+        if len(set(key_ids)) != len(key_ids):
+            raise GovernanceError("duplicate approver keys")
+        identity_ids = []
+        for approval in approvals:
+            identity = self.registry.resolve(
+                approval["approver_key_id"], at_time=approval["signed_at"]
+            )
+            if identity is None or not identity.active:
+                raise GovernanceError("approver key is not valid at approval time")
+            identity_ids.append(identity.validator_id)
+        if len(set(identity_ids)) != len(identity_ids):
+            raise GovernanceError("duplicate validator identities")
+        if not set(self.policy.required_roles).issubset({a["approver_role"] for a in approvals}):
+            raise GovernanceError("required governance role coverage has not been reached")
+        certificate_body = {
+            "schema_version": 1, "proposal_id": proposal.proposal_id,
+            "network_id": proposal.network_id, "governance_epoch": proposal.governance_epoch,
+            "policy_hash": proposal.policy_hash, "action": proposal.action,
+            "payload_hash": payload_hash, "approval_key_ids": sorted(key_ids),
+            "approvals": sorted(approvals, key=lambda a: a["approver_key_id"]),
+            "issued_at": timestamp, "expires_at": proposal.expires_at,
+        }
+        cert_hash = hashlib.sha256(CERTIFICATE_DOMAIN + _canonical(certificate_body)).hexdigest()
+        with sqlite3.connect(self.database_path) as conn:
+            conn.execute("UPDATE governance_proposals SET status='CERTIFIED' WHERE proposal_id=?", (proposal_id,))
+            self._audit(conn, "CERTIFIED", certificate_body | {"certificate_hash": cert_hash})
+        return GovernanceCertificate(
+            proposal.proposal_id, proposal.network_id, proposal.governance_epoch,
+            proposal.policy_hash, proposal.action, payload_hash,
+            tuple(sorted(key_ids)), tuple(sorted(approvals, key=lambda a: a["approver_key_id"])),
+            timestamp, proposal.expires_at, cert_hash,
+        )
+
+    def verify_certificate(
+        self, certificate: GovernanceCertificate, *, action: str,
+        payload: dict[str, Any], now: int | None = None,
+    ) -> None:
+        if not isinstance(certificate, GovernanceCertificate):
+            raise GovernanceError("a GovernanceCertificate is required")
+        timestamp = int(time.time() * 1000) if now is None else now
+        if type(timestamp) is not int or timestamp < 0:
+            raise GovernanceError("now must be a non-negative UTC Unix millisecond timestamp")
+        if (
+            certificate.network_id != self.policy.network_id
+            or certificate.governance_epoch != self.policy.epoch
+            or certificate.policy_hash != self.policy.policy_hash
+            or certificate.action != action
+            or certificate.payload_hash != hashlib.sha256(_canonical(payload)).hexdigest()
+            or certificate.issued_at > timestamp
+            or timestamp >= certificate.expires_at
+            or certificate.expires_at <= certificate.issued_at
+        ):
+            raise GovernanceError("governance certificate does not authorize this exact action and payload")
+        body = {
+            "schema_version": 1, "proposal_id": certificate.proposal_id,
+            "network_id": certificate.network_id, "governance_epoch": certificate.governance_epoch,
+            "policy_hash": certificate.policy_hash, "action": certificate.action,
+            "payload_hash": certificate.payload_hash,
+            "approval_key_ids": list(certificate.approval_key_ids),
+            "approvals": list(certificate.approvals),
+            "issued_at": certificate.issued_at, "expires_at": certificate.expires_at,
+        }
+        if len(certificate.approvals) != len(certificate.approval_key_ids):
+            raise GovernanceError("governance certificate approval evidence is incomplete")
+        if tuple(sorted(a.get("approver_key_id") for a in certificate.approvals)) != certificate.approval_key_ids:
+            raise GovernanceError("governance certificate approval identities do not match")
+        if len(set(certificate.approval_key_ids)) != len(certificate.approval_key_ids):
+            raise GovernanceError("governance certificate contains duplicate approvers")
+        roles: set[str] = set()
+        certificate_identity_ids: list[str] = []
+        for approval in certificate.approvals:
+            if (
+                approval.get("proposal_id") != certificate.proposal_id
+                or approval.get("network_id") != certificate.network_id
+                or approval.get("governance_epoch") != certificate.governance_epoch
+                or approval.get("policy_hash") != certificate.policy_hash
+                or approval.get("payload_hash") != certificate.payload_hash
+                or approval.get("decision") != "APPROVE"
+                or approval.get("approver_role") not in self.policy.required_roles
+                or approval.get("approver_key_id") not in self.policy.approver_key_ids
+                or approval.get("signed_at") > certificate.issued_at
+            ):
+                raise GovernanceError("certificate contains approval evidence for another decision")
+            identity = self.registry.resolve(
+                approval["approver_key_id"], at_time=approval["signed_at"]
+            )
+            if identity is None or not identity.active or approval["approver_role"] not in identity.roles:
+                raise GovernanceError("certificate approver was not valid at signing time")
+            signature = approval.get("signature")
+            approval_body = {key: value for key, value in approval.items() if key != "signature"}
+            _verify(identity.public_key, signature, APPROVAL_DOMAIN, approval_body)
+            certificate_identity_ids.append(identity.validator_id)
+            roles.add(approval["approver_role"])
+        if len(set(certificate_identity_ids)) != len(certificate_identity_ids):
+            raise GovernanceError("certificate repeats a validator identity")
+        if len(certificate.approvals) < self.policy.threshold or not set(self.policy.required_roles).issubset(roles):
+            raise GovernanceError("certificate does not meet threshold and role coverage")
+        expected = hashlib.sha256(CERTIFICATE_DOMAIN + _canonical(body)).hexdigest()
+        if expected != certificate.certificate_hash:
+            raise GovernanceError("governance certificate hash is invalid")
+
+    def verify_audit_chain(self) -> bool:
+        with sqlite3.connect(self.database_path) as conn:
+            rows = conn.execute(
+                "SELECT event_json,previous_hash,event_hash FROM governance_audit ORDER BY event_id"
+            ).fetchall()
+        previous = "0" * 64
+        for serialized, previous_hash, event_hash in rows:
+            expected = hashlib.sha256(bytes.fromhex(previous) + serialized.encode("utf-8")).hexdigest()
+            if previous_hash != previous or event_hash != expected:
+                return False
+            previous = event_hash
+        return True
