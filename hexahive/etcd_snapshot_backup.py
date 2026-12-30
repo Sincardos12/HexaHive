@@ -111,7 +111,9 @@ class EtcdSnapshotBackup:
             diagnostic = (result.stderr or "").strip()
             for secret in env.values():
                 if secret:
-                    diagnostic = diagnostic.replace(secret, "[REDACTED]")
+                    for component in secret.split(":"):
+                        if component:
+                            diagnostic = diagnostic.replace(component, "[REDACTED]")
             diagnostic = diagnostic[:400]
             suffix = f"; diagnostic={diagnostic}" if diagnostic else ""
             raise SnapshotCaptureError(
