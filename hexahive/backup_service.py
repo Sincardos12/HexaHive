@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import uuid
 from pathlib import Path
 from typing import Protocol
 
 from .backup_audit import BackupAuditError, BackupAuditLog
 from .backup_runner import BackupRunCoordinator
 from .backup_schedule import BackupSchedule, BackupScheduleError
+from .backup_store import BackupGenerationStore, BackupStoreError
 
 
 class SnapshotBackupAdapter(Protocol):
@@ -27,11 +29,16 @@ class EtcdBackupService:
         schedule: BackupSchedule,
         coordinator: BackupRunCoordinator,
         audit: BackupAuditLog,
+        retention_store: BackupGenerationStore | None = None,
     ) -> None:
         self.adapter = adapter
         self.schedule = schedule
         self.coordinator = coordinator
         self.audit = audit
+        inferred_store = getattr(adapter, "store", None)
+        self.retention_store = retention_store or (
+            inferred_store if isinstance(inferred_store, BackupGenerationStore) else None
+        )
 
     def _last_success(self) -> datetime | None:
         try:
@@ -58,4 +65,29 @@ class EtcdBackupService:
             raise BackupServiceError("backup schedule evaluation failed") from exc
         if not due:
             return None
-        return self.coordinator.run_once(self.adapter.create)
+        generation = self.coordinator.run_once(self.adapter.create)
+        if generation is None or self.retention_store is None:
+            return generation
+        retention_operation_id = f"retention-{uuid.uuid4().hex}"
+        try:
+            self.retention_store.prune_verified_generations(
+                audit=self.audit,
+                operation_id=retention_operation_id,
+            )
+        except Exception as exc:
+            error_code = type(exc).__name__
+            if not isinstance(error_code, str) or not error_code.isidentifier():
+                error_code = "RetentionFailed"
+            try:
+                self.audit.record(
+                    "generation_prune_aborted",
+                    operation_id=retention_operation_id,
+                    result="aborted",
+                    error_code=error_code,
+                )
+            except BackupAuditError:
+                pass
+            raise BackupServiceError(
+                "backup completed and verified, but automatic retention was aborted"
+            ) from exc
+        return generation
