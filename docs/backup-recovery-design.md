@@ -8,7 +8,7 @@ Last reviewed: 2026-12-30
 
 The current etcd pilot proves that an authenticated snapshot can be created, inspected, restored into a separate data directory, started as a separate etcd process, and read back. A truncated snapshot is rejected by both `etcdutl snapshot status` and `etcdutl snapshot restore`, while the source cluster remains readable.
 
-That proof is limited to disposable etcd containers on one GitHub Actions host. The next work is a locally testable backup/recovery component. It must not be treated as a production backup service, and it must not automatically deploy cloud resources, transfer data off-host, or delete existing backup generations.
+The live etcd and MinIO pilots run disposable services on one GitHub Actions host. The S3-compatible path stores a real snapshot in a separate MinIO service/container and restores it through a fresh local backup store, but it does not cross a host or failure domain. This remains a testable prototype, not a production backup service. It must not automatically provision paid cloud resources or connect to a production bucket.
 
 ## 2. Design principles
 
@@ -83,7 +83,7 @@ Retention is count- and optionally age-based, but deletion is constrained by saf
 - audit every prune decision and deletion;
 - if a prune fails, report it without deleting additional generations blindly.
 
-The initial local prototype should use a small configurable maximum-generation count. Off-host copies and object-store lifecycle policies are separate future work.
+The local prototype uses a small configurable maximum-generation count. S3-compatible remote publication is implemented as a prototype; independent-host durability, remote object lifecycle policies and retention coordination remain future work.
 
 ## 7. Restore transaction
 
