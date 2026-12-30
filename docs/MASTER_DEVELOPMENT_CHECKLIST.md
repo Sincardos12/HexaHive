@@ -909,7 +909,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Migrate existing vote-journal databases by adding accepted_at and deriving a conservative millisecond timestamp from the existing created_at field for prior rows.
 - [x] Preserve a vote accepted before a later key revocation during journal replay; reject subsequent submissions after the revocation effective time.
 - [x] Add tests for registry restart, audit history, update/delete rejection, key rotation, historical validity after revocation, and vote-journal acceptance-time migration.
-- [x] Standard CI run 52834226796 on commit a153154619af4ca16cf6a6568efee002a14e9772: 396 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 11.88 seconds; test step succeeded and full workflow completion is being verified.
+- [x] Standard CI run 52834226796 on commit a153154619af4ca16cf6a6568efee002a14e9772: 396 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 11.88 seconds; full workflow completed successfully.
 - [~] The registry and journal remain local SQLite stores; there is no replicated membership authority or cross-host atomicity.
 - [~] Append-only triggers protect against ordinary SQL UPDATE/DELETE operations, but a privileged owner of the database file can still alter the file or schema. This is not tamper-proof external audit storage.
 - [~] Existing journal rows receive a migrated accepted_at derived from created_at at second precision; exact millisecond acceptance times exist only for events written after this migration.
