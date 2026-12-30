@@ -773,11 +773,12 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Restore a verified remote generation into a new local BackupGenerationStore using its atomic publication and post-copy verification; remote source remains unchanged.
 - [x] Unit tests cover credentials, conditional conflicts, publication order, failed snapshot/manifest upload, partial-object cleanup, corrupted read-back, corrupted remote snapshot, corrupted manifest, generation mismatch, local restore and SSE metadata.
 - [x] Add MinIO S3-compatible integration workflow using a pinned GHCR mirror image; the original Docker Hub and Quay references failed to pull during CI.
-- [x] Live MinIO run 52723390746: 1 integration test passed in 0.30 seconds; upload, remote read-back, immutable conflict, restore to new local store and real invalid-credential rejection all passed.
-- [x] Standard CI run 52723390818: 333 passed, 3 skipped, 1 warning in 8.63 seconds.
+- [x] Live MinIO run 52723679987: 1 integration test passed in 0.48 seconds; upload, remote read-back, immutable conflict, restore to new local store, real invalid-credential rejection and unreachable-endpoint failure all passed.
+- [x] Standard CI run 52723610266: 335 passed, 3 skipped, 1 warning in 9.25 seconds.
 - [~] MinIO runs on the same GitHub Actions host as the test. This proves S3 API compatibility, not independent-host/off-site recovery or a separate failure domain.
 - [~] Conditional create-only writes prevent accidental overwrite, but do not provide WORM protection against a principal allowed to delete and recreate objects. S3 Object Lock/versioning and least-privilege IAM remain unimplemented.
 - [~] Single-request PutObject is deliberately capped at 5 GiB. Multipart conditional publication is not implemented.
-- [ ] Test remote endpoint outages and interrupted partial uploads against live MinIO.
+- [x] Test remote endpoint unavailable at connection time against MinIO client: fail closed with no local generation published.
+- [~] Snapshot/manifest upload interruption and partial-object cleanup are covered by injected unit failures; a real mid-stream network interruption during live MinIO upload remains open.
 - [ ] Test KMS integration, key rotation/recovery, Object Lock, versioning and least-privilege remote credentials.
 - [ ] Implement remote audit replication and restore from a genuinely independent host or cloud failure domain.
