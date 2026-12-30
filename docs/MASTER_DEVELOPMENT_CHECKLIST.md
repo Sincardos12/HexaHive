@@ -771,7 +771,7 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Refuse overwrite of existing objects; clean up only objects created by the current failed publication and report cleanup failure distinctly.
 - [x] Verify remote manifest HEAD metadata and exact bytes, strict manifest schema/generation ID, snapshot HEAD metadata, and exact snapshot SHA-256 before restore.
 - [x] Restore a verified remote generation into a new local BackupGenerationStore using its atomic publication and post-copy verification; remote source remains unchanged.
-- [x] Unit tests cover credentials, conditional conflicts, publication order, failed snapshot/manifest upload, partial-object cleanup, corrupted read-back, corrupted remote snapshot, corrupted manifest, generation mismatch, local restore and SSE metadata.
+- [x] Unit tests cover credentials, conditional conflicts and concurrent publication races, publication order, failed snapshot/manifest upload, partial-object cleanup, corrupted read-back, corrupted remote snapshot, corrupted manifest, generation mismatch, local restore, SSE metadata, unsafe object keys, and symlink/racing-destination download safety.
 - [x] Add MinIO S3-compatible integration workflow using a pinned GHCR mirror image; the original Docker Hub and Quay references failed to pull during CI.
 - [x] Live MinIO run 52723679987: 1 integration test passed in 0.48 seconds; upload, remote read-back, immutable conflict, restore to new local store, real invalid-credential rejection and unreachable-endpoint failure all passed.
 - [x] Extend the live etcd 3.7.5 pilot to publish a real etcd snapshot to MinIO, restore it into a fresh local backup store, and then run the supervised etcd restore with authenticated exact-byte marker verification; verify the original local generation remains unchanged.
@@ -785,7 +785,7 @@ authority and destination-side atomic fencing for every protected external write
 | 512 KiB | 1,085,472 | 312 ms | 29 ms | 14 ms | 1,118 ms |
 
 - [~] One live observation per size; useful initial evidence only, not a statistically supported RPO/RTO objective or a separate failure-domain recovery guarantee.
-- [x] Standard CI run 52723827262: 335 passed, 3 skipped, 1 warning in 7.53 seconds.
+- [x] Standard CI run 52725351020: 343 passed, 3 skipped, 1 warning in 7.90 seconds.
 - [~] MinIO runs on the same GitHub Actions host as the test. This proves S3 API compatibility, not independent-host/off-site recovery or a separate failure domain.
 - [~] Conditional create-only writes prevent accidental overwrite, but do not provide WORM protection against a principal allowed to delete and recreate objects. S3 Object Lock/versioning and least-privilege IAM remain unimplemented.
 - [~] Single-request PutObject is deliberately capped at 5 GiB. Multipart conditional publication is not implemented.
