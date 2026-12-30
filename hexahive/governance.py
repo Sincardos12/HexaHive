@@ -489,10 +489,11 @@ class GovernanceAuthority:
                 JOIN governance_approvals a ON a.proposal_id=p.proposal_id
                 JOIN governance_approval_receipts r
                   ON r.proposal_id=a.proposal_id AND r.approver_key_id=a.approver_key_id
-                WHERE p.action='GOVERNANCE_POLICY_TRANSITION'
             """).fetchall()
             for legacy_vote in legacy_transition_votes:
                 proposal_data = json.loads(legacy_vote["proposal_json"])
+                if proposal_data.get("action") != "GOVERNANCE_POLICY_TRANSITION":
+                    continue
                 payload = proposal_data.get("payload", {})
                 scope = payload.get("previous_policy_hash")
                 identity = registry.resolve(
