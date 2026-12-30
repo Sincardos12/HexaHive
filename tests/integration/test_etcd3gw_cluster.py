@@ -1,6 +1,7 @@
 """Three-member etcd quorum, leader failover, and recovery integration tests."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -1340,14 +1341,134 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
             command_timeout_seconds=20,
             member_name="hexahive-restore-check",
             peer_url="http://127.0.0.1:12380",
-        ),
-        audit=restore_audit,
+        )
     )
-    restored_path, restored_manifest, restored_verification = restore_adapter.restore(
-        generation, host_restore_dir
+
+    class DockerEtcdProbe:
+        def verify(self, endpoint, *, username, password, marker_key, marker_value, timeout):
+            try:
+                common = [
+                    "docker", "exec", source_container, "etcdctl",
+                    f"--endpoints={endpoint}", f"--user={username}:{password}",
+                    "--dial-timeout=1s", f"--command-timeout={max(1, int(timeout))}s",
+                ]
+                subprocess.run(
+                    common + ["endpoint", "health"],
+                    check=True, capture_output=True, text=True, timeout=max(2, int(timeout) + 1),
+                )
+                result = subprocess.run(
+                    common + ["get", marker_key.decode("utf-8"), "--write-out=json"],
+                    check=True, capture_output=True, text=True, timeout=max(2, int(timeout) + 1),
+                )
+                response = json.loads(result.stdout)
+                values = response.get("kvs", [])
+                if not values or values[0].get("key") != base64.b64encode(marker_key).decode():
+                    return False
+                return base64.b64decode(values[0]["value"], validate=True) == marker_value
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, KeyError):
+                return False
+
+    class DockerEtcdProcess:
+        def __init__(self, pid_file, remote_data_dir):
+            self.pid_file = pid_file
+            self.remote_data_dir = remote_data_dir
+
+        def _pid(self):
+            result = subprocess.run(
+                ["docker", "exec", source_container, "cat", self.pid_file],
+                check=True, capture_output=True, text=True, timeout=5,
+            )
+            return int(result.stdout.strip())
+
+        def poll(self):
+            try:
+                pid = self._pid()
+                result = subprocess.run(
+                    ["docker", "exec", source_container, "sh", "-c",
+                     f'kill -0 {pid} 2>/dev/null && test "$(ps -o stat= -p {pid} | cut -c1)" != Z'],
+                    capture_output=True, text=True, timeout=5,
+                )
+                return None if result.returncode == 0 else 0
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
+                return 0
+
+        def _signal(self, signal_name):
+            pid = self._pid()
+            result = subprocess.run(
+                ["docker", "exec", source_container, "sh", "-c", f"kill -{signal_name} {pid}"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if result.returncode != 0 and self.poll() is None:
+                raise OSError(f"could not send {signal_name} to restored etcd")
+
+        def terminate(self):
+            self._signal("TERM")
+
+        def kill(self):
+            self._signal("KILL")
+
+        def wait(self, timeout):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if self.poll() is not None:
+                    subprocess.run(
+                        ["docker", "exec", source_container, "rm", "-rf",
+                         self.remote_data_dir, self.pid_file],
+                        check=False, capture_output=True, text=True, timeout=5,
+                    )
+                    return 0
+                time.sleep(0.1)
+            raise subprocess.TimeoutExpired("docker-managed-etcd", timeout)
+
+    managed_processes = []
+
+    def start_docker_etcd(command, **kwargs):
+        remote_data_dir = f"/tmp/hexahive-supervised-restore-{uuid.uuid4().hex}"
+        pid_file = f"{remote_data_dir}.pid"
+        host_data_arg = next(arg for arg in command if arg.startswith("--data-dir="))
+        host_data_dir = host_data_arg.split("=", 1)[1]
+        _docker("cp", host_data_dir, f"{source_container}:{remote_data_dir}")
+        translated = [
+            f"--data-dir={remote_data_dir}" if arg == host_data_arg else arg
+            for arg in command
+        ]
+        script = 'echo "$$" > "$1"; shift; exec "$@"'
+        try:
+            _docker("exec", "-d", source_container, "sh", "-c", script,
+                    "restore-supervisor", pid_file, *translated)
+        except Exception:
+            _docker("exec", source_container, "rm", "-rf", remote_data_dir, pid_file)
+            raise
+        process = DockerEtcdProcess(pid_file, remote_data_dir)
+        managed_processes.append(process)
+        return process
+
+    supervisor = EtcdRestoreProcessSupervisor(
+        restore_adapter,
+        RestoreProcessConfig(
+            etcd="etcd",
+            member_name="hexahive-restore-check",
+            client_url="http://127.0.0.1:12379",
+            peer_url="http://127.0.0.1:12380",
+            startup_timeout_seconds=25,
+            health_timeout_seconds=2,
+            shutdown_timeout_seconds=10,
+            extra_args=(
+                "--auth-token=jwt,priv-key=/certs/auth-private.pem,"
+                "pub-key=/certs/auth-public.pem,sign-method=RS256,ttl=10m",
+            ),
+        ),
+        DockerEtcdProbe(),
+        audit=restore_audit,
+        process_factory=start_docker_etcd,
+    )
+    restored_path, restored_manifest, restored_verification = supervisor.restore_and_verify(
+        generation, host_restore_dir, marker_key=key.encode(), marker_value=value.encode()
     )
     assert restored_manifest.generation_id == generation_id
     assert restored_verification.sha256 == manifest.snapshot_sha256
+    assert not restored_path.exists()
+    assert managed_processes and managed_processes[0].poll() is not None
     restore_events = restore_audit.read_events()
     assert [event["event_type"] for event in restore_events] == [
         "restore_started", "restore_completed"
@@ -1355,46 +1476,8 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
     assert restore_events[-1]["generation_id"] == generation_id
     assert restore_events[-1]["snapshot_revision"] == manifest.revision
     assert restore_events[-1]["snapshot_sha256"] == manifest.snapshot_sha256
-
-    # Copy only the isolated restored directory into the disposable member
-    # container so a second etcd process can validate a real read-back.
-    _docker("cp", str(restored_path), f"{source_container}:{restore_dir}")
-    _docker(
-        "exec", "-d", source_container, "etcd",
-        "--name=hexahive-restore-check",
-        f"--data-dir={restore_dir}",
-        "--listen-client-urls=http://127.0.0.1:12379",
-        "--advertise-client-urls=http://127.0.0.1:12379",
-        "--listen-peer-urls=http://127.0.0.1:12380",
-        "--initial-advertise-peer-urls=http://127.0.0.1:12380",
-        "--initial-cluster=hexahive-restore-check=http://127.0.0.1:12380",
-        "--initial-cluster-state=new",
-        "--auth-token=jwt,priv-key=/certs/auth-private.pem,pub-key=/certs/auth-public.pem,sign-method=RS256,ttl=10m",
-    )
-
-    restored_value = None
-    last_error = None
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        try:
-            restored_value = _docker(
-                "exec", source_container, "etcdctl",
-                "--endpoints=http://127.0.0.1:12379",
-                "--user=root:hh-root-ci-password",
-                "--dial-timeout=1s", "--command-timeout=2s",
-                "get", key, "--print-value-only",
-            )
-            break
-        except subprocess.CalledProcessError as exc:
-            last_error = exc
-            time.sleep(0.5)
-
-    assert restored_value is not None, (
-        f"restored etcd did not become readable; last error: {last_error}"
-    )
-    assert restored_value == value, (
-        f"snapshot restore returned unexpected value: {restored_value!r}"
-    )
+    assert restore_events[-1]["elapsed_ms"] >= 0
+    assert (generation / "snapshot.db").read_bytes() == snapshot_bytes
 
     # A truncated copy must be rejected by both snapshot inspection and
     # restore. Keep the original running cluster readable to prove the
