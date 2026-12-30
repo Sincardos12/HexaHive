@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 
@@ -331,3 +332,35 @@ def test_audit_never_contains_injected_credentials(tmp_path):
     audit_content = audit.path.read_text(encoding="utf-8")
     assert "test-access" not in audit_content
     assert "test-secret" not in audit_content
+
+
+
+def test_concurrent_publication_of_same_generation_has_one_winner(tmp_path):
+    generation = make_local_generation(tmp_path)
+    client = FakeS3Client()
+    repository = make_repository(client)
+
+    def publish():
+        try:
+            return repository.publish_generation(generation)
+        except ObjectAlreadyExists:
+            return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: publish(), range(2)))
+
+    assert results.count("remote-generation-001") == 1
+    assert results.count("conflict") == 1
+    assert set(client.objects) == {
+        ("hexahive-test-bucket", "backups/remote-generation-001/snapshot.db"),
+        ("hexahive-test-bucket", "backups/remote-generation-001/manifest.json"),
+    }
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["/absolute/key", "backups/../escape", "backups//empty", "backups/with\\x00nul"],
+)
+def test_s3_object_keys_reject_unsafe_paths(key):
+    with pytest.raises(ValueError, match="object key"):
+        S3ObjectStore._validate_location("hexahive-test-bucket", key)
