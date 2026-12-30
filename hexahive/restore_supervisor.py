@@ -159,6 +159,7 @@ class EtcdRestoreProcessSupervisor:
     @staticmethod
     def _stop(process: subprocess.Popen, timeout: float) -> None:
         if process.poll() is not None:
+            process.wait(timeout=timeout)
             return
         terminate_failed = False
         try:
