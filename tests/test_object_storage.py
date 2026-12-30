@@ -1,0 +1,235 @@
+from __future__ import annotations
+
+import hashlib
+from io import BytesIO
+from pathlib import Path
+
+import pytest
+
+from hexahive.backup_audit import BackupAuditLog
+from hexahive.backup_manifest import BackupManifest, BackupPolicy
+from hexahive.backup_store import BackupGenerationStore
+from hexahive.object_storage import (
+    ObjectAlreadyExists,
+    ObjectStorageError,
+    RemoteBackupRepository,
+    S3ObjectStore,
+)
+
+PAYLOAD = b"immutable remote HexaHive snapshot fixture"
+
+
+class FakeClientError(Exception):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.response = {"Error": {"Code": code}}
+
+
+class FakeS3Client:
+    def __init__(self):
+        self.objects: dict[tuple[str, str], tuple[bytes, dict[str, str], str | None]] = {}
+        self.fail_put_key: str | None = None
+
+    def put_object(self, *, Bucket, Key, Body, Metadata, IfNoneMatch, **kwargs):
+        assert IfNoneMatch == "*"
+        if Key == self.fail_put_key:
+            raise OSError("injected upload interruption")
+        identity = (Bucket, Key)
+        if identity in self.objects:
+            raise FakeClientError("PreconditionFailed")
+        self.objects[identity] = (Body.read(), dict(Metadata), kwargs.get("ServerSideEncryption"))
+
+    def get_object(self, *, Bucket, Key):
+        payload, _, _ = self.objects[(Bucket, Key)]
+        return {"Body": BytesIO(payload)}
+
+    def head_object(self, *, Bucket, Key):
+        payload, metadata, encryption = self.objects[(Bucket, Key)]
+        result = {"ContentLength": len(payload), "Metadata": metadata}
+        if encryption:
+            result["ServerSideEncryption"] = encryption
+        return result
+
+    def delete_object(self, *, Bucket, Key):
+        self.objects.pop((Bucket, Key), None)
+
+
+def make_manifest(payload: bytes = PAYLOAD, generation_id: str = "remote-generation-001"):
+    return BackupManifest(
+        schema_version=1,
+        generation_id=generation_id,
+        created_at="2026-12-30T06:16:00Z",
+        etcd_version="3.7.5",
+        environment="test",
+        snapshot_file="snapshot.db",
+        snapshot_size_bytes=len(payload),
+        snapshot_sha256=hashlib.sha256(payload).hexdigest(),
+        revision=17,
+        total_key=3,
+        total_size_bytes=len(payload),
+    )
+
+
+def make_local_generation(tmp_path: Path):
+    root = tmp_path / "source-store"
+    store = BackupGenerationStore(root, BackupPolicy(60, 3, 1024 * 1024))
+    source = tmp_path / "source.db"
+    source.write_bytes(PAYLOAD)
+    return store.publish(source, make_manifest())
+
+
+def make_repository(client: FakeS3Client, *, audit=None):
+    return RemoteBackupRepository(
+        S3ObjectStore(client),
+        bucket="hexahive-test-bucket",
+        prefix="backups",
+        max_snapshot_bytes=1024 * 1024,
+        audit=audit,
+    )
+
+
+def test_s3_credentials_are_injected_and_not_retained():
+    captured = {}
+
+    def factory(**kwargs):
+        captured.update(kwargs)
+        return FakeS3Client()
+
+    adapter = S3ObjectStore.from_credentials(
+        endpoint_url="http://127.0.0.1:9000",
+        region_name="us-east-1",
+        credential_provider=lambda: {
+            "aws_access_key_id": "test-access",
+            "aws_secret_access_key": "test-secret",
+        },
+        server_side_encryption="AES256",
+        client_factory=factory,
+    )
+
+    assert isinstance(adapter, S3ObjectStore)
+    assert captured["aws_access_key_id"] == "test-access"
+    assert captured["aws_secret_access_key"] == "test-secret"
+    assert not hasattr(adapter, "credentials")
+
+
+def test_s3_credentials_reject_unknown_fields():
+    with pytest.raises(ValueError, match="unsupported fields"):
+        S3ObjectStore.from_credentials(
+            endpoint_url=None,
+            region_name="us-east-1",
+            credential_provider=lambda: {"password": "do-not-accept"},
+            client_factory=lambda **kwargs: FakeS3Client(),
+        )
+
+
+def test_remote_publication_uploads_snapshot_before_manifest_and_reads_back(tmp_path):
+    generation = make_local_generation(tmp_path)
+    client = FakeS3Client()
+    audit = BackupAuditLog(tmp_path / "audit.jsonl")
+    repository = make_repository(client, audit=audit)
+
+    result = repository.publish_generation(generation)
+
+    assert result == "remote-generation-001"
+    assert ("hexahive-test-bucket", "backups/remote-generation-001/snapshot.db") in client.objects
+    assert ("hexahive-test-bucket", "backups/remote-generation-001/manifest.json") in client.objects
+    assert [event["event_type"] for event in audit.read_events()] == [
+        "backup_started", "backup_completed"
+    ]
+
+
+def test_remote_generation_is_immutable_and_existing_data_is_preserved(tmp_path):
+    generation = make_local_generation(tmp_path)
+    client = FakeS3Client()
+    repository = make_repository(client)
+    repository.publish_generation(generation)
+    original = dict(client.objects)
+
+    with pytest.raises(ObjectAlreadyExists):
+        repository.publish_generation(generation)
+
+    assert client.objects == original
+
+
+def test_manifest_is_not_published_when_snapshot_upload_fails(tmp_path):
+    generation = make_local_generation(tmp_path)
+    client = FakeS3Client()
+    client.fail_put_key = "backups/remote-generation-001/snapshot.db"
+    repository = make_repository(client)
+
+    with pytest.raises(ObjectStorageError, match="upload failed"):
+        repository.publish_generation(generation)
+
+    assert client.objects == {}
+
+
+def test_partial_snapshot_is_removed_when_manifest_upload_fails(tmp_path):
+    generation = make_local_generation(tmp_path)
+    client = FakeS3Client()
+    client.fail_put_key = "backups/remote-generation-001/manifest.json"
+    repository = make_repository(client)
+
+    with pytest.raises(ObjectStorageError, match="upload failed"):
+        repository.publish_generation(generation)
+
+    assert client.objects == {}
+
+
+def test_remote_restore_verifies_and_publishes_to_new_local_store(tmp_path):
+    generation = make_local_generation(tmp_path)
+    client = FakeS3Client()
+    source_repository = make_repository(client)
+    source_repository.publish_generation(generation)
+    audit = BackupAuditLog(tmp_path / "restore-audit.jsonl")
+    destination = BackupGenerationStore(
+        tmp_path / "independent-local-store",
+        BackupPolicy(60, 3, 1024 * 1024),
+    )
+
+    restored = make_repository(client, audit=audit).restore_generation(
+        "remote-generation-001", destination
+    )
+
+    assert restored == destination.generations_dir / "remote-generation-001"
+    assert (restored / "snapshot.db").read_bytes() == PAYLOAD
+    assert [event["event_type"] for event in audit.read_events()] == [
+        "restore_started", "restore_completed"
+    ]
+
+
+def test_corrupt_remote_snapshot_is_rejected_without_local_publication(tmp_path):
+    generation = make_local_generation(tmp_path)
+    client = FakeS3Client()
+    repository = make_repository(client)
+    repository.publish_generation(generation)
+    key = ("hexahive-test-bucket", "backups/remote-generation-001/snapshot.db")
+    client.objects[key] = (b"tampered remote bytes", client.objects[key][1], None)
+    destination = BackupGenerationStore(
+        tmp_path / "empty-destination",
+        BackupPolicy(60, 3, 1024 * 1024),
+    )
+
+    with pytest.raises(Exception):
+        repository.restore_generation("remote-generation-001", destination)
+
+    assert list(destination.generations_dir.glob("*")) == []
+
+
+def test_remote_manifest_generation_mismatch_is_rejected(tmp_path):
+    generation = make_local_generation(tmp_path)
+    client = FakeS3Client()
+    repository = make_repository(client)
+    repository.publish_generation(generation)
+    key = ("hexahive-test-bucket", "backups/remote-generation-001/manifest.json")
+    original, metadata, encryption = client.objects[key]
+    wrong = make_manifest(generation_id="different-generation").to_json().encode()
+    client.objects[key] = (wrong, metadata, encryption)
+    destination = BackupGenerationStore(
+        tmp_path / "empty-destination",
+        BackupPolicy(60, 3, 1024 * 1024),
+    )
+
+    with pytest.raises(ObjectStorageError, match="generation ID"):
+        repository.restore_generation("remote-generation-001", destination)
+
+    assert list(destination.generations_dir.glob("*")) == []
