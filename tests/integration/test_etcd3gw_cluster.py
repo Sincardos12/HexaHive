@@ -1694,7 +1694,7 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config,
             "restore_started", "restore_failed"
         ]
         assert managed_processes[-1].poll() is not None
-            assert (original_generation / "snapshot.db").read_bytes() == snapshot_bytes
+        assert (original_generation / "snapshot.db").read_bytes() == snapshot_bytes
         assert (generation / "snapshot.db").read_bytes() == snapshot_bytes
 
     # Keep the live failure injections to one (largest) snapshot cycle.
