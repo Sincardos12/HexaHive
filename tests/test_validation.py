@@ -100,3 +100,56 @@ def test_registry_rejects_non_set_roles():
     registry = ValidatorRegistry()
     with pytest.raises(ValueError, match="roles must be"):
         registry.register("validator-1", private_key.public_key(), roles=["validator"])
+
+
+def test_policy_bound_vote_schema_v2_verifies_epoch_and_policy_hash():
+    private_key = Ed25519PrivateKey.generate()
+    registry = ValidatorRegistry()
+    key_id = registry.register("validator-v2", private_key.public_key())
+    policy_hash = "c" * 64
+    vote = sign_vote(
+        private_key, network_id="testnet", transaction_id="tx-123",
+        payload_hash="a" * 64, round_id="round-7", validator_key_id=key_id,
+        decision="ACCEPT", reason_codes=["SCHEMA_VALID"],
+        state_version="state-12", issued_at=1000, epoch=4,
+        policy_hash=policy_hash,
+    )
+    assert vote["schema_version"] == 2
+    assert verify_vote(
+        vote, registry, expected_network_id="testnet",
+        expected_epoch=4, expected_policy_hash=policy_hash,
+    ).validator_id == "validator-v2"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("epoch", 5),
+    ("policy_hash", "d" * 64),
+    ("round_id", "round-other"),
+])
+def test_policy_bound_vote_rejects_tampered_signed_fields(field, value):
+    private_key = Ed25519PrivateKey.generate()
+    registry = ValidatorRegistry()
+    key_id = registry.register("validator-v2", private_key.public_key())
+    vote = sign_vote(
+        private_key, network_id="testnet", transaction_id="tx-123",
+        payload_hash="a" * 64, round_id="round-7", validator_key_id=key_id,
+        decision="ACCEPT", reason_codes=[], state_version="state-12",
+        issued_at=1000, epoch=4, policy_hash="c" * 64,
+    )
+    changed = copy.deepcopy(vote)
+    changed[field] = value
+    with pytest.raises(VoteError):
+        verify_vote(
+            changed, registry, expected_network_id="testnet",
+            expected_epoch=4, expected_policy_hash="c" * 64,
+        )
+
+
+def test_legacy_vote_remains_verifiable_but_not_policy_acceptable():
+    _, registry, vote = setup_vote()
+    assert verify_vote(vote, registry, expected_network_id="testnet")
+    with pytest.raises(VoteError, match="Legacy vote schema 1"):
+        verify_vote(
+            vote, registry, expected_network_id="testnet",
+            expected_epoch=0, expected_policy_hash="c" * 64,
+        )

@@ -19,24 +19,25 @@ def setup(tmp_path):
     return registry, members, policy, journal
 
 
-def make_vote(private, key_id, decision="ACCEPT", transaction_id="tx-1"):
+def make_vote(private, key_id, decision="ACCEPT", transaction_id="tx-1", *, policy_hash):
     return sign_vote(private, network_id="testnet", transaction_id=transaction_id,
         payload_hash="a" * 64, round_id="round-1", validator_key_id=key_id,
-        decision=decision, reason_codes=[], state_version="state-1", issued_at=10)
+        decision=decision, reason_codes=[], state_version="state-1", issued_at=10,
+        epoch=0, policy_hash=policy_hash)
 
 
 def test_service_verifies_and_reaches_provisional_quorum(tmp_path):
     registry, members, policy, journal = setup(tmp_path)
     service = ValidationService(policy, registry, journal)
-    assert service.submit(make_vote(*members[0])) == "RECORDED"
-    assert service.submit(make_vote(*members[1])) == "RECORDED"
+    assert service.submit(make_vote(*members[0], policy_hash=policy.policy_hash)) == "RECORDED"
+    assert service.submit(make_vote(*members[1], policy_hash=policy.policy_hash)) == "RECORDED"
     assert service.result().status == "QUORUM_ACCEPT"
 
 
 def test_invalid_signature_is_never_journaled(tmp_path):
     registry, members, policy, journal = setup(tmp_path)
     service = ValidationService(policy, registry, journal)
-    vote = make_vote(*members[0])
+    vote = make_vote(*members[0], policy_hash=policy.policy_hash)
     vote["decision"] = "REJECT"
     with pytest.raises(VoteError, match="signature"):
         service.submit(vote)
@@ -48,23 +49,23 @@ def test_revoked_key_is_never_journaled(tmp_path):
     registry.revoke(members[0][1])
     service = ValidationService(policy, registry, journal)
     with pytest.raises(VoteError, match="revoked"):
-        service.submit(make_vote(*members[0]))
+        service.submit(make_vote(*members[0], policy_hash=policy.policy_hash))
     assert journal.events("testnet", "round-1") == []
 
 
 def test_conflicting_transaction_binding_is_rejected(tmp_path):
     registry, members, policy, journal = setup(tmp_path)
     service = ValidationService(policy, registry, journal)
-    service.submit(make_vote(*members[0]))
+    service.submit(make_vote(*members[0], policy_hash=policy.policy_hash))
     with pytest.raises(VoteError, match="transaction binding"):
-        service.submit(make_vote(*members[1], transaction_id="tx-other"))
+        service.submit(make_vote(*members[1], transaction_id="tx-other", policy_hash=policy.policy_hash))
     assert len(journal.events("testnet", "round-1")) == 1
 
 
 def test_restart_replays_verified_votes_and_equivocation(tmp_path):
     registry, members, policy, journal = setup(tmp_path)
-    first = make_vote(*members[0], "ACCEPT")
-    second = make_vote(*members[0], "REJECT")
+    first = make_vote(*members[0], "ACCEPT", policy_hash=policy.policy_hash)
+    second = make_vote(*members[0], "REJECT", policy_hash=policy.policy_hash)
     service = ValidationService(policy, registry, journal)
     assert service.submit(first) == "RECORDED"
     assert service.submit(second) == "EQUIVOCATION"
@@ -75,7 +76,7 @@ def test_restart_replays_verified_votes_and_equivocation(tmp_path):
 
 def test_duplicate_retry_survives_restart(tmp_path):
     registry, members, policy, journal = setup(tmp_path)
-    vote = make_vote(*members[0])
+    vote = make_vote(*members[0], policy_hash=policy.policy_hash)
     service = ValidationService(policy, registry, journal)
     assert service.submit(vote) == "RECORDED"
     assert service.submit(vote) == "DUPLICATE"
@@ -88,7 +89,7 @@ def test_concurrent_submissions_keep_journal_and_round_state_consistent(tmp_path
 
     registry, members, policy, journal = setup(tmp_path)
     service = ValidationService(policy, registry, journal)
-    votes = [make_vote(*member) for member in members]
+    votes = [make_vote(*member, policy_hash=policy.policy_hash) for member in members]
     with ThreadPoolExecutor(max_workers=3) as pool:
         outcomes = list(pool.map(service.submit, votes))
 
@@ -100,7 +101,7 @@ def test_concurrent_submissions_keep_journal_and_round_state_consistent(tmp_path
 def test_journal_commit_followed_by_round_apply_failure_rebuilds_consistent_state(tmp_path, monkeypatch):
     registry, members, policy, journal = setup(tmp_path)
     service = ValidationService(policy, registry, journal)
-    vote = make_vote(*members[0])
+    vote = make_vote(*members[0], policy_hash=policy.policy_hash)
     original_submit = service.round.submit
     calls = {"count": 0}
 
@@ -123,9 +124,9 @@ def test_journal_commit_followed_by_round_apply_failure_rebuilds_consistent_stat
 def test_replay_preserves_quorum_and_equivocation_after_restart(tmp_path):
     registry, members, policy, journal = setup(tmp_path)
     service = ValidationService(policy, registry, journal)
-    service.submit(make_vote(*members[0], "ACCEPT"))
-    service.submit(make_vote(*members[0], "REJECT"))
-    service.submit(make_vote(*members[1], "ACCEPT"))
+    service.submit(make_vote(*members[0], "ACCEPT", policy_hash=policy.policy_hash))
+    service.submit(make_vote(*members[0], "REJECT", policy_hash=policy.policy_hash))
+    service.submit(make_vote(*members[1], "ACCEPT", policy_hash=policy.policy_hash))
     restarted = ValidationService(policy, registry, journal)
     result = restarted.result()
     assert result.status == "CONFLICT"
@@ -153,3 +154,55 @@ def test_service_restart_rejects_changed_membership_for_same_round(tmp_path):
     )
     with pytest.raises(ValueError, match="immutable"):
         ValidationService(changed, registry, journal)
+
+
+def test_service_rejects_vote_bound_to_another_policy(tmp_path):
+    registry, members, policy, journal = setup(tmp_path)
+    service = ValidationService(policy, registry, journal)
+    vote = make_vote(*members[0], policy_hash="f" * 64)
+    with pytest.raises(VoteError, match="different round policy"):
+        service.submit(vote)
+    assert journal.events("testnet", "round-1") == []
+
+
+def test_service_rejects_vote_from_another_epoch(tmp_path):
+    registry, members, policy, journal = setup(tmp_path)
+    service = ValidationService(policy, registry, journal)
+    vote = sign_vote(
+        members[0][0], network_id="testnet", transaction_id="tx-1",
+        payload_hash="a" * 64, round_id="round-1",
+        validator_key_id=members[0][1], decision="ACCEPT",
+        reason_codes=[], state_version="state-1", issued_at=10,
+        epoch=1, policy_hash=policy.policy_hash,
+    )
+    with pytest.raises(VoteError, match="different policy epoch"):
+        service.submit(vote)
+    assert journal.events("testnet", "round-1") == []
+
+
+def test_service_refuses_legacy_schema_one_evidence_during_replay(tmp_path):
+    registry, members, policy, journal = setup(tmp_path)
+    legacy = sign_vote(
+        members[0][0], network_id="testnet", transaction_id="tx-1",
+        payload_hash="a" * 64, round_id="round-1",
+        validator_key_id=members[0][1], decision="ACCEPT",
+        reason_codes=[], state_version="state-1", issued_at=10,
+    )
+    assert journal.record(legacy, registry, expected_network_id="testnet") == "RECORDED"
+    with pytest.raises(VoteError, match="Legacy vote schema 1"):
+        ValidationService(policy, registry, journal)
+
+
+def test_service_rejects_policy_bound_vote_for_another_round(tmp_path):
+    registry, members, policy, journal = setup(tmp_path)
+    service = ValidationService(policy, registry, journal)
+    vote = sign_vote(
+        members[0][0], network_id="testnet", transaction_id="tx-1",
+        payload_hash="a" * 64, round_id="round-other",
+        validator_key_id=members[0][1], decision="ACCEPT",
+        reason_codes=[], state_version="state-1", issued_at=10,
+        epoch=policy.epoch, policy_hash=policy.policy_hash,
+    )
+    with pytest.raises(VoteError, match="different round"):
+        service.submit(vote)
+    assert journal.events("testnet", "round-1") == []

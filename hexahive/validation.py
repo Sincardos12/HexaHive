@@ -15,7 +15,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
-VOTE_DOMAIN = b"HexaHive:ValidationVote:v1\x00"
+VOTE_DOMAIN_V1 = b"HexaHive:ValidationVote:v1\x00"
+VOTE_DOMAIN_V2 = b"HexaHive:ValidationVote:v2\x00"
+VOTE_DOMAIN = VOTE_DOMAIN_V1
 _B64URL_64 = re.compile(r"^[A-Za-z0-9_-]{86}$")
 _HEX_64 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -86,7 +88,14 @@ class ValidatorRegistry:
 
 def _vote_body(vote: dict[str, Any]) -> bytes:
     try:
-        return VOTE_DOMAIN + rfc8785.dumps(
+        version = vote.get("schema_version")
+        if version == 1:
+            domain = VOTE_DOMAIN_V1
+        elif version == 2:
+            domain = VOTE_DOMAIN_V2
+        else:
+            raise VoteError("Unsupported vote schema version")
+        return domain + rfc8785.dumps(
             {key: value for key, value in vote.items() if key != "signature"}
         )
     except (rfc8785.CanonicalizationError, TypeError, ValueError) as exc:
@@ -105,10 +114,15 @@ def sign_vote(
     reason_codes: list[str],
     state_version: str,
     issued_at: int,
+    epoch: int | None = None,
+    policy_hash: str | None = None,
 ) -> dict[str, Any]:
-    """Create a signed, transaction- and round-bound validation vote."""
+    """Create a legacy v1 vote or a policy-bound v2 vote."""
+    if (epoch is None) != (policy_hash is None):
+        raise ValueError("epoch and policy_hash must be supplied together")
+    schema_version = 2 if epoch is not None else 1
     vote: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": schema_version,
         "network_id": network_id,
         "transaction_id": transaction_id,
         "payload_hash": payload_hash,
@@ -120,6 +134,9 @@ def sign_vote(
         "issued_at": issued_at,
         "signature": "",
     }
+    if schema_version == 2:
+        vote["epoch"] = epoch
+        vote["policy_hash"] = policy_hash
     vote["signature"] = base64.urlsafe_b64encode(
         private_key.sign(_vote_body(vote))
     ).decode("ascii").rstrip("=")
@@ -131,16 +148,33 @@ def verify_vote(
     registry: ValidatorRegistry,
     *,
     expected_network_id: str,
+    expected_epoch: int | None = None,
+    expected_policy_hash: str | None = None,
 ) -> ValidatorIdentity:
-    required = {
+    if (expected_epoch is None) != (expected_policy_hash is None):
+        raise ValueError("expected_epoch and expected_policy_hash must be supplied together")
+    base_fields = {
         "schema_version", "network_id", "transaction_id", "payload_hash",
         "round_id", "validator_key_id", "decision", "reason_codes",
         "state_version", "issued_at", "signature",
     }
-    if set(vote) != required:
-        raise VoteError("Vote fields do not match schema version 1")
-    if type(vote["schema_version"]) is not int or vote["schema_version"] != 1:
+    version = vote.get("schema_version") if isinstance(vote, dict) else None
+    if type(version) is not int or version not in {1, 2}:
         raise VoteError("Unsupported vote schema version")
+    required = base_fields if version == 1 else base_fields | {"epoch", "policy_hash"}
+    if set(vote) != required:
+        raise VoteError(f"Vote fields do not match schema version {version}")
+    if version == 1 and expected_epoch is not None:
+        raise VoteError("Legacy vote schema 1 is not accepted for policy-bound validation")
+    if version == 2:
+        if type(vote["epoch"]) is not int or vote["epoch"] < 0:
+            raise VoteError("Invalid vote epoch")
+        if not isinstance(vote["policy_hash"], str) or not _HEX_64.fullmatch(vote["policy_hash"]):
+            raise VoteError("Invalid policy hash")
+        if expected_epoch is not None and vote["epoch"] != expected_epoch:
+            raise VoteError("Vote belongs to a different policy epoch")
+        if expected_policy_hash is not None and vote["policy_hash"] != expected_policy_hash:
+            raise VoteError("Vote is bound to a different round policy")
     if vote["network_id"] != expected_network_id:
         raise VoteError("Vote targets a different network")
     for field in ("transaction_id", "round_id", "state_version"):

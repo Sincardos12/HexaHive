@@ -35,7 +35,11 @@ class ValidationService:
 
     def _check_policy(self, vote: dict[str, Any]) -> None:
         identity = verify_vote(
-            vote, self.registry, expected_network_id=self.policy.network_id
+            vote,
+            self.registry,
+            expected_network_id=self.policy.network_id,
+            expected_epoch=self.policy.epoch,
+            expected_policy_hash=self.policy_hash,
         )
         key_id = vote["validator_key_id"]
         if key_id not in self.policy.eligible_validator_keys:
