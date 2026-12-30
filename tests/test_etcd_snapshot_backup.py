@@ -49,6 +49,9 @@ def test_snapshot_is_authenticated_verified_and_published(tmp_path):
 
     def runner(command, **kwargs):
         assert kwargs["env"]["ETCDCTL_USER"] == "backup-user:secret-password"
+        assert "PATH" in kwargs["env"]
+        assert set(kwargs["env"]) == {"PATH", "ETCDCTL_USER"}
+        assert all("secret-password" not in str(argument) for argument in command)
         assert kwargs["timeout"] == 3
         if command[0] == "etcdctl":
             Path(command[-1]).write_bytes(payload)
@@ -137,3 +140,27 @@ def test_failed_capture_does_not_overwrite_existing_generation(tmp_path):
         adapter.create(generation_id="stable")
     assert (first / "snapshot.db").read_bytes() == before
     assert len(list(store.generations_dir.iterdir())) == 1
+
+
+
+def test_snapshot_credentials_reject_ambiguous_username():
+    with pytest.raises(ValueError, match="without ':'"):
+        SnapshotCredentials("user:name", "password")
+
+
+def test_snapshot_config_rejects_non_integer_timeout(tmp_path):
+    ca = tmp_path / "ca.pem"
+    cert = tmp_path / "client.pem"
+    key = tmp_path / "client-key.pem"
+    for path in (ca, cert, key):
+        path.write_text("test fixture", encoding="utf-8")
+    with pytest.raises(ValueError, match="positive integer"):
+        EtcdSnapshotConfig(
+            endpoint="https://127.0.0.1:2379",
+            ca_file=ca,
+            client_cert_file=cert,
+            client_key_file=key,
+            etcd_version="3.7.5",
+            environment="ci",
+            command_timeout_seconds=1.5,
+        )
