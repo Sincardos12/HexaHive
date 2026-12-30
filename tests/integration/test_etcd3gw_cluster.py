@@ -1333,19 +1333,28 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
     )
     generation = backup_store.publish(host_snapshot, manifest)
     host_restore_dir = tmp_path / "isolated-restored-data"
+    restore_audit = BackupAuditLog(tmp_path / "restore-pilot-audit.jsonl")
     restore_adapter = EtcdSnapshotRestore(
         SnapshotRestoreConfig(
             etcdutl=os.environ["ETCD_PILOT_ETCDUTL"],
             command_timeout_seconds=20,
             member_name="hexahive-restore-check",
             peer_url="http://127.0.0.1:12380",
-        )
+        ),
+        audit=restore_audit,
     )
     restored_path, restored_manifest, restored_verification = restore_adapter.restore(
         generation, host_restore_dir
     )
     assert restored_manifest.generation_id == generation_id
     assert restored_verification.sha256 == manifest.snapshot_sha256
+    restore_events = restore_audit.read_events()
+    assert [event["event_type"] for event in restore_events] == [
+        "restore_started", "restore_completed"
+    ]
+    assert restore_events[-1]["generation_id"] == generation_id
+    assert restore_events[-1]["snapshot_revision"] == manifest.revision
+    assert restore_events[-1]["snapshot_sha256"] == manifest.snapshot_sha256
 
     # Copy only the isolated restored directory into the disposable member
     # container so a second etcd process can validate a real read-back.
