@@ -1436,6 +1436,17 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
         try:
             _docker("exec", "-d", source_container, "sh", "-c", script,
                     "restore-supervisor", pid_file, *translated)
+            pid_deadline = time.monotonic() + 5
+            while time.monotonic() < pid_deadline:
+                pid_result = subprocess.run(
+                    ["docker", "exec", source_container, "test", "-s", pid_file],
+                    capture_output=True, text=True, timeout=3,
+                )
+                if pid_result.returncode == 0:
+                    break
+                time.sleep(0.05)
+            else:
+                raise RuntimeError("detached etcd process did not publish its PID file")
         except Exception:
             _docker("exec", source_container, "rm", "-rf", remote_data_dir, pid_file)
             raise
