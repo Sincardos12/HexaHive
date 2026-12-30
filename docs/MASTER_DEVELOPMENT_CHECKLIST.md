@@ -1007,3 +1007,17 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Add fail-closed and replay tests for direct policy binding, changed quorum, changed round, restart, legacy migration, and immutable policy rows.
 - [x] Standard CI run 52839344119 includes these tests: 438 passed, 5 skipped, 1 existing warning; full workflow succeeded.
 - [~] Governance-required mode remains explicit configuration; the default development constructors remain permissive. Production bootstrap must enable the shared authority on ValidatorRegistry, IdentityDirectory, MembershipLedger, and VoteJournal before exposing mutation APIs.
+
+### Membership fencing and command-journal bypass closure — 2026-12-30
+
+- [x] Disable direct `mark_ready` transitions in governance-required mode; READY now requires the pinned configured destination barrier.
+- [x] Disable direct `commit` in governance-required mode; final activation must use the fenced dispatcher or trusted command-journal projection.
+- [x] Pin the trusted fencing barrier and dispatcher instances; reject alternate barrier/dispatcher objects in the governance-required path.
+- [x] Require the fenced dispatcher to read back the exact command, event ID, epoch, coordinator identity, and payload before applying a commit.
+- [x] Bind MembershipProjectionConsumer to its command journal and require projected events to exactly match the trusted journal record.
+- [x] Reject fabricated projection events, missing trusted command sources, and altered journal payloads.
+- [x] Reorder commit flow so the actual fencing barrier establishes READY before the commit eligibility check.
+- [x] Add tests for direct READY/commit bypass, alternate barrier, dispatcher read-back, trusted projection source, and forged event rejection.
+- [x] Standard CI run 52840135319 on commit ba6522487fa9dc5600a64d2633161530ad31f8bb: 439 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 8.75 seconds; full workflow succeeded.
+- [~] The trusted barrier, dispatcher and command-store instances must be wired by the deployment bootstrap. Governance-required construction without those dependencies fails closed at the affected operation.
+- [~] The command journal is still a local SQLite-backed coordination prototype; read-back is not proof of replicated multi-host consensus.
