@@ -9,6 +9,10 @@ on:
       - "scripts/run_etcd_cluster_pilot.sh"
       - "tests/integration/test_etcd3gw_compatibility.py"
       - "tests/integration/test_etcd3gw_cluster.py"
+      - "hexahive/etcd_snapshot_backup.py"
+      - "hexahive/backup_manifest.py"
+      - "hexahive/backup_store.py"
+      - "tests/test_etcd_snapshot_backup.py"
   workflow_dispatch:
 
 permissions:
