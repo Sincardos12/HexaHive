@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 import os
+import platform
 import re
 import secrets
 import sys
@@ -162,6 +163,7 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
         "marker_key_b64": base64.b64encode(marker_key).decode("ascii"),
         "marker_value_b64": base64.b64encode(marker_value).decode("ascii"),
         "created_at": manifest.created_at,
+        "backup_runner_fingerprint": hashlib.sha256(platform.node().encode("utf-8")).hexdigest(),
     }
     _write_metadata(metadata_path, metadata)
     return {"generation_id": generation, "snapshot_size_bytes": len(payload), "snapshot_sha256": digest}
@@ -176,6 +178,12 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
         raise OffhostProbeError("metadata prefix does not match configured prefix")
     marker_key = base64.b64decode(metadata["marker_key_b64"], validate=True)
     marker_value = base64.b64decode(metadata["marker_value_b64"], validate=True)
+    backup_fingerprint = metadata.get("backup_runner_fingerprint")
+    if not isinstance(backup_fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", backup_fingerprint):
+        raise OffhostProbeError("backup runner fingerprint is invalid")
+    restore_fingerprint = hashlib.sha256(platform.node().encode("utf-8")).hexdigest()
+    if restore_fingerprint == backup_fingerprint:
+        raise OffhostProbeError("backup and restore jobs appear to use the same runner host")
 
     audit = BackupAuditLog(work_dir / "restore-audit.jsonl")
     repository = _repository(prefix=metadata["prefix"], audit=audit)
@@ -204,7 +212,8 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
         "snapshot_sha256": hashlib.sha256(payload).hexdigest(),
         "marker_bytes_verified": True,
         "remote_download_verify_publish_and_readback_ms": elapsed_ms,
-        "recovery_runner": os.environ.get("RUNNER_NAME", "unknown"),
+        "backup_runner_fingerprint": backup_fingerprint,
+        "recovery_runner_fingerprint": restore_fingerprint,
     }
 
 
