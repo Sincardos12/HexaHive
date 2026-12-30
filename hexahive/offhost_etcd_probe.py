@@ -10,6 +10,7 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import os
 import platform
 import secrets
@@ -44,7 +45,8 @@ from .restore_supervisor import (
 
 
 ETCD_VERSION = "3.7.5"
-SOURCE_ENDPOINT = "https://127.0.0.1:2379"
+SOURCE_ENDPOINT = "https://127.0.0.1:2379"  # mTLS JSON gateway
+SOURCE_GRPC_ENDPOINT = "https://127.0.0.1:2378"  # mTLS native gRPC
 ROOT_USER = "root"
 APP_USER = "hexahive"
 
@@ -235,7 +237,7 @@ def _read_metadata(path: Path) -> dict[str, Any]:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise OffhostEtcdProbeError("recovery metadata is missing or malformed") from exc
-    if not isinstance(raw, dict) or raw.get("schema_version") != 2:
+    if not isinstance(raw, dict) or raw.get("schema_version") != 3:
         raise OffhostEtcdProbeError("recovery metadata schema is unsupported")
     generation = raw.get("generation_id")
     prefix = raw.get("prefix")
@@ -264,11 +266,19 @@ def _read_metadata(path: Path) -> dict[str, Any]:
     if isinstance(source_latest_revision, bool) or not isinstance(source_latest_revision, int) or source_latest_revision <= revision:
         raise OffhostEtcdProbeError("source latest revision must be newer than the snapshot")
     try:
+        capture_started_at = datetime.fromisoformat(str(raw["snapshot_capture_started_at"]).replace("Z", "+00:00"))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise OffhostEtcdProbeError("snapshot capture start timestamp is invalid") from exc
+    if capture_started_at.tzinfo is None or capture_started_at.utcoffset() != timezone.utc.utcoffset(capture_started_at):
+        raise OffhostEtcdProbeError("snapshot capture start timestamp must be UTC")
+    try:
         post_snapshot_at = datetime.fromisoformat(str(raw["post_snapshot_written_at"]).replace("Z", "+00:00"))
     except (KeyError, TypeError, ValueError) as exc:
         raise OffhostEtcdProbeError("post-snapshot marker timestamp is invalid") from exc
     if post_snapshot_at.tzinfo is None or post_snapshot_at.utcoffset() != timezone.utc.utcoffset(post_snapshot_at):
         raise OffhostEtcdProbeError("post-snapshot marker timestamp must be UTC")
+    if post_snapshot_at <= capture_started_at:
+        raise OffhostEtcdProbeError("post-snapshot marker timestamp must follow snapshot capture start")
     try:
         post_snapshot_key = base64.b64decode(raw["post_snapshot_key_b64"], validate=True)
     except (KeyError, TypeError, ValueError) as exc:
@@ -314,6 +324,85 @@ def _wait_for_etcd(process: subprocess.Popen, *, endpoint: str, ca: Path, cert: 
     raise OffhostEtcdProbeError(f"source etcd health check timed out ({last_error})")
 
 
+
+def _conservative_rpo_ms(capture_started_at: datetime, post_snapshot_written_at: datetime) -> int:
+    """Measure an upper bound from before snapshot capture to post-snapshot commit."""
+    if capture_started_at.tzinfo is None or post_snapshot_written_at.tzinfo is None:
+        raise OffhostEtcdProbeError("RPO timestamps must be timezone-aware")
+    if capture_started_at.utcoffset() != timezone.utc.utcoffset(capture_started_at) or post_snapshot_written_at.utcoffset() != timezone.utc.utcoffset(post_snapshot_written_at):
+        raise OffhostEtcdProbeError("RPO timestamps must use UTC")
+    elapsed = (post_snapshot_written_at - capture_started_at).total_seconds()
+    if elapsed <= 0:
+        raise OffhostEtcdProbeError("post-snapshot marker must follow snapshot capture start")
+    return max(1, math.ceil(elapsed * 1000))
+
+
+def _start_source_gateway(directory: Path, server_cert: Path, server_key: Path, ca: Path) -> subprocess.Popen:
+    """Start mTLS JSON and native-gRPC proxies to the loopback etcd listener."""
+    nginx = _binary("NGINX_BINARY", "nginx")
+    prefix = directory / "nginx-prefix"
+    prefix.mkdir(mode=0o700, parents=True, exist_ok=True)
+    config = directory / "nginx.conf"
+    config.write_text("\n".join([
+        "daemon off;",
+        f"pid {prefix / 'nginx.pid'};",
+        f"error_log {prefix / 'error.log'};",
+        "events {}",
+        "http {",
+        "  access_log off;",
+        "  server {",
+        "    listen 127.0.0.1:2379 ssl;",
+        "    server_name localhost;",
+        f"    ssl_certificate {server_cert};",
+        f"    ssl_certificate_key {server_key};",
+        f"    ssl_client_certificate {ca};",
+        "    ssl_verify_client on;",
+        "    ssl_verify_depth 2;",
+        "    ssl_protocols TLSv1.2 TLSv1.3;",
+        "    client_max_body_size 1m;",
+        "    location / {",
+        "      proxy_pass http://127.0.0.1:12379;",
+        "      proxy_http_version 1.1;",
+        "      proxy_set_header Host $host;",
+        "    }",
+        "  }",
+        "  server {",
+        "    listen 127.0.0.1:2378 ssl http2;",
+        "    server_name localhost;",
+        f"    ssl_certificate {server_cert};",
+        f"    ssl_certificate_key {server_key};",
+        f"    ssl_client_certificate {ca};",
+        "    ssl_verify_client on;",
+        "    ssl_verify_depth 2;",
+        "    ssl_protocols TLSv1.2 TLSv1.3;",
+        "    location / {",
+        "      grpc_pass grpc://127.0.0.1:12379;",
+        "      grpc_set_header Host $host;",
+        "    }",
+        "  }",
+        "}",
+        "",
+    ]), encoding="utf-8")
+    process = subprocess.Popen(
+        [nginx, "-c", str(config), "-p", str(prefix)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env={"PATH": os.environ.get("PATH", os.defpath)}, close_fds=True,
+    )
+    time.sleep(0.2)
+    if process.poll() is not None:
+        raise OffhostEtcdProbeError("mTLS etcd gateway failed to start")
+    return process
+
+
+def _stop_source_gateway(process: subprocess.Popen) -> None:
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=10)
+
 def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
     run_id = _required_env("GITHUB_RUN_ID")
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
@@ -346,15 +435,15 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
                     etcd_binary,
                     "--name=hexahive-source",
                     f"--data-dir={data_dir}",
-                    f"--listen-client-urls={SOURCE_ENDPOINT}",
-                    f"--advertise-client-urls={SOURCE_ENDPOINT}",
+                    "--listen-client-urls=http://127.0.0.1:12379",
+                    "--advertise-client-urls=http://127.0.0.1:12379",
                     f"--cert-file={server_cert}",
                     f"--key-file={server_key}",
                     f"--trusted-ca-file={ca}",
                     "--client-cert-auth=true",
-                    "--listen-peer-urls=http://127.0.0.1:2380",
-                    "--initial-advertise-peer-urls=http://127.0.0.1:2380",
-                    "--initial-cluster=hexahive-source=http://127.0.0.1:2380",
+                    "--listen-peer-urls=http://127.0.0.1:12380",
+                    "--initial-advertise-peer-urls=http://127.0.0.1:12380",
+                    "--initial-cluster=hexahive-source=http://127.0.0.1:12380",
                     "--initial-cluster-state=new",
                 ],
                 stdin=subprocess.DEVNULL,
@@ -363,14 +452,16 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
                 env={"PATH": os.environ.get("PATH", os.defpath)},
                 close_fds=True,
             )
+            gateway = None
             try:
+                gateway = _start_source_gateway(temp_dir, server_cert, server_key, ca)
                 _wait_for_etcd(
-                    process, endpoint=SOURCE_ENDPOINT, ca=ca,
+                    process, endpoint=SOURCE_GRPC_ENDPOINT, ca=ca,
                     cert=client_cert, key=client_key,
                 )
                 _etcdctl(
                     "user", "add", ROOT_USER, f"--new-user-password={root_password}",
-                    endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key,
+                    endpoint=SOURCE_GRPC_ENDPOINT, ca=ca, cert=client_cert, key=client_key,
                 )
                 _etcdctl("role", "add", "root", endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
                 _etcdctl("user", "grant-role", ROOT_USER, "root", endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
@@ -414,6 +505,7 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
                     etcdctl=etcdctl_binary,
                     etcdutl=etcdutl_binary,
                 )
+                snapshot_capture_started_at = datetime.now(timezone.utc)
                 generation = backup.create(generation_id=generation_id)
                 manifest, verification = verify_generation(generation)
                 if marker_revision > manifest.revision:
@@ -429,6 +521,8 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
                 if post_snapshot_revision <= manifest.revision:
                     raise OffhostEtcdProbeError("post-snapshot marker did not advance etcd revision")
             finally:
+                if gateway is not None:
+                    _stop_source_gateway(gateway)
                 if process.poll() is None:
                     process.terminate()
                     try:
@@ -441,7 +535,7 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
     manifest_path = generation / "manifest.json"
     manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
     metadata = {
-        "schema_version": 2,
+        "schema_version": 3,
         "generation_id": manifest.generation_id,
         "etcd_version": manifest.etcd_version,
         "bucket": bucket,
@@ -450,6 +544,7 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
         "snapshot_size_bytes": verification.size_bytes,
         "snapshot_revision": manifest.revision,
         "source_latest_revision": post_snapshot_revision,
+        "snapshot_capture_started_at": snapshot_capture_started_at.isoformat().replace("+00:00", "Z"),
         "post_snapshot_written_at": post_snapshot_written_at.isoformat().replace("+00:00", "Z"),
         "post_snapshot_key_b64": base64.b64encode(post_snapshot_key).decode("ascii"),
         "manifest_sha256": manifest_sha,
@@ -603,10 +698,11 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
     etcd_restore_ms = max(0, int((time.monotonic() - restore_started) * 1000))
     overall_recovery_ms = max(0, int((time.monotonic() - overall_started) * 1000))
     snapshot_created_at = datetime.fromisoformat(manifest.created_at.replace("Z", "+00:00"))
+    capture_started_at = datetime.fromisoformat(metadata["snapshot_capture_started_at"].replace("Z", "+00:00"))
     post_snapshot_at = datetime.fromisoformat(metadata["post_snapshot_written_at"].replace("Z", "+00:00"))
     if post_snapshot_at <= snapshot_created_at:
         raise OffhostEtcdProbeError("post-snapshot marker timestamp does not follow snapshot creation")
-    rpo_ms = max(1, int((post_snapshot_at - snapshot_created_at).total_seconds() * 1000))
+    rpo_ms = _conservative_rpo_ms(capture_started_at, post_snapshot_at)
     if restored_path.exists():
         raise OffhostEtcdProbeError("restored etcd data directory was not cleaned up")
     with socket.socket() as probe:
