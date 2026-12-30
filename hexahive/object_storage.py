@@ -121,23 +121,34 @@ class S3ObjectStore:
     def download_file(self, bucket: str, key: str, destination: Path) -> None:
         self._validate_location(bucket, key)
         destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for parent in (destination.parent, *destination.parent.parents):
+            if parent.is_symlink():
+                raise ObjectStorageError("download parent path must not contain symlinks")
         if destination.exists() or destination.is_symlink():
             raise ObjectStorageError("download destination must be unused")
+        body = None
+        created = False
         try:
             response = self._client.get_object(Bucket=bucket, Key=key)
             body = response["Body"]
-            descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            try:
-                with os.fdopen(descriptor, "wb") as stream:
-                    while chunk := body.read(1024 * 1024):
-                        stream.write(chunk)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-            finally:
-                body.close()
+            descriptor = os.open(
+                destination,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+            )
+            created = True
+            with os.fdopen(descriptor, "wb") as stream:
+                while chunk := body.read(1024 * 1024):
+                    stream.write(chunk)
+                stream.flush()
+                os.fsync(stream.fileno())
         except Exception as exc:
-            destination.unlink(missing_ok=True)
+            if created:
+                destination.unlink(missing_ok=True)
             raise ObjectStorageError("remote object download failed") from exc
+        finally:
+            if body is not None:
+                body.close()
 
     def head_object(self, bucket: str, key: str) -> Mapping[str, object]:
         self._validate_location(bucket, key)
