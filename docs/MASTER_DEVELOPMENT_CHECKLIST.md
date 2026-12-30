@@ -718,3 +718,19 @@ authority and destination-side atomic fencing for every protected external write
 - [ ] Add repeatable restore tests across snapshot sizes and interrupted backup/restore process tests.
 - [ ] Integrate retention only after successful supervised verification; audit every prune decision/deletion.
 - [ ] Validate off-host storage, independent recovery hosts/failure domains, secret isolation, and key custody.
+
+
+### Marker-based RPO/RTO measurement — 2026-12-30
+
+- [x] Add `RecoveryMarker`, `RecoveryReport`, and fail-closed `measure_recovery` in `hexahive/recovery_metrics.py`.
+- [x] Validate source marker sequence/revision/timestamps and exact restored marker ID, key, value, timestamp and revision.
+- [x] Enforce snapshot revision boundary: every source marker at/below the snapshot revision must be present in restored evidence; newer markers must be absent.
+- [x] Add `recovery_measured` audit event with RPO/RTO milliseconds, marker counts/IDs, snapshot revision and source/restored revisions.
+- [x] Extend live etcd 3.7.5 pilot with pre-snapshot and post-snapshot transaction markers; authenticate and compare restored marker bytes; prove post-snapshot marker is absent.
+- [x] Standard CI run 52714706467: 311 passed, 2 skipped, 1 warning in 6.77 seconds.
+- [x] Live pilot run 52714706538: 28 passed in 52.53 seconds; observed RPO 260 ms, RTO 831 ms, snapshot revision 111, source latest marker revision 112, restored latest marker revision 111.
+- [~] The observed values are one controlled same-host run, not stable targets or production guarantees.
+- [ ] Repeat measurements across several snapshot sizes and multiple trials; record per-run results and variance.
+- [ ] Exercise writes during snapshot capture, clock skew and delayed marker acknowledgements.
+- [ ] Add failure injection for interrupted snapshot/restore, endpoint outages, and post-restore marker mismatches.
+- [ ] Add cross-instance backup/restore coordination and off-host independent recovery before considering production objectives.
