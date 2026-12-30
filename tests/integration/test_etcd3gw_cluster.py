@@ -7,6 +7,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 import time
 import threading
+import tempfile
 import uuid
 
 import pytest
@@ -1337,3 +1338,52 @@ def test_snapshot_can_be_created_verified_and_restored(cluster_config):
     assert restored_value == value, (
         f"snapshot restore returned unexpected value: {restored_value!r}"
     )
+
+    # A truncated copy must be rejected by both snapshot inspection and
+    # restore. Keep the original running cluster readable to prove the
+    # negative test does not mutate or interrupt its source data.
+    with tempfile.TemporaryDirectory(prefix="hexahive-corrupt-snapshot-") as temp_dir:
+        host_snapshot = os.path.join(temp_dir, "snapshot.db")
+        corrupt_snapshot = f"{snapshot_path}.truncated"
+        _docker("cp", f"{source_container}:{snapshot_path}", host_snapshot)
+
+        original_size = os.path.getsize(host_snapshot)
+        assert original_size > 1024
+        with open(host_snapshot, "r+b") as snapshot_file:
+            snapshot_file.truncate(original_size // 2)
+
+        _docker("cp", host_snapshot, f"{source_container}:{corrupt_snapshot}")
+
+        status_result = subprocess.run(
+            [
+                "docker", "exec", source_container, "etcdutl", "snapshot",
+                "status", "--write-out=json", corrupt_snapshot,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert status_result.returncode != 0, (
+            "etcdutl unexpectedly accepted a truncated snapshot"
+        )
+
+        corrupt_restore_dir = f"{restore_dir}-corrupt"
+        restore_result = subprocess.run(
+            [
+                "docker", "exec", source_container, "etcdutl", "snapshot",
+                "restore", corrupt_snapshot,
+                f"--data-dir={corrupt_restore_dir}",
+                "--name=hexahive-corrupt-restore-check",
+                "--initial-cluster=hexahive-corrupt-restore-check=http://127.0.0.1:12381",
+                "--initial-advertise-peer-urls=http://127.0.0.1:12381",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert restore_result.returncode != 0, (
+            "etcdutl unexpectedly restored a truncated snapshot"
+        )
+
+        # The source cluster must remain healthy and retain the original value.
+        assert _client(cluster_config, timeout=5).get(key) == [value]
