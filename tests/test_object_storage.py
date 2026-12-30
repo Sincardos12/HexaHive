@@ -409,3 +409,20 @@ def test_download_does_not_remove_racing_destination_and_closes_response(tmp_pat
 
     assert destination.read_bytes() == b"created-by-another-writer"
     assert body.closed
+
+
+
+def test_download_does_not_create_directories_through_symlinked_parent(tmp_path):
+    real_directory = tmp_path / "real-parent"
+    real_directory.mkdir()
+    link_directory = tmp_path / "linked-parent"
+    link_directory.symlink_to(real_directory, target_is_directory=True)
+    adapter = S3ObjectStore(FakeS3Client())
+
+    with pytest.raises(ObjectStorageError, match="symlinks"):
+        adapter.download_file(
+            "hexahive-test-bucket", "backups/generation/snapshot.db",
+            link_directory / "new-subdirectory" / "snapshot.db",
+        )
+
+    assert not (real_directory / "new-subdirectory").exists()
