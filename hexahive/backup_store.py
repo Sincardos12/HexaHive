@@ -12,6 +12,7 @@ import shutil
 import stat
 import tempfile
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
@@ -156,6 +157,48 @@ class BackupGenerationStore:
                 finally:
                     if not published and staging_path.exists():
                         shutil.rmtree(staging_path, ignore_errors=True)
+
+    def prune_verified_generations(self) -> tuple[str, ...]:
+        """Retain the newest verified generations; fail closed on any invalid entry."""
+        with self._locked():
+            verified = []
+            for entry in self.generations_dir.iterdir():
+                if entry.is_symlink() or not entry.is_dir():
+                    raise BackupStoreError(
+                        f"unexpected or unsafe entry in generations directory: {entry.name}"
+                    )
+                try:
+                    manifest, _ = verify_generation(
+                        entry,
+                        max_snapshot_bytes=self.policy.max_snapshot_bytes,
+                    )
+                except (BackupIntegrityError, OSError, ValueError) as exc:
+                    raise BackupStoreError(
+                        f"retention aborted; generation is not verified: {entry.name}"
+                    ) from exc
+                if manifest.generation_id != entry.name:
+                    raise BackupStoreError(
+                        f"retention aborted; generation ID does not match directory: {entry.name}"
+                    )
+                created = datetime.fromisoformat(manifest.created_at.replace("Z", "+00:00"))
+                verified.append((created, manifest.generation_id, entry))
+
+            verified.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            keep_count = self.policy.retention_generations
+            if len(verified) <= keep_count:
+                return ()
+
+            removed = []
+            for _, generation_id, directory in verified[keep_count:]:
+                if directory.is_symlink() or directory.parent != self.generations_dir:
+                    raise BackupStoreError(
+                        f"retention aborted; unsafe generation path: {generation_id}"
+                    )
+                shutil.rmtree(directory)
+                removed.append(generation_id)
+
+            self._fsync_directory(self.generations_dir)
+            return tuple(removed)
 
     def list_incomplete_staging(self) -> tuple[Path, ...]:
         """Report crash-left staging directories; never promote or delete them."""
