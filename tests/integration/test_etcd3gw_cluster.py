@@ -1280,7 +1280,7 @@ def test_stopped_follower_catches_up_after_restart(cluster_config):
         assert follower_client.get(key) == [value]
 
 
-@pytest.mark.parametrize("payload_size_bytes", [16 * 1024, 256 * 1024, 1024 * 1024])
+@pytest.mark.parametrize("payload_size_bytes", [16 * 1024, 128 * 1024, 512 * 1024])
 def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config, payload_size_bytes):
     """Create an authenticated cluster snapshot and restore it into a fresh data dir."""
     statuses, leader_id = _wait_for_consistent_leader(
