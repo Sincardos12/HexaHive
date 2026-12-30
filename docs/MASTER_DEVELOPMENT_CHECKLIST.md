@@ -917,3 +917,22 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [ ] Define authenticated governance approval for registrations, role changes, revocations and epoch membership changes.
 - [ ] Add independent replication, backup and recovery for validator lifecycle events and vote acceptance journals.
 - [ ] Define an operator-approved archival/quarantine workflow for legacy schema-v1 vote evidence.
+
+### Signed governance proposal and approval certificate prototype — 2026-12-30
+
+- [x] Add RFC 8785 canonicalized, versioned governance policy snapshots and separate Ed25519 domain separators for genesis policy, proposal, approval, and certificate evidence.
+- [x] Pin the local governance database to an explicit genesis-key-signed policy and reject reopening it under a different policy hash.
+- [x] Add signed proposals binding proposal ID, network, governance epoch, policy hash, action, complete payload, proposer key, creation time, and expiry.
+- [x] Add signed approvals binding proposal ID, network, governance epoch, policy hash, exact action/payload hash, approver key, assigned role, decision, and signing time.
+- [x] Enforce threshold, required role coverage, rejection veto, proposal expiry, and distinct validator identities (different public keys belonging to one validator identity cannot increase quorum).
+- [x] Produce portable governance certificates containing signed approval evidence and bind verification to the exact action and payload.
+- [x] Add immutable proposal/approval record triggers and an append-only local audit hash chain.
+- [x] Add 12 governance tests covering genesis trust, threshold, role coverage, duplicate identities, policy/epoch mismatch, exact payload binding, rejection veto, expiry, signed evidence tampering, policy immutability, and audit immutability.
+- [x] Standard CI run 52836649569 on commit b77a6a6e50bd1db185cbb4f3fa618d96aa808511: 408 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 7.64 seconds; complete workflow succeeded.
+- [~] Governance policy is currently pinned per local SQLite database. A signed governance-policy transition protocol for subsequent epochs is not implemented; opening under a different policy intentionally fails closed.
+- [~] Governance audit and proposal stores are local SQLite only; no replicated authority, independent-host recovery, or tamper resistance against a privileged database owner is proven.
+- [~] Governance proposal/approval/certificate primitives exist, but ValidatorRegistry and MembershipLedger mutation APIs are not yet in mandatory certificate-enforcement mode. Do not treat administrative mutation paths as fully protected.
+- [ ] Integrate certificate verification into ValidatorRegistry register, revoke, and rotate operations, with an explicit fail-closed governance-required mode and genesis/bootstrap controls.
+- [ ] Integrate certificate verification into MembershipLedger proposal, commit, abort, and command projection paths so direct or alternate APIs cannot bypass governance.
+- [ ] Define and implement signed governance-policy epoch transitions, recovery, and conflicting proposal handling.
+- [ ] Add end-to-end tests for unauthorized Coordinator/Guardian attempts, insufficient quorum, bypass APIs, restart during incomplete proposals, and replayed governance commands.
