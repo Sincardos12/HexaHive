@@ -58,10 +58,13 @@ def test_service_runs_immediately_then_only_when_interval_is_due(tmp_path):
     assert first is not None
     assert adapter.counter == 1
 
-    assert service.run_if_due(now=current + timedelta(seconds=59)) is None
+    first_success = datetime.fromisoformat(
+        next(event for event in audit.read_events() if event["event_type"] == "backup_completed")["timestamp"].replace("Z", "+00:00")
+    )
+    assert service.run_if_due(now=first_success + timedelta(seconds=59)) is None
     assert adapter.counter == 1
 
-    second = service.run_if_due(now=current + timedelta(seconds=60))
+    second = service.run_if_due(now=first_success + timedelta(seconds=60))
     assert second is not None
     assert adapter.counter == 2
 
@@ -86,8 +89,16 @@ def test_service_does_not_burst_after_long_scheduler_outage(tmp_path):
     )
 
     service.run_if_due(now=current)
-    late = current + timedelta(hours=5)
+    first_success = datetime.fromisoformat(
+        next(event for event in audit.read_events() if event["event_type"] == "backup_completed")["timestamp"].replace("Z", "+00:00")
+    )
+    late = first_success + timedelta(hours=5)
     service.run_if_due(now=late)
     assert adapter.counter == 2
-    assert service.run_if_due(now=late + timedelta(seconds=1)) is None
+    latest_success = [
+        datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
+        for event in audit.read_events()
+        if event["event_type"] == "backup_completed"
+    ][-1]
+    assert service.run_if_due(now=latest_success + timedelta(seconds=1)) is None
     assert adapter.counter == 2
