@@ -25,6 +25,7 @@ class BackupAuditLog:
     _EVENT_TYPES = frozenset({
         "backup_started", "backup_completed", "backup_failed", "backup_skipped",
         "restore_started", "restore_completed", "restore_failed", "recovery_measured",
+        "generation_prune_started", "generation_prune_failed", "generation_prune_aborted",
         "generation_pruned",
     })
 
