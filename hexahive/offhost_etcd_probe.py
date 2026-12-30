@@ -251,6 +251,12 @@ def _read_metadata(path: Path) -> dict[str, Any]:
         raise OffhostEtcdProbeError("snapshot size metadata is invalid")
     if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
         raise OffhostEtcdProbeError("snapshot revision metadata is invalid")
+    manifest_sha = raw.get("manifest_sha256")
+    if not isinstance(manifest_sha, str) or len(manifest_sha) != 64 or any(ch not in "0123456789abcdef" for ch in manifest_sha):
+        raise OffhostEtcdProbeError("manifest SHA-256 metadata is invalid")
+    fingerprint = raw.get("backup_runner_fingerprint")
+    if not isinstance(fingerprint, str) or len(fingerprint) != 64 or any(ch not in "0123456789abcdef" for ch in fingerprint):
+        raise OffhostEtcdProbeError("backup runner fingerprint is invalid")
     try:
         marker_key = base64.b64decode(raw["marker_key_b64"], validate=True)
         marker_value = base64.b64decode(raw["marker_value_b64"], validate=True)
