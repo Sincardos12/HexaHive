@@ -256,16 +256,33 @@ class RemoteBackupRepository:
         try:
             with tempfile.TemporaryDirectory(prefix="hexahive-remote-restore-") as directory:
                 staging = Path(directory)
+                manifest_metadata = self.object_store.head_object(self.bucket, manifest_key)
+                manifest_size = manifest_metadata.get("ContentLength")
+                manifest_digest = manifest_metadata.get("Metadata", {}).get("sha256")
+                if (
+                    isinstance(manifest_size, bool)
+                    or not isinstance(manifest_size, int)
+                    or not 1 <= manifest_size <= 64 * 1024
+                    or not isinstance(manifest_digest, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", manifest_digest)
+                ):
+                    raise ObjectStorageError("remote manifest metadata is invalid")
                 manifest_path = staging / "manifest.json"
                 self.object_store.download_file(self.bucket, manifest_key, manifest_path)
-                if manifest_path.stat().st_size > 64 * 1024:
-                    raise ObjectStorageError("remote manifest exceeds configured size limit")
+                manifest_bytes = manifest_path.read_bytes()
+                if len(manifest_bytes) != manifest_size or hashlib.sha256(manifest_bytes).hexdigest() != manifest_digest:
+                    raise ObjectStorageError("remote manifest read-back integrity check failed")
                 try:
-                    manifest = BackupManifest.from_json(manifest_path.read_text(encoding="utf-8"))
+                    manifest = BackupManifest.from_json(manifest_bytes.decode("utf-8"))
                 except (UnicodeError, BackupManifestError) as exc:
                     raise ObjectStorageError("remote manifest is invalid") from exc
                 if manifest.generation_id != generation_id:
                     raise ObjectStorageError("remote manifest generation ID does not match requested generation")
+                snapshot_metadata = self.object_store.head_object(self.bucket, snapshot_key)
+                remote_size = snapshot_metadata.get("ContentLength")
+                remote_digest = snapshot_metadata.get("Metadata", {}).get("sha256")
+                if remote_size != manifest.snapshot_size_bytes or remote_digest != manifest.snapshot_sha256:
+                    raise ObjectStorageError("remote snapshot metadata does not match manifest")
                 snapshot_path = staging / "snapshot.db"
                 self.object_store.download_file(self.bucket, snapshot_key, snapshot_path)
                 verification = verify_snapshot_file(snapshot_path, manifest, max_snapshot_bytes=self.max_snapshot_bytes)
