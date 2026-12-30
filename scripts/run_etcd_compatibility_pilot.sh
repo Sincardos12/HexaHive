@@ -6,6 +6,7 @@ CERT_DIR="$(mktemp -d)"
 CONTAINER_NAME="hexahive-etcd-pilot-${GITHUB_RUN_ID:-local}"
 ETCD_IMAGE="gcr.io/etcd-development/etcd:v3.7.5"
 ETCD_ENDPOINT="https://127.0.0.1:2379"
+ETCD_GRPC_ENDPOINT="https://127.0.0.1:2378"
 ETCD_VERSION="3.7.5"
 
 cleanup() {
@@ -81,6 +82,22 @@ http {
       proxy_set_header X-Forwarded-For \$remote_addr;
     }
   }
+  # Native etcd gRPC endpoint. etcdctl snapshot save requires the gRPC
+  # Snapshot service; the JSON gateway above cannot proxy this RPC.
+  server {
+    listen 127.0.0.1:2378 ssl http2;
+    server_name localhost;
+    ssl_certificate $CERT_DIR/server.crt;
+    ssl_certificate_key $CERT_DIR/server.key;
+    ssl_client_certificate $CERT_DIR/ca.crt;
+    ssl_verify_client on;
+    ssl_verify_depth 2;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    location / {
+      grpc_pass grpc://127.0.0.1:12379;
+      grpc_set_header Host $host;
+    }
+  }
 }
 EOF
 sudo nginx -c "$CERT_DIR/nginx.conf" -p "$CERT_DIR/nginx-prefix"
@@ -115,6 +132,7 @@ etcdctl_pilot user grant-role hexahive hexahive
 etcdctl_pilot auth enable
 
 export ETCD_PILOT_ENDPOINT="$ETCD_ENDPOINT"
+export ETCD_PILOT_GRPC_ENDPOINT="$ETCD_GRPC_ENDPOINT"
 export ETCD_PILOT_CA="$CERT_DIR/ca.crt"
 export ETCD_PILOT_CLIENT_CERT="$CERT_DIR/client.crt"
 export ETCD_PILOT_CLIENT_KEY="$CERT_DIR/client.key"
