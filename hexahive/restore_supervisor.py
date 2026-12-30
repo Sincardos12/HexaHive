@@ -145,15 +145,17 @@ class EtcdRestoreProcessSupervisor:
     def _stop(process: subprocess.Popen, timeout: float) -> None:
         if process.poll() is not None:
             return
+        terminate_failed = False
         try:
             process.terminate()
         except OSError:
-            pass
-        try:
-            process.wait(timeout=timeout)
-            return
-        except subprocess.TimeoutExpired:
-            pass
+            terminate_failed = True
+        if not terminate_failed:
+            try:
+                process.wait(timeout=timeout)
+                return
+            except subprocess.TimeoutExpired:
+                pass
         try:
             process.kill()
         except OSError:
