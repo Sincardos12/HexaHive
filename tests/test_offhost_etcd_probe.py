@@ -224,3 +224,32 @@ def test_real_etcd_metadata_rejects_capture_start_after_post_snapshot_marker(tmp
 
     with pytest.raises(OffhostEtcdProbeError, match="follow snapshot capture start"):
         _read_metadata(write_metadata(tmp_path, metadata))
+
+
+def test_insecure_s3_test_mode_accepts_loopback_only(monkeypatch, tmp_path):
+    monkeypatch.setenv("HEXAHIVE_S3_ENDPOINT", "http://127.0.0.1:9000")
+    monkeypatch.setenv("HEXAHIVE_S3_ALLOW_INSECURE_TEST", "true")
+    monkeypatch.setenv("HEXAHIVE_S3_ACCESS_KEY", "test-access")
+    monkeypatch.setenv("HEXAHIVE_S3_SECRET_KEY", "test-secret")
+    monkeypatch.setenv("HEXAHIVE_S3_BUCKET", "hexahive-test")
+
+    repository = offhost_probe._external_repository(
+        prefix="test-prefix",
+        audit=offhost_probe.BackupAuditLog(tmp_path / "audit.jsonl"),
+    )
+
+    assert repository.bucket == "hexahive-test"
+
+
+def test_insecure_s3_test_mode_rejects_non_loopback_http(monkeypatch, tmp_path):
+    monkeypatch.setenv("HEXAHIVE_S3_ENDPOINT", "http://s3.example.invalid:9000")
+    monkeypatch.setenv("HEXAHIVE_S3_ALLOW_INSECURE_TEST", "true")
+    monkeypatch.setenv("HEXAHIVE_S3_ACCESS_KEY", "test-access")
+    monkeypatch.setenv("HEXAHIVE_S3_SECRET_KEY", "test-secret")
+    monkeypatch.setenv("HEXAHIVE_S3_BUCKET", "hexahive-test")
+
+    with pytest.raises(OffhostEtcdProbeError, match="HTTPS"):
+        offhost_probe._external_repository(
+            prefix="test-prefix",
+            audit=offhost_probe.BackupAuditLog(tmp_path / "audit.jsonl"),
+        )
