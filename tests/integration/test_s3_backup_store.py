@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import pytest
 
 from hexahive.backup_manifest import BackupManifest, BackupPolicy
 from hexahive.backup_store import BackupGenerationStore
-from hexahive.object_storage import ObjectStorageError, RemoteBackupRepository, S3ObjectStore
+from hexahive.object_storage import ObjectAlreadyExists, ObjectStorageError, RemoteBackupRepository, S3ObjectStore
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("HEXAHIVE_S3_ENDPOINT"),
@@ -77,8 +78,34 @@ def test_minio_remote_backup_readback_and_restore(tmp_path: Path):
     )
     restored = repository.restore_generation(manifest.generation_id, restored_store)
     assert (restored / "snapshot.db").read_bytes() == payload
-    with pytest.raises(Exception):
+    with pytest.raises(ObjectAlreadyExists):
         repository.publish_generation(generation)
+
+    concurrent_manifest = BackupManifest(
+        schema_version=1,
+        generation_id="minio-concurrent-generation",
+        created_at="2026-12-30T00:01:00Z",
+        etcd_version="3.7.5",
+        environment="minio-integration",
+        snapshot_file="snapshot.db",
+        snapshot_size_bytes=len(payload),
+        snapshot_sha256=hashlib.sha256(payload).hexdigest(),
+        revision=22,
+        total_key=1,
+        total_size_bytes=len(payload),
+    )
+    concurrent_generation = local_source.publish(source, concurrent_manifest)
+
+    def publish_concurrently():
+        try:
+            return repository.publish_generation(concurrent_generation)
+        except ObjectAlreadyExists:
+            return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        concurrent_results = list(executor.map(lambda _: publish_concurrently(), range(2)))
+    assert concurrent_results.count(concurrent_manifest.generation_id) == 1
+    assert concurrent_results.count("conflict") == 1
 
     # A real MinIO authentication rejection must fail closed before local publication.
     invalid_credentials = S3ObjectStore.from_credentials(
