@@ -1276,7 +1276,7 @@ def test_stopped_follower_catches_up_after_restart(cluster_config):
         assert follower_client.get(key) == [value]
 
 
-def test_snapshot_can_be_created_verified_and_restored(cluster_config):
+def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config):
     """Create an authenticated cluster snapshot and restore it into a fresh data dir."""
     statuses, leader_id = _wait_for_consistent_leader(
         cluster_config, cluster_config["ports"]
