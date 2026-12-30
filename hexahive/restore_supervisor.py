@@ -114,6 +114,8 @@ class EtcdV3RestoreProbe:
             kvs = result.get("kvs", [])
             if not isinstance(kvs, list) or not kvs:
                 return False
+            if kvs[0].get("key") != base64.b64encode(marker_key).decode():
+                return False
             actual = base64.b64decode(kvs[0].get("value", ""), validate=True)
             return actual == marker_value
         except (HTTPError, URLError, TimeoutError, OSError, ValueError, KeyError,
@@ -132,6 +134,8 @@ class EtcdRestoreProcessSupervisor:
                  process_factory: ProcessFactory = subprocess.Popen,
                  credential_provider: Callable[[], tuple[str, str]],
                  sleep: Callable[[float], None] = time.sleep) -> None:
+        if getattr(restore, "audit", None) is not None:
+            raise ValueError("the supervisor must own restore audit lifecycle; configure adapter audit=None")
         self.restore = restore
         self.config = config
         self.probe = probe
@@ -221,6 +225,8 @@ class EtcdRestoreProcessSupervisor:
                 if self.probe.verify(self.config.client_url, username=username, password=password,
                                      marker_key=marker_key, marker_value=marker_value,
                                      timeout=self.config.health_timeout_seconds):
+                    if process.poll() is not None:
+                        raise RestoreSupervisorError("restored etcd process exited after marker verification")
                     verified = True
                     break
                 self.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
