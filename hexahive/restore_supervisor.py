@@ -224,12 +224,12 @@ class EtcdRestoreProcessSupervisor:
                 self.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
             if not verified:
                 raise RestoreSupervisorError("restored etcd health/authentication/marker check timed out or failed")
-            success = True
             self.audit.record("restore_completed", operation_id=operation_id, result="success",
                               generation_id=manifest.generation_id,
                               snapshot_revision=manifest.revision,
                               snapshot_sha256=verification.sha256,
                               elapsed_ms=max(0, int((time.monotonic() - started) * 1000)))
+            success = True
             return restored_path, manifest, verification
         except Exception as exc:
             primary_error = exc
@@ -243,12 +243,14 @@ class EtcdRestoreProcessSupervisor:
                 primary_error.__cause__ = audit_exc
         finally:
             cleanup_error = None
+            process_stopped = process is None
             if process is not None:
                 try:
                     self._stop(process, self.config.shutdown_timeout_seconds)
+                    process_stopped = True
                 except Exception as exc:
                     cleanup_error = exc
-            if restored_path is not None and (not success or not self.config.keep_successful_data):
+            if restored_path is not None and process_stopped and (not success or not self.config.keep_successful_data):
                 try:
                     self._safe_remove(restored_path, generation)
                 except Exception as exc:
