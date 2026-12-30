@@ -175,3 +175,44 @@ def test_service_aborts_retention_without_deleting_when_generation_is_corrupt(tm
     events = audit.read_events()
     assert events[-1]["event_type"] == "generation_prune_aborted"
     assert events[-1]["result"] == "aborted"
+
+
+
+def test_interrupted_backup_keeps_last_good_generation_and_skips_retention(tmp_path):
+    current = datetime.now(timezone.utc)
+    store = BackupGenerationStore(
+        tmp_path / "store",
+        BackupPolicy(interval_seconds=60, retention_generations=1, max_snapshot_bytes=1024),
+    )
+
+    class InterruptingAdapter(FakeAdapter):
+        interrupt = False
+
+        def create(self):
+            if self.interrupt:
+                partial = self.store.staging_dir / "interrupted-backup"
+                partial.mkdir(parents=True, exist_ok=True)
+                (partial / "snapshot.db").write_bytes(b"partial snapshot bytes")
+                raise TimeoutError("simulated interrupted snapshot capture")
+            return super().create()
+
+    adapter = InterruptingAdapter(store, clock=lambda: current)
+    audit = BackupAuditLog(tmp_path / "audit.jsonl")
+    service = EtcdBackupService(
+        adapter, BackupSchedule(60), BackupRunCoordinator(tmp_path / "run", audit), audit
+    )
+    last_good = service.run_if_due(now=current)
+    assert last_good is not None
+    last_success = datetime.fromisoformat(
+        next(event for event in audit.read_events() if event["event_type"] == "backup_completed")["timestamp"].replace("Z", "+00:00")
+    )
+
+    adapter.interrupt = True
+    with pytest.raises(TimeoutError, match="interrupted snapshot capture"):
+        service.run_if_due(now=last_success + timedelta(seconds=60))
+
+    assert {path.name for path in store.generations_dir.iterdir()} == {last_good.name}
+    assert (store.staging_dir / "interrupted-backup" / "snapshot.db").read_bytes() == b"partial snapshot bytes"
+    events = audit.read_events()
+    assert events[-1]["event_type"] == "backup_failed"
+    assert not any(event["event_type"].startswith("generation_prune_") for event in events)
