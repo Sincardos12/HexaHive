@@ -77,3 +77,14 @@ The default standalone IdentityDirectory remains a development/bootstrap
 convenience and is not production-authorized. Production must pass the shared
 registry and authority and enable governance-required mode before exposing
 identity mutations.
+
+
+## Round-policy binding
+
+The VoteJournal now supports governance-required policy binding. A
+`ROUND_POLICY_BIND` certificate binds the network ID, round ID, epoch, exact
+eligible-validator set, quorum and canonical policy hash. The certificate is
+stored with the immutable round-policy record and reverified during restart
+before vote replay. Legacy round-policy rows without governance evidence cannot
+be promoted into governance-required operation; they fail closed. This
+continues to be a local journal boundary, not a distributed policy authority.

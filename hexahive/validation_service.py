@@ -22,12 +22,16 @@ class ValidationService:
         policy: RoundPolicy,
         registry: ValidatorRegistry,
         journal: VoteJournal,
+        *,
+        governance_certificate: object | None = None,
     ) -> None:
         self.policy = policy
         self.registry = registry
         self.journal = journal
         # Bind immutable membership/quorum evidence before replaying any votes.
-        self.policy_hash = self.journal.bind_round_policy(policy)
+        self.policy_hash = self.journal.bind_round_policy(
+            policy, governance_certificate=governance_certificate
+        )
         self.round = VoteRound(policy, registry)
         self._transaction_binding: tuple[str, str, str] | None = None
         # TCP handlers may submit concurrently; serialize journal and round state.

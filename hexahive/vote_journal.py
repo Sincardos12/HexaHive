@@ -16,8 +16,21 @@ from typing import Any
 
 
 class VoteJournal:
-    def __init__(self, db_path: str) -> None:
+    def __init__(
+        self, db_path: str, *, governance_authority: object | None = None,
+        governance_required: bool = False,
+    ) -> None:
+        if type(governance_required) is not bool:
+            raise ValueError("governance_required must be a boolean")
+        if governance_required and governance_authority is None:
+            raise ValueError("governance_required needs an authority")
+        if governance_authority is not None and not callable(
+            getattr(governance_authority, "verify_certificate", None)
+        ):
+            raise TypeError("governance_authority must verify certificates")
         self.db_path = db_path
+        self._governance_authority = governance_authority
+        self._governance_required = governance_required
         if db_path != ":memory:":
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
@@ -42,6 +55,7 @@ class VoteJournal:
                     epoch INTEGER NOT NULL,
                     policy_hash TEXT NOT NULL,
                     policy_json TEXT NOT NULL,
+                    governance_certificate_json TEXT,
                     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
                     PRIMARY KEY (network_id, round_id)
                 )
@@ -55,6 +69,22 @@ class VoteJournal:
                     WHERE accepted_at IS NULL
                 """)
 
+            policy_columns = {row["name"] for row in conn.execute("PRAGMA table_info(validation_round_policies)")}
+            if "governance_certificate_json" not in policy_columns:
+                conn.execute(
+                    "ALTER TABLE validation_round_policies ADD COLUMN governance_certificate_json TEXT"
+                )
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS validation_round_policies_no_update
+                BEFORE UPDATE ON validation_round_policies
+                BEGIN SELECT RAISE(ABORT, 'round policies are immutable'); END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS validation_round_policies_no_delete
+                BEFORE DELETE ON validation_round_policies
+                BEGIN SELECT RAISE(ABORT, 'round policies are immutable'); END
+            """)
+
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_vote_events_round
                 ON validation_vote_events(network_id, round_id, event_id)
@@ -65,8 +95,32 @@ class VoteJournal:
             """)
 
 
-    def bind_round_policy(self, policy) -> str:
-        """Persist the first policy snapshot; refuse any later mutation for this round."""
+    def require_governance(self, authority: object) -> None:
+        """Require governance certificates for every new round-policy binding."""
+        if not callable(getattr(authority, "verify_certificate", None)):
+            raise TypeError("authority must verify governance certificates")
+        self._governance_authority = authority
+        self._governance_required = True
+
+    def _verify_governance(
+        self, certificate: object | None, payload: dict[str, Any], *,
+        now: int | None = None,
+    ) -> None:
+        if certificate is None:
+            if self._governance_required:
+                raise ValueError("a governance certificate is required to bind a round policy")
+            return
+        if self._governance_authority is None:
+            raise ValueError("no governance authority is configured")
+        try:
+            self._governance_authority.verify_certificate(
+                certificate, action="ROUND_POLICY_BIND", payload=payload, now=now
+            )
+        except Exception as exc:
+            raise ValueError("round policy binding is not authorized by governance") from exc
+
+    def bind_round_policy(self, policy, *, governance_certificate: object | None = None) -> str:
+        """Persist the first immutable policy snapshot and its governance proof."""
         snapshot = policy.snapshot()
         serialized = rfc8785.dumps(snapshot).decode("utf-8")
         policy_hash = hashlib.sha256(
@@ -74,25 +128,52 @@ class VoteJournal:
         ).hexdigest()
         if policy_hash != policy.policy_hash:
             raise ValueError("Round policy hash calculation mismatch")
+        authorization = {
+            "network_id": policy.network_id, "round_id": policy.round_id,
+            "epoch": policy.epoch, "policy_hash": policy_hash,
+            "policy_snapshot": snapshot,
+        }
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute("""
-                INSERT INTO validation_round_policies
-                    (network_id, round_id, epoch, policy_hash, policy_json)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(network_id, round_id) DO NOTHING
-            """, (policy.network_id, policy.round_id, policy.epoch, policy_hash, serialized))
             stored = conn.execute("""
-                SELECT epoch, policy_hash, policy_json
+                SELECT epoch, policy_hash, policy_json, governance_certificate_json
                 FROM validation_round_policies
                 WHERE network_id=? AND round_id=?
             """, (policy.network_id, policy.round_id)).fetchone()
-            if stored is None or (
-                stored["epoch"] != policy.epoch
-                or stored["policy_hash"] != policy_hash
-                or stored["policy_json"] != serialized
-            ):
-                raise ValueError("Round policy is immutable once bound to the journal")
+            if stored is not None:
+                if (
+                    stored["epoch"] != policy.epoch
+                    or stored["policy_hash"] != policy_hash
+                    or stored["policy_json"] != serialized
+                ):
+                    raise ValueError("Round policy is immutable once bound to the journal")
+                stored_certificate = None
+                if stored["governance_certificate_json"] is not None:
+                    from .governance import GovernanceCertificate
+                    stored_certificate = GovernanceCertificate.from_dict(
+                        json.loads(stored["governance_certificate_json"])
+                    )
+                self._verify_governance(
+                    stored_certificate, authorization,
+                    now=stored_certificate.issued_at if stored_certificate is not None else None,
+                )
+                return policy_hash
+
+            self._verify_governance(governance_certificate, authorization)
+            certificate_json = None
+            if governance_certificate is not None:
+                certificate_json = rfc8785.dumps(
+                    governance_certificate.to_dict()
+                ).decode("utf-8")
+            conn.execute("""
+                INSERT INTO validation_round_policies
+                    (network_id, round_id, epoch, policy_hash, policy_json,
+                     governance_certificate_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (
+                policy.network_id, policy.round_id, policy.epoch,
+                policy_hash, serialized, certificate_json,
+            ))
         return policy_hash
 
     def round_policy(self, network_id: str, round_id: str) -> dict[str, Any] | None:
