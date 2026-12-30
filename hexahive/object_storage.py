@@ -120,6 +120,9 @@ class S3ObjectStore:
 
     def download_file(self, bucket: str, key: str, destination: Path) -> None:
         self._validate_location(bucket, key)
+        for parent in (destination.parent, *destination.parent.parents):
+            if parent.is_symlink():
+                raise ObjectStorageError("download parent path must not contain symlinks")
         destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         for parent in (destination.parent, *destination.parent.parents):
             if parent.is_symlink():
