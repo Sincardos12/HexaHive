@@ -19,6 +19,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .backup_audit import BackupAuditLog
 from .backup_manifest import BackupManifest, BackupPolicy
@@ -39,8 +40,11 @@ def _required_env(name: str) -> str:
 
 def _repository(*, prefix: str, audit: BackupAuditLog) -> RemoteBackupRepository:
     endpoint = _required_env("HEXAHIVE_S3_ENDPOINT")
+    parsed_endpoint = urlsplit(endpoint)
+    if parsed_endpoint.scheme != "https" or not parsed_endpoint.hostname or parsed_endpoint.username or parsed_endpoint.password:
+        raise OffhostProbeError("external S3 endpoint must use HTTPS and must not embed credentials")
     bucket = _required_env("HEXAHIVE_S3_BUCKET")
-    region = os.environ.get("HEXAHIVE_S3_REGION", "us-east-1")
+    region = os.environ.get("HEXAHIVE_S3_REGION") or "us-east-1"
     access = _required_env("HEXAHIVE_S3_ACCESS_KEY")
     secret = _required_env("HEXAHIVE_S3_SECRET_KEY")
     session_token = os.environ.get("HEXAHIVE_S3_SESSION_TOKEN", "")
