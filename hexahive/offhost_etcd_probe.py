@@ -14,6 +14,7 @@ import math
 import os
 import platform
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -158,6 +159,15 @@ def _create_tls(directory: Path) -> tuple[Path, Path, Path, Path, Path]:
     return ca_cert, server_cert, server_key, client_cert, client_key
 
 
+def _create_jwt_keypair(directory: Path) -> tuple[Path, Path]:
+    """Create a disposable RSA key pair for etcd JWT auth on this runner."""
+    private_key = directory / "auth-private.pem"
+    public_key = directory / "auth-public.pem"
+    _run(["openssl", "genrsa", "-out", str(private_key), "2048"], timeout=30)
+    _run(["openssl", "rsa", "-in", str(private_key), "-pubout", "-out", str(public_key)], timeout=30)
+    os.chmod(private_key, 0o600)
+    os.chmod(public_key, 0o644)
+    return private_key, public_key
 def _etcdctl(
     *args: str,
     endpoint: str,
@@ -432,6 +442,7 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="hexahive-offhost-source-") as temp:
         temp_dir = Path(temp)
         ca, server_cert, server_key, client_cert, client_key = _create_tls(temp_dir)
+        jwt_private_key, jwt_public_key = _create_jwt_keypair(temp_dir)
         data_dir = temp_dir / "etcd-data"
         log_path = temp_dir / "etcd.log"
         with log_path.open("wb") as log:
@@ -446,6 +457,7 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
                     "--initial-advertise-peer-urls=http://127.0.0.1:12380",
                     "--initial-cluster=hexahive-source=http://127.0.0.1:12380",
                     "--initial-cluster-state=new",
+                    f"--auth-token=jwt,priv-key={jwt_private_key},pub-key={jwt_public_key},sign-method=RS256,ttl=10m",
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=log,
@@ -671,6 +683,9 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
         ),
         audit=None,
     )
+    jwt_dir = work_dir / "restore-jwt"
+    jwt_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    jwt_private_key, jwt_public_key = _create_jwt_keypair(jwt_dir)
     supervisor = EtcdRestoreProcessSupervisor(
         adapter,
         RestoreProcessConfig(
@@ -682,6 +697,9 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
             health_timeout_seconds=3,
             shutdown_timeout_seconds=10,
             keep_successful_data=False,
+            extra_args=(
+                f"--auth-token=jwt,priv-key={jwt_private_key},pub-key={jwt_public_key},sign-method=RS256,ttl=10m",
+            ),
         ),
         _OffhostRestoreProbe(base64.b64decode(metadata["post_snapshot_key_b64"], validate=True)),
         audit=restore_audit,
@@ -690,12 +708,15 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
     marker_key = base64.b64decode(metadata["marker_key_b64"], validate=True)
     marker_value = base64.b64decode(metadata["marker_value_b64"], validate=True)
     restore_started = time.monotonic()
-    restored_path, restored_manifest, restored_verification = supervisor.restore_and_verify(
-        generation,
-        work_dir / "restored-etcd-data",
-        marker_key=marker_key,
-        marker_value=marker_value,
-    )
+    try:
+        restored_path, restored_manifest, restored_verification = supervisor.restore_and_verify(
+            generation,
+            work_dir / "restored-etcd-data",
+            marker_key=marker_key,
+            marker_value=marker_value,
+        )
+    finally:
+        shutil.rmtree(jwt_dir)
     etcd_restore_ms = max(0, int((time.monotonic() - restore_started) * 1000))
     overall_recovery_ms = max(0, int((time.monotonic() - overall_started) * 1000))
     snapshot_created_at = datetime.fromisoformat(manifest.created_at.replace("Z", "+00:00"))
