@@ -254,7 +254,7 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - Unit tests cover successful command construction, SHA/manifest corruption, destination safety, metadata mismatch, tool failure, timeout, missing executable, and cleanup.
 - Standard CI run 52705126911, commit `a3f76b21011d1f3438e7f627634a458f0aa8916e`: **268 passed, 2 skipped, 1 warning in 7.65 seconds**.
 - The live three-member etcd pilot now exercises this adapter: it creates a real snapshot, publishes a local immutable generation, restores it with the copied etcd 3.7.5 `etcdutl` binary to a new host directory, copies that restored directory into the disposable member container, starts a separate etcd process on distinct loopback ports, authenticates with the pilot root account, and reads back the exact marker value.
-- Live etcd pilot run 52705126925: **28 passed in 51.55 seconds**. The test subsequently verifies the original source cluster still returns the original marker after the corrupt-snapshot rejection checks.
+- Live etcd pilot run 52705600688: **28 passed in 50.48 seconds**. The test subsequently verifies the original source cluster still returns the original marker after the corrupt-snapshot rejection checks.
 - Limitations: this is a same-host disposable CI proof. The adapter restores data but does not itself supervise the restored etcd process, authenticate its endpoint, perform application-level marker checks, or manage process cleanup. The integration harness performs the process start/read-back, and the disposable container is removed by pilot cleanup. No independent-host recovery, production RPO/RTO, or production restore service is established.
 
 
@@ -263,7 +263,17 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - `EtcdSnapshotRestore` accepts an optional `BackupAuditLog`. When configured, it writes `restore_started` before invoking etcdutl, followed by `restore_completed` with generation ID, snapshot revision, SHA-256, and elapsed milliseconds, or `restore_failed` with a sanitized exception class.
 - If the start event cannot be persisted, restore does not start. If the completion event cannot be persisted, the restored directory is removed; a cleanup failure is surfaced explicitly. Partial-directory cleanup errors are no longer silently ignored.
 - Added tests for missing snapshot files, malformed manifests, invalid etcdutl status JSON, failure audit events, audit-start fail-closed behavior, completion-audit failure cleanup, and explicit cleanup failure reporting.
-- Standard CI run 52705126911: **268 passed, 2 skipped, 1 warning in 7.65 seconds**.
+- Standard CI run 52705600630: **271 passed, 2 skipped, 1 warning in 7.90 seconds**.
 - The live etcd pilot now also checks the restore audit event order and verifies the completion event's generation ID, revision, and digest against the restored manifest.
 - Live etcd pilot run 52705126925: **28 passed in 51.55 seconds**.
 - Scope boundary: the adapter manages the etcdutl restore subprocess and partial data-directory cleanup. The disposable integration harness starts a second etcd process and its container-level cleanup removes that process at the end of the pilot. A reusable long-running restore-process supervisor and independent-host lifecycle are not implemented.
+
+
+### Restore path-isolation hardening — 2026-12-30
+
+- Restore now rejects a destination that overlaps the complete backup-store root, not merely the generation directory. It also rejects symlink components in the destination parent path and requires a previously unused destination path.
+- Peer URL parsing is strict: valid HTTP loopback host/port only, no credentials, query, or fragment. Every initial-cluster member name and peer URL is validated; invalid ports are rejected.
+- etcdutl status hash values are type-checked before optional comparison with the manifest.
+- Added tests for backup-store-root overlap, empty pre-existing destinations, symlinked parent components, malformed peer ports, and invalid boolean snapshot hashes.
+- Standard CI run 52705600630: **271 passed, 2 skipped, 1 warning in 7.90 seconds**.
+- Live etcd pilot run 52705600688: **28 passed in 50.48 seconds**.
