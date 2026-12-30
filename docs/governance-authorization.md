@@ -129,3 +129,34 @@ Once activated, the stores pin the exact GovernanceAuthority instance and
 reject runtime replacement with a different authority. This is a local
 composition/bootstrap guard; deployment code must still instantiate it before
 serving mutation requests and provide the real trusted infrastructure objects.
+
+
+## Administrative mutation surface audit — 2026-12-30
+
+The repository audit covered the HTTP API, identity directory, validator
+registry, vote journal, membership ledger, governance authority, coordinator
+fencing store/adapters, destination fencing stores, multi-destination barrier,
+and dispatcher.
+
+- The HTTP API exposes transaction submission/read/audit routes; no validator,
+  membership, quorum, or governance administration route was found.
+- `IdentityDirectory`, `ValidatorRegistry`, `MembershipLedger`, and
+  `VoteJournal` are the validator/membership/policy mutation surfaces and are
+  now covered by GovernanceRuntime activation.
+- `LocalKeyRegistry` is a separate in-memory transaction-envelope trust store;
+  it is not the validator registry and must not be used as membership authority.
+- `CoordinatorFenceStore.claim` and coordination-adapter leadership methods
+  control coordinator leases/fencing epochs, not validator membership.
+- `DestinationFenceStore.install_epoch` and the multi-destination barrier
+  manage destination fencing state, not validator membership.
+- The command dispatcher can append protocol commands, but membership
+  projection checks governance certificates and the trusted command journal.
+  Any future administrative command consumer must independently enforce its
+  action-specific GovernanceCertificate before applying state.
+- The existing API does not yet instantiate GovernanceRuntime because it has
+  no administrative membership/governance endpoints. A future network service
+  must activate GovernanceRuntime before exposing any such endpoints.
+
+This audit is a code-surface review, not proof of multi-host authorization or
+distributed consensus. Coordinator leases, command journals and fencing stores
+remain local/adapter prototypes pending independent multi-host testing.

@@ -982,7 +982,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Standard CI run 52838039578 on commit 1628f9af62ccaa13244bb305e2baea18ccd7a35f: 423 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 9.26 seconds; full workflow succeeded.
 - [~] Policy history and governance audit are local SQLite only. No independent multi-host authority, replicated audit, or consensus-backed policy transition is proven.
 - [~] A transition is authorized by the old policy and the new policy's genesis signature; operational key custody and recovery procedures remain deployment requirements.
-- [ ] Perform a repository-wide audit of every administrative mutation and command entry point to identify any remaining bypass path.
+- [x] Perform a repository-wide audit of administrative mutation and command entry points: HTTP API has no admin routes; IdentityDirectory, ValidatorRegistry, MembershipLedger and VoteJournal are governance-gated; coordinator lease/fencing and LocalKeyRegistry are explicitly separate from validator membership. Future command consumers must enforce action-specific certificates.
 - [ ] Add independent multi-process and multi-host governance failover, equivocation, partition, and replay tests.
 
 ### Governance approval acceptance-time integrity — 2026-12-30
@@ -1032,3 +1032,15 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Standard CI run 52840590330 on commit abf9d15ea57806efc9fd6b0e4995226c458482b9: 442 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 10.77 seconds; full workflow succeeded.
 - [~] GovernanceRuntime is a composition/bootstrap helper; the deployment entry point must instantiate and activate it before exposing any mutation API.
 - [~] All authority stores and journals remain local SQLite implementations. This does not provide replicated governance, multi-host finality, or Byzantine fault tolerance.
+
+### Repository-wide administrative mutation surface audit — 2026-12-30
+
+- [x] Inspect HTTP API routes; only transaction submit/read and audit routes exist, with no validator/membership/quorum admin endpoints.
+- [x] Inspect IdentityDirectory, ValidatorRegistry, MembershipLedger, VoteJournal and GovernanceAuthority mutation paths.
+- [x] Inspect CoordinatorFenceStore, SQLite/etcd coordination adapters, DestinationFenceStore, etcd destination store, MultiDestinationFenceBarrier and FencedCommandDispatcher.
+- [x] Classify LocalKeyRegistry as transaction-envelope trust only, not validator membership authority.
+- [x] Classify coordinator lease claims and destination epoch installation as fencing/coordination state, not validator membership changes.
+- [x] Confirm membership projection checks governance certificates and trusted command-journal provenance.
+- [~] Future administrative command consumers must add action-specific certificate enforcement before applying state; generic command append alone is not authorization.
+- [~] No production server currently wires GovernanceRuntime because the API has no administrative endpoints. Any future network/admin service must activate it before serving mutations.
+- [~] Audit is a source-level review; it does not prove distributed or multi-host authorization.
