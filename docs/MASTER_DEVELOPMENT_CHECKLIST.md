@@ -677,11 +677,24 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Remove restored data if the completion audit event cannot be persisted.
 - [x] Surface partial-directory cleanup failures rather than silently ignoring them.
 - [x] Test missing snapshot, malformed manifest, invalid etcdutl status JSON, start-audit failure, completion-audit failure, and cleanup failure.
-- [x] Standard CI run 52705126911: 268 passed, 2 skipped, 1 warning in 7.65 seconds.
-- [x] Live pilot verifies restore audit order and completion metadata; run 52705126925: 28 passed in 51.55 seconds.
+- [x] Standard CI run 52705600630: 271 passed, 2 skipped, 1 warning in 7.90 seconds.
+- [x] Live pilot verifies restore audit order and completion metadata; run 52705600688: 28 passed in 50.48 seconds.
 - [~] Restored etcd process is started and read back by the disposable integration harness; its container is removed by pilot cleanup. No reusable process supervisor API exists yet.
 - [ ] Add independent process supervisor with bounded health/authentication/read-back and guaranteed terminate/kill/wait cleanup.
 - [ ] Validate path overlap against the entire backup-store root, not only the generation directory.
 - [ ] Add invalid status hash, invalid numeric metadata, malformed peer URL, and audit tamper-detection tests.
 - [ ] Add unavailable endpoint, expired credentials, restore/backup concurrency, and interrupted process-start tests.
 - [ ] Add RPO/RTO measurements and off-host recovery validation.
+
+
+### Restore path-isolation hardening — 2026-12-30
+
+- [x] Reject destination paths that overlap the entire backup-store root.
+- [x] Reject symlink components in destination parent paths.
+- [x] Require a previously unused restore destination.
+- [x] Strictly validate loopback peer URLs, member names, and peer ports.
+- [x] Validate etcdutl status hash type before manifest comparison.
+- [x] Add negative tests for each of the above.
+- [x] Standard CI run 52705600630: 271 passed, 2 skipped, 1 warning in 7.90 seconds.
+- [x] Live etcd pilot run 52705600688: 28 passed in 50.48 seconds.
+- [~] The disposable pilot removes the restored etcd process by removing its containing member container. A reusable standalone restore-process supervisor is still open.
