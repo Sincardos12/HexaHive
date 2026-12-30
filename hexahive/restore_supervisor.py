@@ -7,11 +7,13 @@ isolation.
 from __future__ import annotations
 
 import base64
+import fcntl
 import json
 import os
 import shutil
 import ssl
 import subprocess
+import stat
 import threading
 import time
 import uuid
@@ -42,6 +44,7 @@ class RestoreProcessConfig:
     shutdown_timeout_seconds: float = 5.0
     keep_successful_data: bool = False
     extra_args: tuple[str, ...] = ()
+    coordination_lock_path: str | os.PathLike[str] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.etcd, str) or not self.etcd.strip():
@@ -62,6 +65,8 @@ class RestoreProcessConfig:
             raise ValueError("client_url and peer_url must use separate ports")
         if not isinstance(self.extra_args, tuple) or any(not isinstance(arg, str) or not arg for arg in self.extra_args):
             raise ValueError("extra_args must be a tuple of non-empty strings")
+        if self.coordination_lock_path is not None and not str(self.coordination_lock_path).strip():
+            raise ValueError("coordination_lock_path must be a non-empty path")
         for name, value in (("startup_timeout_seconds", self.startup_timeout_seconds),
                             ("health_timeout_seconds", self.health_timeout_seconds),
                             ("shutdown_timeout_seconds", self.shutdown_timeout_seconds)):
@@ -156,6 +161,43 @@ class EtcdRestoreProcessSupervisor:
         self.sleep = sleep
         self._lock = threading.Lock()
 
+    def _acquire_coordination_lock(self) -> int | None:
+        configured = self.config.coordination_lock_path
+        if configured is None:
+            return None
+        path = Path(configured)
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if path.parent.is_symlink() or not path.parent.is_dir():
+                raise RestoreSupervisorError("coordination lock parent must be a real directory")
+            descriptor = os.open(
+                path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600
+            )
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                os.close(descriptor)
+                raise RestoreSupervisorError("coordination lock must be a regular file")
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                os.close(descriptor)
+                raise RestoreSupervisorError(
+                    "another backup or restore operation is already active"
+                ) from exc
+            return descriptor
+        except RestoreSupervisorError:
+            raise
+        except OSError as exc:
+            raise RestoreSupervisorError("could not safely acquire backup/restore coordination lock") from exc
+
+    @staticmethod
+    def _release_coordination_lock(descriptor: int | None) -> None:
+        if descriptor is None:
+            return
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(descriptor)
+
     @staticmethod
     def _stop(process: subprocess.Popen, timeout: float) -> None:
         if process.poll() is not None:
@@ -200,7 +242,9 @@ class EtcdRestoreProcessSupervisor:
             raise ValueError("marker_key must be non-empty bytes")
         if not isinstance(marker_value, bytes):
             raise ValueError("marker_value must be bytes")
+        coordination_descriptor = self._acquire_coordination_lock()
         if not self._lock.acquire(blocking=False):
+            self._release_coordination_lock(coordination_descriptor)
             raise RestoreSupervisorError("another restore request is already active")
         generation = Path(generation_dir)
         destination = Path(destination_dir)
@@ -279,6 +323,7 @@ class EtcdRestoreProcessSupervisor:
                 except Exception as exc:
                     cleanup_error = cleanup_error or exc
             self._lock.release()
+            self._release_coordination_lock(coordination_descriptor)
             if cleanup_error is not None:
                 raise RestoreSupervisorError("restore cleanup failed") from cleanup_error
         if primary_error is not None:
