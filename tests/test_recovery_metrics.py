@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from hexahive.backup_audit import BackupAuditError, BackupAuditLog
 from hexahive.recovery_metrics import (
     RecoveryMarker,
     RecoveryMeasurementError,
@@ -143,3 +144,41 @@ def test_rejects_missing_marker_evidence_and_invalid_times():
             restore_started_at=T0 + timedelta(seconds=2),
             restore_completed_at=T0 + timedelta(seconds=1),
         )
+
+
+
+def test_recovery_report_is_written_to_allowlisted_audit_event(tmp_path):
+    source = [marker(1, 10, 0), marker(2, 11, 60), marker(3, 12, 120)]
+    report = measure_recovery(
+        source, source[:2], snapshot_revision=11,
+        restore_started_at=T0 + timedelta(seconds=130),
+        restore_completed_at=T0 + timedelta(seconds=142),
+    )
+    audit = BackupAuditLog(tmp_path / "recovery-audit.jsonl")
+    event = audit.record(
+        "recovery_measured", operation_id="recovery-01", result="measured",
+        generation_id="snapshot-generation", **report.to_audit_fields(),
+    )
+    assert event["rpo_ms"] == 60_000
+    assert event["rto_ms"] == 12_000
+    assert audit.read_events() == (event,)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("rpo_ms", -1),
+    ("rto_ms", True),
+    ("source_latest_revision", "12"),
+    ("restored_latest_revision", -1),
+    ("markers_written", -1),
+    ("markers_restored", True),
+    ("source_latest_marker_id", "unsafe marker id"),
+    ("restored_latest_marker_id", "../path"),
+])
+def test_audit_rejects_invalid_recovery_measurement_fields(tmp_path, field, value):
+    audit = BackupAuditLog(tmp_path / "recovery-audit.jsonl")
+    with pytest.raises(BackupAuditError):
+        audit.record(
+            "recovery_measured", operation_id="recovery-02", result="measured",
+            **{field: value},
+        )
+    assert audit.read_events() == ()
