@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 import time
 import threading
@@ -29,6 +30,10 @@ from hexahive.etcd_snapshot_backup import (
     SnapshotCaptureError,
     SnapshotCredentials,
 )
+from hexahive.backup_audit import BackupAuditLog
+from hexahive.backup_runner import BackupRunCoordinator
+from hexahive.backup_schedule import BackupSchedule
+from hexahive.backup_service import EtcdBackupService
 
 requests = pytest.importorskip("requests", reason="install requirements-etcd-pilot.txt for live etcd tests")
 etcd_auth = pytest.importorskip("hexahive.etcd_auth", reason="install requirements-etcd-pilot.txt for live etcd tests")
@@ -1436,13 +1441,23 @@ def test_live_authenticated_snapshot_adapter_publishes_verified_generation(tmp_p
         etcdutl=os.environ["ETCD_PILOT_ETCDUTL"],
     )
 
-    generation = adapter.create(generation_id="live-etcd-pilot")
+    audit = BackupAuditLog(tmp_path / "live-audit.jsonl")
+    coordinator = BackupRunCoordinator(tmp_path / "live-run", audit)
+    service = EtcdBackupService(adapter, BackupSchedule(300), coordinator, audit)
+
+    generation = service.run_if_due(now=datetime.now(timezone.utc))
+    assert generation is not None
     manifest, verification = verify_generation(generation)
 
     assert manifest.revision > 0
     assert manifest.total_key >= 1
     assert verification.size_bytes > 0
     assert (generation / "snapshot.db").is_file()
+    events = audit.read_events()
+    assert [event["event_type"] for event in events] == ["backup_started", "backup_completed"]
+    assert events[-1]["generation_id"] == manifest.generation_id
+    assert events[-1]["snapshot_revision"] == manifest.revision
+    assert events[-1]["snapshot_sha256"] == verification.sha256
 
 
 def test_live_snapshot_adapter_rejects_wrong_credentials_without_publication(tmp_path, cluster_config):
