@@ -965,5 +965,22 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Standard CI run 52837679662 on commit 561cdbb7abc3ce3d85ca9da7774d7d55340bff34: 418 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 10.25 seconds; full workflow succeeded.
 - [~] Governance enforcement remains opt-in at construction/bootstrap; production wiring must enable it before exposing registry or membership mutation endpoints.
 - [~] Membership state and command journal remain local SQLite prototypes. No multi-host replicated governance authority or consensus-backed atomic commit is proven.
-- [ ] Implement signed governance-policy epoch transitions, including approval by the currently trusted policy, replay protection, recovery and conflicting-transition resolution.
+- [x] Implement signed governance-policy epoch transitions, including approval by the currently trusted policy, sequential epoch enforcement, explicit new genesis-key signature, active distinct approver identities, role coverage, and append-only policy history.
 - [ ] Integrate governance authorization into any remaining administrative command/API surfaces and add a repository-wide bypass audit.
+
+### Signed governance-policy epoch transitions — 2026-12-30
+
+- [x] Add an explicit `GOVERNANCE_POLICY_TRANSITION` action requiring a certificate issued under the currently trusted governance policy.
+- [x] Require the new policy to preserve network_id and advance exactly one epoch; reject epoch skips and cross-network transitions.
+- [x] Require a genesis-key signature over the new canonical policy snapshot, bound into the old-policy-approved transition payload.
+- [x] Validate the new genesis key and every new approver key at the transition effective time.
+- [x] Require enough distinct active validator identities for the new threshold and prove required-role coverage using distinct identities; multiple keys for one validator do not increase the count.
+- [x] Persist policy history with old/new policy hashes, canonical snapshots, new genesis signature, transition certificate evidence, effective timestamp, and append-only update/delete guards.
+- [x] Update the active policy binding transactionally and reject concurrent or replayed transitions against a stale policy.
+- [x] Verify that the new policy can reopen the database after transition and that the previous policy cannot reopen as current.
+- [x] Add tests for successful transition/restart, epoch skip, network change, inactive approver, duplicate validator identities, and policy-history immutability.
+- [x] Standard CI run 52838039578 on commit 1628f9af62ccaa13244bb305e2baea18ccd7a35f: 423 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 9.26 seconds; full workflow succeeded.
+- [~] Policy history and governance audit are local SQLite only. No independent multi-host authority, replicated audit, or consensus-backed policy transition is proven.
+- [~] A transition is authorized by the old policy and the new policy's genesis signature; operational key custody and recovery procedures remain deployment requirements.
+- [ ] Perform a repository-wide audit of every administrative mutation and command entry point to identify any remaining bypass path.
+- [ ] Add independent multi-process and multi-host governance failover, equivocation, partition, and replay tests.
