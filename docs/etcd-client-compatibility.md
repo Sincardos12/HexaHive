@@ -231,3 +231,13 @@ A live concurrency test now releases twelve independent etcd destination clients
 The live three-member etcd pilot now stops one follower while the remaining two members retain quorum and commit five distinct application writes. The stopped follower is restarted, the cluster is checked for a consistent three-member leader view, and each committed value is read directly from the restarted follower endpoint. The live pilot passed **25 integration tests in 49.39 seconds**; standard CI passed **189 tests, 2 skipped, 1 warning**.
 
 This verifies etcd member catch-up for this bounded same-host container scenario. It does not validate disk corruption, backup restore, long-term retention, independent-host or cross-region recovery, or HexaHive's application-level transaction replication across separate production storage systems.
+
+
+
+### Authenticated etcd snapshot restore and live read-back — 2026-12-30
+
+The three-member etcd v3.7.5 pilot now verifies a complete snapshot round trip. The test writes a unique key/value through the application client, creates a snapshot through the authenticated etcd endpoint, checks snapshot metadata with `etcdutl snapshot status`, and restores the snapshot into an isolated data directory. It then starts a separate etcd process against that restored directory on dedicated loopback client/peer ports, authenticates with the disposable pilot's JWT credentials, and reads the original key directly from the restored instance. The returned value must exactly match the pre-snapshot value.
+
+The initial implementation of the file check failed because the distroless etcd image contains neither a shell `test` utility nor general-purpose cleanup tools. The test was changed to validate the restored data through etcd itself rather than relying on utilities absent from the image. The corrected live pilot completed successfully: **26 integration tests passed in 48.22 seconds**. Standard CI completed successfully with **189 passed, 2 skipped, 1 warning in 7.06 seconds**.
+
+The restored etcd process runs inside the disposable source-member container, uses separate loopback ports, and is removed when the pilot's container cleanup runs. This demonstrates snapshot creation, restore, process startup, authentication, and value read-back in this same-host CI environment. It does not establish a production backup schedule, off-host or off-region backup durability, retention/rotation policy, encryption/key custody for stored backups, restore-time objectives, independent-host disaster recovery, or HexaHive application-level distributed storage recovery. Those remain open release gates.
