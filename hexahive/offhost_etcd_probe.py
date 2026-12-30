@@ -275,6 +275,12 @@ def _read_metadata(path: Path) -> dict[str, Any]:
         raise OffhostEtcdProbeError("post-snapshot marker key is invalid") from exc
     if not post_snapshot_key or len(post_snapshot_key) > 4096:
         raise OffhostEtcdProbeError("post-snapshot marker key is outside configured bounds")
+    try:
+        original_marker_key = base64.b64decode(raw["marker_key_b64"], validate=True)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise OffhostEtcdProbeError("binary marker key is invalid") from exc
+    if post_snapshot_key == original_marker_key:
+        raise OffhostEtcdProbeError("post-snapshot marker key must differ from the included marker")
     fingerprint = raw.get("backup_runner_fingerprint")
     if not isinstance(fingerprint, str) or len(fingerprint) != 64 or any(ch not in "0123456789abcdef" for ch in fingerprint):
         raise OffhostEtcdProbeError("backup runner fingerprint is invalid")
@@ -460,8 +466,6 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
         "snapshot_revision": manifest.revision,
         "source_latest_revision": metadata["source_latest_revision"],
         "rpo_revision_delta": metadata["source_latest_revision"] - manifest.revision,
-        "rpo_ms": rpo_ms,
-        "overall_recovery_rto_ms": overall_recovery_ms,
         "snapshot_sha256": verification.sha256,
     }
 
@@ -545,6 +549,8 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
     generation = repository.restore_generation(metadata["generation_id"], local_store)
     remote_restore_ms = max(0, int((time.monotonic() - remote_started) * 1000))
     manifest, verification = verify_generation(generation, max_snapshot_bytes=5 * 1024 * 1024 * 1024)
+    if manifest.created_at != metadata.get("created_at"):
+        raise OffhostEtcdProbeError("restored manifest timestamp does not match publish-runner metadata")
     manifest_sha = hashlib.sha256((generation / "manifest.json").read_bytes()).hexdigest()
     if manifest_sha != metadata.get("manifest_sha256"):
         raise OffhostEtcdProbeError("restored remote manifest digest does not match publish-runner metadata")
@@ -622,6 +628,10 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
         "etcd_version": manifest.etcd_version,
         "snapshot_size_bytes": verification.size_bytes,
         "snapshot_revision": manifest.revision,
+        "source_latest_revision": metadata["source_latest_revision"],
+        "rpo_revision_delta": metadata["source_latest_revision"] - manifest.revision,
+        "rpo_ms": rpo_ms,
+        "overall_recovery_rto_ms": overall_recovery_ms,
         "snapshot_sha256": verification.sha256,
         "remote_download_verify_publish_ms": remote_restore_ms,
         "etcd_process_restore_and_marker_verify_ms": etcd_restore_ms,
