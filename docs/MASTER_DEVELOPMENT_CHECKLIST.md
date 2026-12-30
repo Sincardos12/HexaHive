@@ -876,6 +876,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Persist the first policy snapshot in the local SQLite vote journal and refuse changed membership, epoch or quorum for an existing network/round pair.
 - [x] Bind the policy snapshot before ValidationService replays or accepts votes.
 - [x] Add tests for persistence across journal reopen, deterministic hash reuse, changed membership/quorum/epoch rejection, and service restart protection.
+- [x] Standard CI run 52827588276 on commit `faa7b09f446a3345c1e880f57c10569552bf1354`: 382 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 9.69 seconds; workflow completed successfully.
 - [~] This is a local immutable journal binding, not distributed consensus or a network-wide membership authority. The first process that binds a new round still relies on trusted local policy input.
 - [ ] Define authenticated governance/authorization for creating new epochs and policy snapshots.
 - [ ] Add persistent validator identity/key lifecycle and historical revocation effective-time semantics.
