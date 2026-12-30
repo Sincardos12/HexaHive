@@ -708,11 +708,12 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Remove failed restore data by default; retain successful data only with explicit `keep_successful_data=True`.
 - [x] Give the supervisor ownership of restore start/success/failure audit events and elapsed milliseconds; fail closed when audit start cannot be recorded.
 - [x] Add mocked failure-injection tests for process launch, initialization crash, endpoint/probe failure, marker failure, timeout, terminate/kill/wait, cleanup, audit-start failure, and same-instance concurrent calls.
-- [x] Standard CI run 52709936795 on commit `35360dd2f7e1f4e4f60cce3643951c417b4106d9`: 286 passed, 2 skipped, 1 warning in 7.86 seconds.
-- [~] The tests use fake process/probe adapters; live supervisor operation with etcd 3.7.5 is not yet proven. Concrete HTTP/JWT probe behavior still needs dedicated integration tests.
+- [x] Standard CI run 52712829841 on commit `b900dd75f18b73a507af73214ac3c1cd7489480a`: 292 passed, 2 skipped, 1 warning in 8.07 seconds.
+- [x] Live etcd 3.7.5 pilot run 52712829909: 28 passed in 52.91 seconds; actual restored process/container started, authenticated marker bytes read back, stopped and waited, container removed, and temporary restore directory cleaned.
+- [x] The live pilot verifies `restore_started`/`restore_completed` audit order, generation/revision/digest/elapsed metadata, unchanged source snapshot bytes, and continued source-cluster readability.
+- [~] Failure-injection cases for invalid/expired credentials, endpoint/marker failures, process launch/crash, terminate/kill/wait, cleanup and audit failures still use fake process/probe adapters; the live pilot currently verifies the successful path.
 - [~] Concurrency exclusion is currently per supervisor instance only; cross-process/cross-instance restore locking and backup snapshot-capture coordination are not implemented.
-- [ ] Run the supervisor in the live etcd 3.7.5 pilot and prove real process termination and data cleanup.
-- [ ] Add failure injection for real invalid/expired credentials, missing/wrong marker, endpoint unavailable, process exit after readiness, completion-audit failure, and backup/restore overlap.
+- [ ] Add real-process failure injection for wrong/expired credentials, unavailable endpoint, missing/wrong marker, unexpected process exit, completion-audit failure, and backup/restore overlap.
 - [ ] Measure RPO/RTO from timestamped transaction markers and successful byte-exact read-back.
 - [ ] Add repeatable restore tests across snapshot sizes and interrupted backup/restore process tests.
 - [ ] Integrate retention only after successful supervised verification; audit every prune decision/deletion.
