@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import subprocess
 import threading
 from pathlib import Path
@@ -13,6 +15,7 @@ from hexahive.restore_supervisor import (
     EtcdRestoreProcessSupervisor,
     RestoreProcessConfig,
     RestoreSupervisorError,
+    EtcdV3RestoreProbe,
 )
 
 
@@ -117,6 +120,7 @@ def test_supervised_restore_verifies_marker_stops_process_and_cleans_data(tmp_pa
     )
     assert result[0] == restored
     assert probe.calls == 1
+    command = supervisor.process_factory
     assert process.terminated and process.exited
     assert not restored.exists()
     events = supervisor.audit.read_events()
@@ -230,3 +234,115 @@ def test_concurrent_restore_request_is_rejected(tmp_path):
     release.set()
     worker.join(timeout=2)
     assert not worker.is_alive()
+
+
+def test_probe_authenticates_and_compares_exact_key_and_value_bytes(tmp_path, monkeypatch):
+    probe = EtcdV3RestoreProbe()
+    responses = [
+        {"health": "true"},
+        {"token": "jwt-token"},
+        {"kvs": [{"key": base64.b64encode(b"/marker").decode(),
+                   "value": base64.b64encode(b"\\x00exact\\xff").decode()}]},
+    ]
+    seen = []
+    class Response:
+        def __init__(self, value):
+            self.value = value
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def read(self, limit):
+            return json.dumps(self.value).encode()
+    def fake_urlopen(request, timeout, context):
+        seen.append((request.full_url, request.get_method(), request.headers.get("Authorization"), timeout))
+        return Response(responses.pop(0))
+    monkeypatch.setattr("hexahive.restore_supervisor.urlopen", fake_urlopen)
+    assert probe.verify("http://127.0.0.1:22379", username="u", password="p",
+                        marker_key=b"/marker", marker_value=b"\\x00exact\\xff", timeout=1)
+    assert seen[0][0].endswith("/health")
+    assert seen[1][0].endswith("/v3/auth/authenticate")
+    assert seen[2][2] == "jwt-token"
+
+
+def test_probe_rejects_wrong_marker_key_and_wrong_value(monkeypatch):
+    probe = EtcdV3RestoreProbe()
+    for returned_key, returned_value in ((b"/other", b"v"), (b"/marker", b"wrong")):
+        responses = [{"health": "true"}, {"token": "jwt"},
+                     {"kvs": [{"key": base64.b64encode(returned_key).decode(),
+                               "value": base64.b64encode(returned_value).decode()}]}]
+        class Response:
+            def __init__(self, value): self.value = value
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self, limit): return json.dumps(self.value).encode()
+        monkeypatch.setattr("hexahive.restore_supervisor.urlopen",
+                            lambda *args, **kwargs: Response(responses.pop(0)))
+        assert not probe.verify("http://127.0.0.1:22379", username="u", password="p",
+                                marker_key=b"/marker", marker_value=b"v", timeout=1)
+
+
+def test_probe_rejects_expired_or_invalid_credentials(monkeypatch):
+    probe = EtcdV3RestoreProbe()
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def read(self, limit): return b'{"health":"true"}'
+    calls = 0
+    def fake_urlopen(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return Response()
+        from urllib.error import HTTPError
+        raise HTTPError("http://127.0.0.1:22379/v3/auth/authenticate", 401, "unauthorized", {}, None)
+    monkeypatch.setattr("hexahive.restore_supervisor.urlopen", fake_urlopen)
+    assert not probe.verify("http://127.0.0.1:22379", username="expired", password="p",
+                            marker_key=b"k", marker_value=b"v", timeout=1)
+
+
+def test_process_exit_immediately_after_marker_readback_is_rejected(tmp_path):
+    process = FakeProcess()
+    class ExitAfterProbe:
+        def verify(self, endpoint, **kwargs):
+            process.exited = True
+            return True
+    supervisor, generation, restored, _, _ = make_supervisor(
+        tmp_path, process=process, probe=ExitAfterProbe()
+    )
+    with pytest.raises(RestoreSupervisorError, match="did not complete"):
+        supervisor.restore_and_verify(generation, restored, marker_key=b"k", marker_value=b"v")
+    assert not restored.exists()
+
+
+def test_completion_audit_failure_removes_data_and_stops_process(tmp_path):
+    class CompletionAuditFailure:
+        def __init__(self): self.events = []
+        def record(self, event_type, **kwargs):
+            self.events.append(event_type)
+            if event_type == "restore_completed":
+                raise OSError("audit disk failure")
+    audit = CompletionAuditFailure()
+    supervisor, generation, restored, process, _ = make_supervisor(tmp_path, audit=audit)
+    with pytest.raises(RestoreSupervisorError, match="did not complete"):
+        supervisor.restore_and_verify(generation, restored, marker_key=b"k", marker_value=b"v")
+    assert process.terminated
+    assert not restored.exists()
+    assert audit.events == ["restore_started", "restore_completed", "restore_failed"]
+
+
+def test_startup_configuration_uses_restored_member_cluster_flags(tmp_path):
+    supervisor, generation, restored, _, _ = make_supervisor(tmp_path, keep=True)
+    supervisor.config = RestoreProcessConfig(
+        etcd="etcd", member_name="restore-test",
+        client_url="http://127.0.0.1:22379", peer_url="http://127.0.0.1:22380",
+        keep_successful_data=True, extra_args=("--auth-token=jwt,test-config",),
+    )
+    commands = []
+    class CaptureProcess(FakeProcess):
+        pass
+    supervisor.process_factory = lambda command, **kwargs: (commands.append(command) or CaptureProcess())
+    supervisor.restore_and_verify(generation, restored, marker_key=b"k", marker_value=b"v")
+    assert "--initial-cluster=restore-test=http://127.0.0.1:22380" in commands[0]
+    assert "--initial-cluster-state=new" in commands[0]
+    assert "--auth-token=jwt,test-config" in commands[0]
