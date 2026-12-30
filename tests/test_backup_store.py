@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import stat
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -79,7 +78,7 @@ def test_publish_rejects_snapshot_digest_mismatch_and_cleans_stage(tmp_path):
     source = tmp_path / "source.db"
     source.write_bytes(PAYLOAD)
     store = make_store(tmp_path)
-    wrong = make_manifest(payload=b"other bytes")
+    wrong = make_manifest(payload=b"X" + PAYLOAD[1:])
 
     with pytest.raises(BackupIntegrityError, match="digest"):
         store.publish(source, wrong)
