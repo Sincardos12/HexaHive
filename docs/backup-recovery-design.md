@@ -252,7 +252,18 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - The adapter refuses existing non-empty destinations, symlink destinations and symlinked parent components, paths inside/overlapping the backup generation, non-loopback peer URLs, malformed cluster membership, and missing restore parents.
 - Restore uses a bounded subprocess timeout and a restricted child environment containing only `PATH`. Failed status inspection, tool launch, timeout, or restore command removes the newly-created partial destination. The source generation is never modified.
 - Unit tests cover successful command construction, SHA/manifest corruption, destination safety, metadata mismatch, tool failure, timeout, missing executable, and cleanup.
-- Standard CI run 52704192348, commit `c488337eb010abd96a6baf656eaa583f752c39f6`: **263 passed, 2 skipped, 1 warning in 7.39 seconds**.
+- Standard CI run 52705126911, commit `a3f76b21011d1f3438e7f627634a458f0aa8916e`: **268 passed, 2 skipped, 1 warning in 7.65 seconds**.
 - The live three-member etcd pilot now exercises this adapter: it creates a real snapshot, publishes a local immutable generation, restores it with the copied etcd 3.7.5 `etcdutl` binary to a new host directory, copies that restored directory into the disposable member container, starts a separate etcd process on distinct loopback ports, authenticates with the pilot root account, and reads back the exact marker value.
-- Live etcd pilot run 52704192325: **28 passed in 52.19 seconds**. The test subsequently verifies the original source cluster still returns the original marker after the corrupt-snapshot rejection checks.
+- Live etcd pilot run 52705126925: **28 passed in 51.55 seconds**. The test subsequently verifies the original source cluster still returns the original marker after the corrupt-snapshot rejection checks.
 - Limitations: this is a same-host disposable CI proof. The adapter restores data but does not itself supervise the restored etcd process, authenticate its endpoint, perform application-level marker checks, or manage process cleanup. The integration harness performs the process start/read-back, and the disposable container is removed by pilot cleanup. No independent-host recovery, production RPO/RTO, or production restore service is established.
+
+
+### Restore audit and negative-path hardening — 2026-12-30
+
+- `EtcdSnapshotRestore` accepts an optional `BackupAuditLog`. When configured, it writes `restore_started` before invoking etcdutl, followed by `restore_completed` with generation ID, snapshot revision, SHA-256, and elapsed milliseconds, or `restore_failed` with a sanitized exception class.
+- If the start event cannot be persisted, restore does not start. If the completion event cannot be persisted, the restored directory is removed; a cleanup failure is surfaced explicitly. Partial-directory cleanup errors are no longer silently ignored.
+- Added tests for missing snapshot files, malformed manifests, invalid etcdutl status JSON, failure audit events, audit-start fail-closed behavior, completion-audit failure cleanup, and explicit cleanup failure reporting.
+- Standard CI run 52705126911: **268 passed, 2 skipped, 1 warning in 7.65 seconds**.
+- The live etcd pilot now also checks the restore audit event order and verifies the completion event's generation ID, revision, and digest against the restored manifest.
+- Live etcd pilot run 52705126925: **28 passed in 51.55 seconds**.
+- Scope boundary: the adapter manages the etcdutl restore subprocess and partial data-directory cleanup. The disposable integration harness starts a second etcd process and its container-level cleanup removes that process at the end of the pilot. A reusable long-running restore-process supervisor and independent-host lifecycle are not implemented.
