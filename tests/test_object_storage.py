@@ -4,6 +4,7 @@ import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
+from threading import Lock
 
 import pytest
 
@@ -32,16 +33,18 @@ class FakeS3Client:
         self.fail_put_key: str | None = None
         self.corrupt_get_key: str | None = None
         self.calls: list[tuple[str, str]] = []
+        self._lock = Lock()
 
     def put_object(self, *, Bucket, Key, Body, Metadata, IfNoneMatch, **kwargs):
         assert IfNoneMatch == "*"
-        if Key == self.fail_put_key:
-            raise OSError("injected upload interruption")
-        self.calls.append(("put", Key))
-        identity = (Bucket, Key)
-        if identity in self.objects:
-            raise FakeClientError("PreconditionFailed")
-        self.objects[identity] = (Body.read(), dict(Metadata), kwargs.get("ServerSideEncryption"))
+        with self._lock:
+            if Key == self.fail_put_key:
+                raise OSError("injected upload interruption")
+            self.calls.append(("put", Key))
+            identity = (Bucket, Key)
+            if identity in self.objects:
+                raise FakeClientError("PreconditionFailed")
+            self.objects[identity] = (Body.read(), dict(Metadata), kwargs.get("ServerSideEncryption"))
 
     def get_object(self, *, Bucket, Key):
         payload, _, _ = self.objects[(Bucket, Key)]
