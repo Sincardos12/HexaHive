@@ -649,3 +649,21 @@ authority and destination-side atomic fencing for every protected external write
 - [ ] Implement isolated restore and verify sentinel key/value read-back.
 - [ ] Measure RPO/RTO using repeatable transaction markers and restore timing.
 - [ ] Validate off-host storage, encryption, key custody, and independent failure-domain recovery.
+
+
+### Isolated etcd snapshot restore adapter checkpoint — 2026-12-30
+
+- [x] Add a reusable restore adapter that verifies the stored generation before restore.
+- [x] Re-run etcdutl snapshot status and compare revision, key count, total size, and optional etcd snapshot hash against the manifest.
+- [x] Reject corrupt/missing snapshot content, non-empty destinations, symlink destinations/parent components, backup-generation overlap, and non-loopback peer URLs.
+- [x] Bound etcdutl status/restore commands with a configurable timeout.
+- [x] Remove newly-created partial restore directories after command failure, timeout, or tool launch error.
+- [x] Unit tests pass: standard CI run 52704192348, 263 passed, 2 skipped, 1 warning in 7.39 seconds.
+- [x] Live etcd pilot uses the restore adapter, starts a separate restored etcd process on distinct ports, authenticates, and reads the exact marker value.
+- [x] Verify the original source cluster still returns its marker after the corruption rejection test.
+- [x] Live etcd pilot run 52704192325: 28 passed in 52.19 seconds.
+- [~] The adapter does not yet supervise the restored etcd process or provide its own authenticated read-back/process cleanup API; the integration harness handles these steps inside a disposable container.
+- [ ] Add failure-injection coverage for missing snapshot files, malformed manifest, invalid etcdutl status JSON, bad snapshot status hash, and restore destination cleanup failures.
+- [ ] Add supervised restore process lifecycle with guaranteed stop/cleanup and authenticated health/read-back.
+- [ ] Add explicit wrong credentials, unavailable endpoint, interrupted backup/restore, and backup-vs-restore overlap tests.
+- [ ] Integrate restore audit events, RPO/RTO measurements, retention audit, and off-host backup validation.
