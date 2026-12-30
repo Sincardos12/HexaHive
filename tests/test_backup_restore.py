@@ -317,3 +317,51 @@ def test_restore_removes_data_if_completion_audit_fails(tmp_path, monkeypatch):
         restore.restore(generation, destination)
     assert not destination.exists()
     assert [event["event_type"] for event in audit.read_events()] == ["restore_started"]
+
+
+def test_restore_rejects_empty_existing_destination_and_backup_store_overlap(tmp_path):
+    generation = publish_generation(tmp_path)
+    restore = EtcdSnapshotRestore(runner=lambda *args, **kwargs: pytest.fail("must not run"))
+    empty_destination = tmp_path / "empty-existing"
+    empty_destination.mkdir()
+    with pytest.raises(SnapshotRestoreError, match="must not already exist"):
+        restore.restore(generation, empty_destination)
+
+    backup_root = generation.parents[1]
+    overlapping_destination = backup_root / "restore-output"
+    with pytest.raises(SnapshotRestoreError, match="overlap the backup store root"):
+        restore.restore(generation, overlapping_destination)
+    assert empty_destination.is_dir()
+    assert not overlapping_destination.exists()
+
+
+def test_restore_rejects_symlinked_parent_and_invalid_peer_url(tmp_path):
+    generation = publish_generation(tmp_path)
+    real_parent = tmp_path / "real-parent"
+    real_parent.mkdir()
+    linked_parent = tmp_path / "linked-parent"
+    linked_parent.symlink_to(real_parent, target_is_directory=True)
+    restore = EtcdSnapshotRestore(runner=lambda *args, **kwargs: pytest.fail("must not run"))
+    with pytest.raises(SnapshotRestoreError, match="symlink components"):
+        restore.restore(generation, linked_parent / "restored")
+
+    with pytest.raises(ValueError, match="valid loopback HTTP URL"):
+        SnapshotRestoreConfig(peer_url="http://127.0.0.1:99999")
+
+
+def test_restore_rejects_invalid_etcd_snapshot_status_hash(tmp_path):
+    generation = publish_generation(tmp_path)
+    destination = tmp_path / "invalid-status-hash"
+
+    def runner(command, **kwargs):
+        return subprocess.CompletedProcess(
+            command, 0,
+            json.dumps({
+                "revision": 22, "totalKey": 3, "totalSize": len(PAYLOAD), "hash": True
+            }), ""
+        )
+
+    restore = EtcdSnapshotRestore(runner=runner)
+    with pytest.raises(SnapshotRestoreError, match="invalid hash"):
+        restore.restore(generation, destination)
+    assert not destination.exists()
