@@ -224,3 +224,10 @@ The etcd-backed destination store now exposes bounded write-journal pagination u
 ### Concurrent destination write race at takeover — 2026-12-29
 
 A live concurrency test now releases twelve independent etcd destination clients to write under the old epoch while the coordinator lease is revoked and a new epoch is acquired. Every old write must either commit before revocation or fail as stale. The test verifies accepted old write revisions precede the new-epoch write, verifies new writes remain blocked until the destination barrier is installed, and confirms the destination journal contains no old-epoch writes after takeover. The live pilot passed **24 integration tests in 44.53 seconds**; standard CI passed **189 tests, 2 skipped**.
+
+
+### Stopped follower catch-up after restart — 2026-12-30
+
+The live three-member etcd pilot now stops one follower while the remaining two members retain quorum and commit five distinct application writes. The stopped follower is restarted, the cluster is checked for a consistent three-member leader view, and each committed value is read directly from the restarted follower endpoint. The live pilot passed **25 integration tests in 49.39 seconds**; standard CI passed **189 tests, 2 skipped, 1 warning**.
+
+This verifies etcd member catch-up for this bounded same-host container scenario. It does not validate disk corruption, backup restore, long-term retention, independent-host or cross-region recovery, or HexaHive's application-level transaction replication across separate production storage systems.
