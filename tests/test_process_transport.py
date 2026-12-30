@@ -29,11 +29,12 @@ def _setup(tmp_path):
     return members, service
 
 
-def _vote(member, decision="ACCEPT"):
+def _vote(member, decision="ACCEPT", *, policy_hash):
     private, key_id = member
     return sign_vote(private, network_id="tcp-testnet", transaction_id="tcp-tx",
         payload_hash="c" * 64, round_id="tcp-round", validator_key_id=key_id,
-        decision=decision, reason_codes=[], state_version="v1", issued_at=99)
+        decision=decision, reason_codes=[], state_version="v1", issued_at=99,
+        epoch=0, policy_hash=policy_hash)
 
 
 def test_independent_processes_submit_signed_votes_over_local_tcp(tmp_path):
@@ -42,7 +43,7 @@ def test_independent_processes_submit_signed_votes_over_local_tcp(tmp_path):
     output = context.Queue()
     with LocalTcpVoteCoordinator(service) as coordinator:
         workers = [
-            context.Process(target=_process_send, args=(coordinator.address, _vote(members[i]), output))
+            context.Process(target=_process_send, args=(coordinator.address, _vote(members[i], policy_hash=service.policy_hash), output))
             for i in range(2)
         ]
         for worker in workers:
@@ -59,7 +60,7 @@ def test_independent_processes_submit_signed_votes_over_local_tcp(tmp_path):
 
 def test_tcp_transport_rejects_invalid_signature_without_journaling(tmp_path):
     members, service = _setup(tmp_path)
-    vote = _vote(members[0])
+    vote = _vote(members[0], policy_hash=service.policy_hash)
     vote["decision"] = "REJECT"
     with LocalTcpVoteCoordinator(service) as coordinator:
         response = send_vote(coordinator.address, vote)
@@ -77,7 +78,7 @@ def test_tcp_transport_rejects_oversized_client_message(tmp_path):
     members, service = _setup(tmp_path)
     with LocalTcpVoteCoordinator(service, max_message_bytes=256) as coordinator:
         try:
-            send_vote(coordinator.address, _vote(members[0]), max_message_bytes=256)
+            send_vote(coordinator.address, _vote(members[0], policy_hash=service.policy_hash), max_message_bytes=256)
         except ValueError as exc:
             assert "size limit" in str(exc)
         else:
@@ -94,7 +95,7 @@ def _raw_exchange(address, payload):
 
 def test_tcp_transport_rejects_duplicate_json_keys(tmp_path):
     members, service = _setup(tmp_path)
-    vote = _vote(members[0])
+    vote = _vote(members[0], policy_hash=service.policy_hash)
     import json
     encoded = json.dumps(vote, separators=(",", ":"))
     duplicate = encoded[:-1] + ',"decision":"REJECT"}' + chr(10)
@@ -108,7 +109,7 @@ def test_tcp_transport_rejects_invalid_utf8_without_crashing_server(tmp_path):
     members, service = _setup(tmp_path)
     with LocalTcpVoteCoordinator(service) as coordinator:
         response = _raw_exchange(coordinator.address, bytes([255]) + bytes([10]))
-        follow_up = send_vote(coordinator.address, _vote(members[0]))
+        follow_up = send_vote(coordinator.address, _vote(members[0], policy_hash=service.policy_hash))
     assert b'"status":"REJECTED"' in response
     assert follow_up["status"] == "ACCEPTED"
 
