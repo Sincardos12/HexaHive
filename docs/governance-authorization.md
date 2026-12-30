@@ -88,3 +88,19 @@ stored with the immutable round-policy record and reverified during restart
 before vote replay. Legacy round-policy rows without governance evidence cannot
 be promoted into governance-required operation; they fail closed. This
 continues to be a local journal boundary, not a distributed policy authority.
+
+
+## Trusted approval acceptance time
+
+Governance approvals now have a separate append-only local receipt record
+containing the trusted acceptance timestamp. The approval signature still
+covers the validator-declared signing time and proposal bindings; the authority
+records when it actually received and accepted that signed approval. A key
+revoked after acceptance does not retroactively invalidate the approval, but
+a signature delivered only after the key's effective revocation is rejected,
+even if its self-declared signing time was backdated.
+
+On upgrade, missing receipts are recovered from matching append-only approval
+audit events where possible. If no trustworthy acceptance evidence exists, the
+legacy approval cannot be used to form a certificate. This is local SQLite
+evidence and not an independent trusted timestamping service.

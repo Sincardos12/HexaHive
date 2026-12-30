@@ -178,7 +178,7 @@ def test_round_policy_journal_rows_are_immutable(tmp_path):
     with sqlite3.connect(path) as conn:
         with pytest.raises(sqlite3.IntegrityError, match="immutable"):
             conn.execute(
-                "UPDATE validation_round_policies SET quorum=3 WHERE network_id=? AND round_id=?",
+                "UPDATE validation_round_policies SET policy_json='{}' WHERE network_id=? AND round_id=?",
                 (policy.network_id, policy.round_id),
             )
         with pytest.raises(sqlite3.IntegrityError, match="immutable"):

@@ -11,6 +11,7 @@ import hashlib
 import json
 import sqlite3
 import time
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -401,6 +402,62 @@ class GovernanceAuthority:
                 )
             """)
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS governance_approval_receipts (
+                    proposal_id TEXT NOT NULL,
+                    approver_key_id TEXT NOT NULL,
+                    accepted_at INTEGER NOT NULL,
+                    PRIMARY KEY(proposal_id, approver_key_id),
+                    FOREIGN KEY(proposal_id, approver_key_id)
+                        REFERENCES governance_approvals(proposal_id, approver_key_id)
+                )
+            """)
+            existing_approvals = conn.execute(
+                "SELECT proposal_id,approver_key_id,approval_json FROM governance_approvals"
+            ).fetchall()
+            audit_rows = conn.execute(
+                "SELECT event_json,created_at FROM governance_audit WHERE event_type='APPROVAL' ORDER BY event_id"
+            ).fetchall()
+            for existing in existing_approvals:
+                receipt = conn.execute(
+                    "SELECT accepted_at FROM governance_approval_receipts WHERE proposal_id=? AND approver_key_id=?",
+                    (existing["proposal_id"], existing["approver_key_id"]),
+                ).fetchone()
+                if receipt is not None:
+                    continue
+                approval_data = json.loads(existing["approval_json"])
+                accepted_at = None
+                for audit_row in audit_rows:
+                    audit_data = json.loads(audit_row["event_json"])
+                    details = audit_data.get("event", {})
+                    if (
+                        details.get("proposal_id") == existing["proposal_id"]
+                        and details.get("approver_key_id") == existing["approver_key_id"]
+                    ):
+                        accepted_at = details.get("accepted_at")
+                        if accepted_at is None:
+                            parsed = datetime.fromisoformat(
+                                audit_row["created_at"].replace("Z", "+00:00")
+                            )
+                            if parsed.tzinfo is not None:
+                                accepted_at = int(parsed.astimezone(timezone.utc).timestamp() * 1000)
+                        break
+                if type(accepted_at) is int and accepted_at >= approval_data.get("signed_at", 0):
+                    conn.execute(
+                        "INSERT INTO governance_approval_receipts VALUES(?,?,?)",
+                        (existing["proposal_id"], existing["approver_key_id"], accepted_at),
+                    )
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_approval_receipts_no_update
+                BEFORE UPDATE ON governance_approval_receipts
+                BEGIN SELECT RAISE(ABORT, 'governance approval receipts are immutable'); END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_approval_receipts_no_delete
+                BEFORE DELETE ON governance_approval_receipts
+                BEGIN SELECT RAISE(ABORT, 'governance approval receipts are immutable'); END
+            """)
+
+            conn.execute("""
                 CREATE TRIGGER IF NOT EXISTS governance_audit_no_update
                 BEFORE UPDATE ON governance_audit
                 BEGIN SELECT RAISE(ABORT, 'governance audit is append-only'); END
@@ -595,8 +652,8 @@ class GovernanceAuthority:
         ):
             raise GovernanceError("stored governance proposal binding is invalid")
         proposer = self.registry.resolve(proposal.proposer_key_id, at_time=proposal.created_at)
-        if proposer is None:
-            raise GovernanceError("stored proposal signer is unknown")
+        if proposer is None or not proposer.active:
+            raise GovernanceError("stored proposal signer was not valid at proposal creation time")
         _verify(proposer.public_key, proposal.signature, PROPOSAL_DOMAIN, proposal.signed_body())
         return proposal, row[1], row[2]
 
@@ -626,19 +683,26 @@ class GovernanceAuthority:
                 raise GovernanceError("approver is not authorized by the governance policy")
             if approval.approver_role not in self.policy.required_roles:
                 raise GovernanceError("approver role is not required by the governance policy")
-            identity = self.registry.resolve(approval.approver_key_id, at_time=approval.signed_at)
+            identity = self.registry.resolve(approval.approver_key_id, at_time=timestamp)
             if identity is None or not identity.active or approval.approver_role not in identity.roles:
-                raise GovernanceError("approver key or role was not valid at signing time")
+                raise GovernanceError("approver key or role was not valid at acceptance time")
             _verify(identity.public_key, approval.signature, APPROVAL_DOMAIN, approval.signed_body())
             existing_approvals = conn.execute(
-                "SELECT approval_json FROM governance_approvals WHERE proposal_id=?",
+                """
+                SELECT a.approval_json,r.accepted_at
+                FROM governance_approvals a
+                LEFT JOIN governance_approval_receipts r
+                  ON r.proposal_id=a.proposal_id AND r.approver_key_id=a.approver_key_id
+                WHERE a.proposal_id=?
+                """,
                 (approval.proposal_id,),
             ).fetchall()
             for existing_row in existing_approvals:
                 existing_approval = json.loads(existing_row[0])
+                if existing_row[1] is None:
+                    raise GovernanceError("legacy approval has no trusted acceptance receipt")
                 existing_identity = self.registry.resolve(
-                    existing_approval["approver_key_id"],
-                    at_time=existing_approval["signed_at"],
+                    existing_approval["approver_key_id"], at_time=existing_row[1]
                 )
                 if existing_identity is not None and existing_identity.validator_id == identity.validator_id:
                     raise GovernanceError("validator identity has already approved this proposal")
@@ -648,11 +712,16 @@ class GovernanceAuthority:
                     (approval.proposal_id, approval.approver_key_id,
                      _canonical({**approval.signed_body(), "signature": approval.signature}).decode("utf-8")),
                 )
+                conn.execute(
+                    "INSERT INTO governance_approval_receipts VALUES(?,?,?)",
+                    (approval.proposal_id, approval.approver_key_id, timestamp),
+                )
             except sqlite3.IntegrityError as exc:
                 raise GovernanceError("approver identity has already voted on this proposal") from exc
             self._audit(conn, "APPROVAL", {
                 "proposal_id": approval.proposal_id, "approver_key_id": approval.approver_key_id,
                 "approver_role": approval.approver_role, "decision": approval.decision,
+                "accepted_at": timestamp,
             })
 
     def certificate(self, proposal_id: str, *, now: int | None = None) -> GovernanceCertificate:
@@ -664,10 +733,22 @@ class GovernanceAuthority:
             if status != "OPEN" or timestamp >= proposal.expires_at:
                 raise GovernanceError("proposal is not open or has expired")
             rows = conn.execute(
-                "SELECT approval_json FROM governance_approvals WHERE proposal_id=? ORDER BY approver_key_id",
+                """
+                SELECT a.approval_json,r.accepted_at
+                FROM governance_approvals a
+                LEFT JOIN governance_approval_receipts r
+                  ON r.proposal_id=a.proposal_id AND r.approver_key_id=a.approver_key_id
+                WHERE a.proposal_id=? ORDER BY a.approver_key_id
+                """,
                 (proposal_id,),
             ).fetchall()
-        approvals = [json.loads(row[0]) for row in rows]
+        approvals = []
+        for row in rows:
+            if row[1] is None:
+                raise GovernanceError("legacy approval has no trusted acceptance receipt")
+            approval_data = json.loads(row[0])
+            approval_data["accepted_at"] = row[1]
+            approvals.append(approval_data)
         if any(a["decision"] == "REJECT" for a in approvals):
             raise GovernanceError("a recorded rejection vetoes certification")
         approvals = [a for a in approvals if a["decision"] == "APPROVE"]
@@ -679,7 +760,7 @@ class GovernanceAuthority:
         identity_ids = []
         for approval in approvals:
             identity = self.registry.resolve(
-                approval["approver_key_id"], at_time=approval["signed_at"]
+                approval["approver_key_id"], at_time=approval["accepted_at"]
             )
             if identity is None or not identity.active:
                 raise GovernanceError("approver key is not valid at approval time")
@@ -754,16 +835,21 @@ class GovernanceAuthority:
                 or approval.get("decision") != "APPROVE"
                 or approval.get("approver_role") not in self.policy.required_roles
                 or approval.get("approver_key_id") not in self.policy.approver_key_ids
-                or approval.get("signed_at") > certificate.issued_at
+                or type(approval.get("accepted_at")) is not int
+                or approval.get("signed_at") > approval.get("accepted_at")
+                or approval.get("accepted_at") > certificate.issued_at
             ):
                 raise GovernanceError("certificate contains approval evidence for another decision")
             identity = self.registry.resolve(
-                approval["approver_key_id"], at_time=approval["signed_at"]
+                approval["approver_key_id"], at_time=approval["accepted_at"]
             )
             if identity is None or not identity.active or approval["approver_role"] not in identity.roles:
-                raise GovernanceError("certificate approver was not valid at signing time")
+                raise GovernanceError("certificate approver was not valid at acceptance time")
             signature = approval.get("signature")
-            approval_body = {key: value for key, value in approval.items() if key != "signature"}
+            approval_body = {
+                key: value for key, value in approval.items()
+                if key not in {"signature", "accepted_at"}
+            }
             _verify(identity.public_key, signature, APPROVAL_DOMAIN, approval_body)
             certificate_identity_ids.append(identity.validator_id)
             roles.add(approval["approver_role"])

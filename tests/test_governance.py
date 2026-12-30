@@ -284,3 +284,153 @@ def test_governance_proposal_and_approval_records_are_immutable(tmp_path):
                 "DELETE FROM governance_approvals WHERE proposal_id=?",
                 (proposal.proposal_id,),
             )
+
+
+
+def test_governance_approval_signed_before_but_received_after_revocation_is_rejected(tmp_path):
+    import time
+
+    registry = ValidatorRegistry(str(tmp_path / "validators.db"))
+    genesis = Ed25519PrivateKey.generate()
+    genesis_id = registry.register("genesis", genesis.public_key(), roles={"validator"}, effective_at=0)
+    approver = Ed25519PrivateKey.generate()
+    approver_id = registry.register(
+        "approver", approver.public_key(), roles={"validator", "guardian"}, effective_at=0
+    )
+    policy = GovernancePolicy.create(
+        network_id="testnet", epoch=1, genesis_key_id=genesis_id,
+        approver_key_ids=[approver_id], threshold=1, required_roles=["guardian"],
+    )
+    authority = GovernanceAuthority(
+        str(tmp_path / "governance.db"), policy, registry,
+        genesis_signature=GovernanceAuthority.sign_genesis_policy(policy, genesis),
+    )
+    now = int(time.time() * 1000)
+    proposal = GovernanceProposal.create(
+        policy=policy, action="TEST_ACTION", payload={"value": 1},
+        proposer_key_id=genesis_id, private_key=genesis,
+        proposal_id="late-approval", created_at=now, expires_at=now + 120_000,
+    )
+    authority.submit_proposal(proposal)
+    approval = GovernanceApproval.create(
+        proposal=proposal, approver_role="guardian",
+        private_key=approver, signed_at=now + 1,
+    )
+    assert registry.revoke(approver_id, effective_at=now + 2) is True
+    with pytest.raises(GovernanceError, match="acceptance time"):
+        authority.approve(approval, now=now + 3)
+
+
+def test_governance_approval_accepted_before_revocation_remains_verifiable(tmp_path):
+    import time
+
+    registry = ValidatorRegistry(str(tmp_path / "validators.db"))
+    genesis = Ed25519PrivateKey.generate()
+    genesis_id = registry.register("genesis", genesis.public_key(), roles={"validator"}, effective_at=0)
+    approver = Ed25519PrivateKey.generate()
+    approver_id = registry.register(
+        "approver", approver.public_key(), roles={"validator", "guardian"}, effective_at=0
+    )
+    policy = GovernancePolicy.create(
+        network_id="testnet", epoch=1, genesis_key_id=genesis_id,
+        approver_key_ids=[approver_id], threshold=1, required_roles=["guardian"],
+    )
+    authority = GovernanceAuthority(
+        str(tmp_path / "governance.db"), policy, registry,
+        genesis_signature=GovernanceAuthority.sign_genesis_policy(policy, genesis),
+    )
+    now = int(time.time() * 1000)
+    proposal = GovernanceProposal.create(
+        policy=policy, action="TEST_ACTION", payload={"value": 1},
+        proposer_key_id=genesis_id, private_key=genesis,
+        proposal_id="early-approval", created_at=now, expires_at=now + 120_000,
+    )
+    authority.submit_proposal(proposal)
+    approval = GovernanceApproval.create(
+        proposal=proposal, approver_role="guardian",
+        private_key=approver, signed_at=now + 1,
+    )
+    authority.approve(approval, now=now + 2)
+    assert registry.revoke(approver_id, effective_at=now + 3) is True
+    certificate = authority.certificate(proposal.proposal_id, now=now + 4)
+    authority.verify_certificate(
+        certificate, action="TEST_ACTION", payload={"value": 1}, now=now + 5,
+    )
+    assert certificate.approvals[0]["accepted_at"] == now + 2
+
+
+def test_governance_approval_acceptance_receipts_are_append_only(tmp_path):
+    import sqlite3
+
+    authority, _, _, proposal, approvers = governance_setup(tmp_path)
+    private, _, role = approvers[0]
+    authority.approve(
+        GovernanceApproval.create(
+            proposal=proposal, approver_role=role, private_key=private, signed_at=200,
+        ),
+        now=300,
+    )
+    with sqlite3.connect(authority.database_path) as conn:
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            conn.execute(
+                "UPDATE governance_approval_receipts SET accepted_at=1 WHERE proposal_id=?",
+                (proposal.proposal_id,),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            conn.execute(
+                "DELETE FROM governance_approval_receipts WHERE proposal_id=?",
+                (proposal.proposal_id,),
+            )
+
+
+
+def test_legacy_governance_approval_receipt_is_recovered_from_audit(tmp_path):
+    import sqlite3
+    import time
+
+    registry = ValidatorRegistry(str(tmp_path / "validators.db"))
+    genesis = Ed25519PrivateKey.generate()
+    genesis_id = registry.register("genesis", genesis.public_key(), roles={"validator"}, effective_at=0)
+    approver = Ed25519PrivateKey.generate()
+    approver_id = registry.register(
+        "approver", approver.public_key(), roles={"validator", "guardian"}, effective_at=0
+    )
+    policy = GovernancePolicy.create(
+        network_id="testnet", epoch=1, genesis_key_id=genesis_id,
+        approver_key_ids=[approver_id], threshold=1, required_roles=["guardian"],
+    )
+    db_path = str(tmp_path / "governance.db")
+    signature = GovernanceAuthority.sign_genesis_policy(policy, genesis)
+    authority = GovernanceAuthority(
+        db_path, policy, registry, genesis_signature=signature,
+    )
+    now = int(time.time() * 1000)
+    proposal = GovernanceProposal.create(
+        policy=policy, action="TEST_ACTION", payload={"value": 2},
+        proposer_key_id=genesis_id, private_key=genesis,
+        proposal_id="receipt-recovery", created_at=now, expires_at=now + 120_000,
+    )
+    authority.submit_proposal(proposal)
+    authority.approve(
+        GovernanceApproval.create(
+            proposal=proposal, approver_role="guardian",
+            private_key=approver, signed_at=now + 1,
+        ),
+        now=now + 2,
+    )
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DROP TRIGGER governance_approval_receipts_no_update")
+        conn.execute("DROP TRIGGER governance_approval_receipts_no_delete")
+        conn.execute(
+            "DELETE FROM governance_approval_receipts WHERE proposal_id=?",
+            (proposal.proposal_id,),
+        )
+
+    reopened = GovernanceAuthority(
+        db_path, policy, registry, genesis_signature=signature,
+    )
+    certificate = reopened.certificate(proposal.proposal_id, now=now + 4)
+    reopened.verify_certificate(
+        certificate, action="TEST_ACTION", payload={"value": 2}, now=now + 5,
+    )
+    assert certificate.approvals[0]["accepted_at"] == now + 2
