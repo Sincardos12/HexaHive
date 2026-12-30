@@ -6,10 +6,12 @@ contact etcd, schedule backups, or apply retention.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import os
 import shutil
 import stat
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
@@ -45,6 +47,7 @@ class BackupGenerationStore:
             if directory.is_symlink() or not directory.is_dir():
                 raise BackupStoreError(f"backup directory must be a real directory: {directory.name}")
 
+    @contextmanager
     def _locked(self) -> Iterator[int]:
         self._ensure_layout()
         flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
@@ -107,7 +110,7 @@ class BackupGenerationStore:
                 staging_path = Path(tempfile.mkdtemp(prefix=".staging-", dir=self.staging_dir))
                 os.chmod(staging_path, 0o700)
                 snapshot_path = staging_path / manifest.snapshot_file
-                digest = __import__("hashlib").sha256()
+                digest = hashlib.sha256()
                 copied = 0
                 try:
                     descriptor = os.open(
