@@ -193,3 +193,129 @@ def test_policy_transition_does_not_count_two_keys_for_one_validator_identity(tm
             new_policy, certificate, new_genesis_signature=signature,
             effective_at=effective_at,
         )
+
+
+
+def test_governance_policy_requires_strict_majority(tmp_path):
+    with pytest.raises(GovernanceError, match="strict majority"):
+        GovernancePolicy.create(
+            network_id="testnet", epoch=1, genesis_key_id="a" * 64,
+            approver_key_ids=["b" * 64, "c" * 64, "d" * 64, "e" * 64],
+            threshold=2, required_roles=["guardian"],
+        )
+
+
+def test_genesis_policy_cannot_count_multiple_keys_for_same_validator_identity(tmp_path):
+    registry = ValidatorRegistry(str(tmp_path / "validators.db"))
+    genesis = Ed25519PrivateKey.generate()
+    genesis_id = registry.register(
+        "genesis", genesis.public_key(), roles={"validator"}, effective_at=0,
+    )
+    approvers = []
+    for validator_id, role in (
+        ("identity-a", "guardian"),
+        ("identity-a", "coordinator"),
+        ("identity-b", "assessor"),
+        ("identity-b", "validator"),
+    ):
+        private = Ed25519PrivateKey.generate()
+        key_id = registry.register(
+            validator_id, private.public_key(),
+            roles={"validator", role}, effective_at=0,
+        )
+        approvers.append(key_id)
+    policy = GovernancePolicy.create(
+        network_id="testnet", epoch=1, genesis_key_id=genesis_id,
+        approver_key_ids=approvers, threshold=3,
+        required_roles=["guardian", "coordinator", "assessor"],
+    )
+    signature = GovernanceAuthority.sign_genesis_policy(policy, genesis)
+    with pytest.raises(GovernanceError, match="fewer distinct active validator identities"):
+        GovernanceAuthority(
+            str(tmp_path / "governance.db"), policy, registry,
+            genesis_signature=signature,
+        )
+
+
+def test_validator_cannot_approve_competing_policy_transitions_in_same_epoch(tmp_path):
+    _, authority, _, genesis, genesis_id, approvers, old_policy = transition_setup(tmp_path)
+    new_policy = GovernancePolicy.create(
+        network_id="testnet", epoch=2, genesis_key_id=genesis_id,
+        approver_key_ids=old_policy.approver_key_ids,
+        threshold=3, required_roles=old_policy.required_roles,
+    )
+    new_signature = GovernanceAuthority.sign_genesis_policy(new_policy, genesis)
+    now = int(time.time() * 1000)
+
+    def make_transition(proposal_id, effective_at):
+        payload = {
+            "previous_policy_hash": old_policy.policy_hash,
+            "new_policy_snapshot": new_policy.snapshot(),
+            "new_policy_hash": new_policy.policy_hash,
+            "new_genesis_signature": new_signature,
+            "effective_at": effective_at,
+        }
+        proposal = GovernanceProposal.create(
+            policy=old_policy, action="GOVERNANCE_POLICY_TRANSITION",
+            payload=payload, proposer_key_id=genesis_id, private_key=genesis,
+            proposal_id=proposal_id, created_at=now, expires_at=now + 120_000,
+        )
+        authority.submit_proposal(proposal)
+        return proposal
+
+    first = make_transition("transition-first", now + 10)
+    second = make_transition("transition-second", now + 20)
+    guardian, _, guardian_role = approvers[0]
+    coordinator, _, coordinator_role = approvers[1]
+    assessor, _, assessor_role = approvers[2]
+
+    authority.approve(
+        GovernanceApproval.create(
+            proposal=first, approver_role=guardian_role,
+            private_key=guardian, signed_at=now + 1,
+        ),
+        now=now + 2,
+    )
+    with pytest.raises(GovernanceError, match="competing policy transition"):
+        authority.approve(
+            GovernanceApproval.create(
+                proposal=second, approver_role=guardian_role,
+                private_key=guardian, signed_at=now + 3,
+            ),
+            now=now + 4,
+        )
+
+    authority.approve(
+        GovernanceApproval.create(
+            proposal=first, approver_role=coordinator_role,
+            private_key=coordinator, decision="REJECT", signed_at=now + 5,
+        ),
+        now=now + 6,
+    )
+    # A rejected proposal releases the epoch lock for a replacement proposal.
+    authority.approve(
+        GovernanceApproval.create(
+            proposal=second, approver_role=guardian_role,
+            private_key=guardian, signed_at=now + 7,
+        ),
+        now=now + 8,
+    )
+    authority.approve(
+        GovernanceApproval.create(
+            proposal=second, approver_role=coordinator_role,
+            private_key=coordinator, signed_at=now + 9,
+        ),
+        now=now + 10,
+    )
+    authority.approve(
+        GovernanceApproval.create(
+            proposal=second, approver_role=assessor_role,
+            private_key=assessor, signed_at=now + 11,
+        ),
+        now=now + 12,
+    )
+    certificate = authority.certificate(second.proposal_id, now=now + 13)
+    authority.verify_certificate(
+        certificate, action="GOVERNANCE_POLICY_TRANSITION",
+        payload=second.payload, now=now + 14,
+    )

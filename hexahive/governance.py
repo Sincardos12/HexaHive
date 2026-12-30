@@ -104,6 +104,8 @@ class GovernancePolicy:
             raise GovernanceError("required_roles must be non-empty role names")
         if threshold < len(roles):
             raise GovernanceError("threshold cannot be lower than required role coverage")
+        if threshold * 2 <= len(keys):
+            raise GovernanceError("threshold must be a strict majority of configured approver keys")
         return {
             "schema_version": 1, "network_id": network_id, "epoch": epoch,
             "genesis_key_id": genesis_key_id, "approver_key_ids": list(keys),
@@ -345,17 +347,31 @@ class GovernanceAuthority:
                 BEGIN SELECT RAISE(ABORT, 'governance policy history is append-only'); END
             """)
             history = conn.execute(
-                "SELECT policy_hash,policy_json FROM governance_policy_history ORDER BY rowid DESC LIMIT 1"
+                "SELECT policy_hash,policy_json,effective_at FROM governance_policy_history ORDER BY rowid DESC LIMIT 1"
             ).fetchone()
             if history is None:
+                policy_effective_at = int(time.time() * 1000)
                 conn.execute("""
                     INSERT INTO governance_policy_history
                     (policy_hash,policy_json,genesis_key_id,genesis_signature,
                      previous_policy_hash,transition_certificate_json,effective_at)
-                    VALUES(?,?,?,?,NULL,NULL,0)
-                """, (policy.policy_hash, policy_json, policy.genesis_key_id, genesis_signature))
+                    VALUES(?,?,?,?,NULL,NULL,?)
+                """, (
+                    policy.policy_hash, policy_json, policy.genesis_key_id,
+                    genesis_signature, policy_effective_at,
+                ))
             elif history[0] != policy.policy_hash or history[1] != policy_json:
                 raise GovernanceError("supplied governance policy is not the latest authorized policy history")
+            else:
+                policy_effective_at = history[2]
+                if policy_effective_at == 0:
+                    registration_times = []
+                    for key_id in policy.approver_key_ids:
+                        identity = registry.resolve(key_id)
+                        if identity is None:
+                            raise GovernanceError("legacy governance policy references an unknown approver")
+                        registration_times.append(identity.registered_at)
+                    policy_effective_at = max(registration_times, default=0)
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS governance_proposals (
                     proposal_id TEXT PRIMARY KEY, proposal_json TEXT NOT NULL,
@@ -457,6 +473,56 @@ class GovernanceAuthority:
                 BEFORE DELETE ON governance_approval_receipts
                 BEGIN SELECT RAISE(ABORT, 'governance approval receipts are immutable'); END
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS governance_approval_locks (
+                    policy_hash TEXT NOT NULL,
+                    validator_id TEXT NOT NULL,
+                    proposal_id TEXT NOT NULL,
+                    accepted_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    PRIMARY KEY(policy_hash, validator_id, proposal_id)
+                )
+            """)
+            legacy_transition_votes = conn.execute("""
+                SELECT p.proposal_id,p.payload_json,p.expires_at,a.approver_key_id,r.accepted_at
+                FROM governance_proposals p
+                JOIN governance_approvals a ON a.proposal_id=p.proposal_id
+                JOIN governance_approval_receipts r
+                  ON r.proposal_id=a.proposal_id AND r.approver_key_id=a.approver_key_id
+                WHERE p.action='GOVERNANCE_POLICY_TRANSITION'
+            """).fetchall()
+            for legacy_vote in legacy_transition_votes:
+                payload = json.loads(legacy_vote["payload_json"])
+                scope = payload.get("previous_policy_hash")
+                identity = registry.resolve(
+                    legacy_vote["approver_key_id"], at_time=legacy_vote["accepted_at"]
+                )
+                if (
+                    isinstance(scope, str) and len(scope) == 64
+                    and identity is not None and identity.active
+                ):
+                    try:
+                        conn.execute(
+                            "INSERT INTO governance_approval_locks VALUES(?,?,?,?,?)",
+                            (
+                                scope, identity.validator_id, legacy_vote["proposal_id"],
+                                legacy_vote["accepted_at"], legacy_vote["expires_at"],
+                            ),
+                        )
+                    except sqlite3.IntegrityError as exc:
+                        raise GovernanceError(
+                            "legacy governance approvals contain conflicting policy-transition votes"
+                        ) from exc
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_approval_locks_no_update
+                BEFORE UPDATE ON governance_approval_locks
+                BEGIN SELECT RAISE(ABORT, 'governance approval locks are immutable'); END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_approval_locks_no_delete
+                BEFORE DELETE ON governance_approval_locks
+                BEGIN SELECT RAISE(ABORT, 'governance approval locks are immutable'); END
+            """)
 
             conn.execute("""
                 CREATE TRIGGER IF NOT EXISTS governance_audit_no_update
@@ -469,12 +535,43 @@ class GovernanceAuthority:
                 BEGIN SELECT RAISE(ABORT, 'governance audit is append-only'); END
             """)
             conn.execute("PRAGMA foreign_keys=ON")
+        self._validate_policy_membership(policy, policy_effective_at)
 
     @staticmethod
     def sign_genesis_policy(policy: GovernancePolicy, private_key: Ed25519PrivateKey) -> str:
         if _key_id(private_key.public_key()) != policy.genesis_key_id:
             raise GovernanceError("genesis key does not match policy trust anchor")
         return _signature(private_key, GENESIS_DOMAIN, policy.snapshot())
+
+    def _validate_policy_membership(
+        self, policy: GovernancePolicy, effective_at: int,
+    ) -> None:
+        identities: dict[str, set[str]] = {}
+        for key_id in policy.approver_key_ids:
+            identity = self.registry.resolve(key_id, at_time=effective_at)
+            if identity is None or not identity.active:
+                raise GovernanceError("new policy approver was not active at transition time")
+            identities.setdefault(identity.validator_id, set()).update(identity.roles)
+        identity_count = len(identities)
+        if identity_count < policy.threshold:
+            raise GovernanceError("policy has fewer distinct active validator identities than its threshold")
+        if policy.threshold * 2 <= identity_count:
+            raise GovernanceError("governance threshold must be a strict majority of distinct validator identities")
+        role_sets = list(identities.values())
+        required_roles = list(policy.required_roles)
+
+        def cover_roles(index: int, used: set[int]) -> bool:
+            if index == len(required_roles):
+                return True
+            role = required_roles[index]
+            for identity_index, roles in enumerate(role_sets):
+                if identity_index not in used and role in roles:
+                    if cover_roles(index + 1, used | {identity_index}):
+                        return True
+            return False
+
+        if not cover_roles(0, set()):
+            raise GovernanceError("policy approver set cannot cover required roles with distinct identities")
 
     def _audit(self, conn: sqlite3.Connection, event_type: str, event: dict[str, Any]) -> None:
         row = conn.execute("SELECT event_hash FROM governance_audit ORDER BY event_id DESC LIMIT 1").fetchone()
@@ -514,29 +611,7 @@ class GovernanceAuthority:
             GENESIS_DOMAIN, new_policy.snapshot(),
         )
 
-        identities: dict[str, set[str]] = {}
-        for key_id in new_policy.approver_key_ids:
-            identity = self.registry.resolve(key_id, at_time=effective_at)
-            if identity is None or not identity.active:
-                raise GovernanceError("new governance approver is not active at transition time")
-            identities.setdefault(identity.validator_id, set()).update(identity.roles)
-        if len(identities) < new_policy.threshold:
-            raise GovernanceError("new policy has fewer distinct active validator identities than its threshold")
-        role_sets = list(identities.values())
-        required_roles = list(new_policy.required_roles)
-
-        def cover_roles(index: int, used: set[int]) -> bool:
-            if index == len(required_roles):
-                return True
-            role = required_roles[index]
-            for identity_index, roles in enumerate(role_sets):
-                if identity_index not in used and role in roles:
-                    if cover_roles(index + 1, used | {identity_index}):
-                        return True
-            return False
-
-        if not cover_roles(0, set()):
-            raise GovernanceError("new policy approver set cannot cover required roles with distinct identities")
+        self._validate_policy_membership(new_policy, effective_at)
 
         transition_payload = {
             "previous_policy_hash": self.policy.policy_hash,
@@ -707,7 +782,35 @@ class GovernanceAuthority:
                 )
                 if existing_identity is not None and existing_identity.validator_id == identity.validator_id:
                     raise GovernanceError("validator identity has already approved this proposal")
+            transition_scope = None
+            if proposal.action == "GOVERNANCE_POLICY_TRANSITION":
+                transition_scope = proposal.payload.get("previous_policy_hash")
+                if transition_scope != self.policy.policy_hash:
+                    raise GovernanceError("policy transition approval is not scoped to the current policy")
+                conflicting = conn.execute("""
+                    SELECT l.proposal_id
+                    FROM governance_approval_locks l
+                    JOIN governance_proposals p ON p.proposal_id=l.proposal_id
+                    WHERE l.policy_hash=? AND l.validator_id=? AND l.proposal_id<>?
+                      AND p.status IN ('OPEN','CERTIFIED') AND p.expires_at>?
+                    LIMIT 1
+                """, (
+                    transition_scope, identity.validator_id,
+                    approval.proposal_id, timestamp,
+                )).fetchone()
+                if conflicting is not None:
+                    raise GovernanceError(
+                        "validator identity has already voted on a competing policy transition for this epoch"
+                    )
             try:
+                if transition_scope is not None:
+                    conn.execute(
+                        "INSERT INTO governance_approval_locks VALUES(?,?,?,?,?)",
+                        (
+                            transition_scope, identity.validator_id,
+                            approval.proposal_id, timestamp, proposal.expires_at,
+                        ),
+                    )
                 conn.execute(
                     "INSERT INTO governance_approvals VALUES(?,?,?)",
                     (approval.proposal_id, approval.approver_key_id,
@@ -718,11 +821,20 @@ class GovernanceAuthority:
                     (approval.proposal_id, approval.approver_key_id, timestamp),
                 )
             except sqlite3.IntegrityError as exc:
+                if transition_scope is not None:
+                    raise GovernanceError(
+                        "validator identity has already approved another policy transition for this epoch"
+                    ) from exc
                 raise GovernanceError("approver identity has already voted on this proposal") from exc
+            if approval.decision == "REJECT":
+                conn.execute(
+                    "UPDATE governance_proposals SET status='REJECTED' WHERE proposal_id=?",
+                    (approval.proposal_id,),
+                )
             self._audit(conn, "APPROVAL", {
                 "proposal_id": approval.proposal_id, "approver_key_id": approval.approver_key_id,
                 "approver_role": approval.approver_role, "decision": approval.decision,
-                "accepted_at": timestamp,
+                "accepted_at": timestamp, "policy_transition_scope": transition_scope,
             })
 
     def certificate(self, proposal_id: str, *, now: int | None = None) -> GovernanceCertificate:
