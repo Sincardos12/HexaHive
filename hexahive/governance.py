@@ -46,7 +46,7 @@ def _key_id(public_key: Ed25519PublicKey) -> str:
     raw = public_key.public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw
     )
-    return hashlib.sha256(b"HexaHive:GovernanceKey:v1\\x00" + raw).hexdigest()
+    return hashlib.sha256(b"HexaHive:ValidatorKey:v1\\x00" + raw).hexdigest()
 
 
 def _signature(private_key: Ed25519PrivateKey, domain: bytes, body: dict[str, Any]) -> str:
