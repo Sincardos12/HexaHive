@@ -896,3 +896,24 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [ ] Define a documented archival/quarantine and migration process for pre-v2 journal events without altering their original signed bytes.
 - [ ] Implement authenticated governance authorization for new policy epochs and snapshots.
 - [ ] Implement a durable validator identity/key lifecycle with historical revocation semantics.
+
+### Durable validator registry and historical key validity — 2026-12-30
+
+- [x] Extend ValidatorRegistry with optional file-backed SQLite persistence while retaining the in-memory mode for tests.
+- [x] Persist validator registration and revocation as ordered lifecycle events with validator ID, key ID, public key, roles, registration version, effective timestamp and creation timestamp.
+- [x] Add application-level SQLite triggers that reject UPDATE and DELETE against validator lifecycle events.
+- [x] Reconstruct registry state and audit history after process restart; verify loaded public keys against their derived key identifiers.
+- [x] Add atomic key rotation that appends the old-key revocation and replacement-key registration in one SQLite transaction and increments the validator registration version.
+- [x] Define effective lifecycle timestamps as UTC Unix milliseconds and support historical resolve(key_id, at_time=...) checks.
+- [x] Persist trusted vote acceptance time in the vote journal; verify current submissions at that time and replay historical votes against their original acceptance time rather than validator-controlled issued_at.
+- [x] Migrate existing vote-journal databases by adding accepted_at and deriving a conservative millisecond timestamp from the existing created_at field for prior rows.
+- [x] Preserve a vote accepted before a later key revocation during journal replay; reject subsequent submissions after the revocation effective time.
+- [x] Add tests for registry restart, audit history, update/delete rejection, key rotation, historical validity after revocation, and vote-journal acceptance-time migration.
+- [x] Standard CI run 52834226796 on commit a153154619af4ca16cf6a6568efee002a14e9772: 396 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 11.88 seconds; test step succeeded and full workflow completion is being verified.
+- [~] The registry and journal remain local SQLite stores; there is no replicated membership authority or cross-host atomicity.
+- [~] Append-only triggers protect against ordinary SQL UPDATE/DELETE operations, but a privileged owner of the database file can still alter the file or schema. This is not tamper-proof external audit storage.
+- [~] Existing journal rows receive a migrated accepted_at derived from created_at at second precision; exact millisecond acceptance times exist only for events written after this migration.
+- [~] Validator role changes are currently carried through key rotation; authenticated governance authorization for role or membership changes is not implemented.
+- [ ] Define authenticated governance approval for registrations, role changes, revocations and epoch membership changes.
+- [ ] Add independent replication, backup and recovery for validator lifecycle events and vote acceptance journals.
+- [ ] Define an operator-approved archival/quarantine workflow for legacy schema-v1 vote evidence.
