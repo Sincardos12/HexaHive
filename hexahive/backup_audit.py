@@ -24,7 +24,7 @@ class BackupAuditLog:
 
     _EVENT_TYPES = frozenset({
         "backup_started", "backup_completed", "backup_failed", "backup_skipped",
-        "restore_started", "restore_completed", "restore_failed",
+        "restore_started", "restore_completed", "restore_failed", "recovery_measured",
         "generation_pruned",
     })
 
@@ -42,6 +42,14 @@ class BackupAuditLog:
         snapshot_revision: int | None = None,
         snapshot_sha256: str | None = None,
         elapsed_ms: int | None = None,
+        rpo_ms: int | None = None,
+        rto_ms: int | None = None,
+        source_latest_revision: int | None = None,
+        restored_latest_revision: int | None = None,
+        markers_written: int | None = None,
+        markers_restored: int | None = None,
+        source_latest_marker_id: str | None = None,
+        restored_latest_marker_id: str | None = None,
         timestamp: datetime | None = None,
     ) -> dict[str, Any]:
         if event_type not in self._EVENT_TYPES:
@@ -67,6 +75,22 @@ class BackupAuditLog:
             isinstance(elapsed_ms, bool) or not isinstance(elapsed_ms, int) or elapsed_ms < 0
         ):
             raise BackupAuditError("elapsed_ms is invalid")
+        for field, value in (
+            ("rpo_ms", rpo_ms), ("rto_ms", rto_ms),
+            ("source_latest_revision", source_latest_revision),
+            ("restored_latest_revision", restored_latest_revision),
+            ("markers_written", markers_written), ("markers_restored", markers_restored),
+        ):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise BackupAuditError(f"{field} is invalid")
+        for field, value in (
+            ("source_latest_marker_id", source_latest_marker_id),
+            ("restored_latest_marker_id", restored_latest_marker_id),
+        ):
+            if value is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value):
+                raise BackupAuditError(f"{field} is invalid")
 
         event_time = timestamp or datetime.now(timezone.utc)
         if event_time.tzinfo is None or event_time.utcoffset() != timezone.utc.utcoffset(event_time):
@@ -83,6 +107,14 @@ class BackupAuditLog:
             "snapshot_revision": snapshot_revision,
             "snapshot_sha256": snapshot_sha256,
             "elapsed_ms": elapsed_ms,
+            "rpo_ms": rpo_ms,
+            "rto_ms": rto_ms,
+            "source_latest_revision": source_latest_revision,
+            "restored_latest_revision": restored_latest_revision,
+            "markers_written": markers_written,
+            "markers_restored": markers_restored,
+            "source_latest_marker_id": source_latest_marker_id,
+            "restored_latest_marker_id": restored_latest_marker_id,
         }
         event.update({key: value for key, value in optional.items() if value is not None})
         line = (json.dumps(event, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
