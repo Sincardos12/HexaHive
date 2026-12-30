@@ -37,7 +37,7 @@ jobs:
             -p 9000:9000 \
             -e MINIO_ROOT_USER="$HEXAHIVE_S3_ACCESS_KEY" \
             -e MINIO_ROOT_PASSWORD="$HEXAHIVE_S3_SECRET_KEY" \
-            quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z server /data
+            minio/minio:RELEASE.2025-09-07T16-13-09Z server /data
           for attempt in $(seq 1 40); do
             if curl --fail --silent "$HEXAHIVE_S3_ENDPOINT/minio/health/ready"; then
               echo "MinIO is ready"
