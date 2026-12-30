@@ -13,8 +13,10 @@ on:
       - "hexahive/backup_manifest.py"
       - "hexahive/backup_store.py"
       - "hexahive/backup_restore.py"
+      - "hexahive/restore_supervisor.py"
       - "tests/test_etcd_snapshot_backup.py"
       - "tests/test_backup_restore.py"
+      - "tests/test_restore_supervisor.py"
   workflow_dispatch:
 
 permissions:
