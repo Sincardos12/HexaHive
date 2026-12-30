@@ -1212,3 +1212,49 @@ def _wait_for_direct_write(client, key: bytes, value: bytes, *, timeout: int) ->
             last_error = exc
         time.sleep(1)
     raise AssertionError(f"healthy member did not commit/read write; last_error={last_error!r}")
+
+
+def test_stopped_follower_catches_up_after_restart(cluster_config):
+    """A follower that misses committed writes while stopped must catch up after restart."""
+    statuses, leader_id = _wait_for_consistent_leader(
+        cluster_config, cluster_config["ports"]
+    )
+    follower = next(item for item in statuses if item["member_id"] != leader_id)
+    follower_index = cluster_config["ports"].index(follower["port"])
+    follower_container = cluster_config["containers"][follower_index]
+    remaining_ports = [
+        port for port in cluster_config["ports"] if port != follower["port"]
+    ]
+    client = _client(cluster_config, timeout=4)
+    committed = {
+        f"/hexahive/follower-recovery/{uuid.uuid4().hex}".encode():
+        f"committed-while-follower-stopped-{i}".encode()
+        for i in range(5)
+    }
+
+    _docker("stop", follower_container)
+    try:
+        majority, majority_leader = _wait_for_consistent_leader(
+            cluster_config, remaining_ports, different_from=None, timeout=25
+        )
+        assert len(majority) == 2
+        assert majority_leader in {item["member_id"] for item in majority}
+
+        for key, value in committed.items():
+            _wait_for_direct_write(client, key, value, timeout=20)
+            assert client.get(key) == [value]
+    finally:
+        _docker("start", follower_container)
+
+    recovered, recovered_leader = _wait_for_consistent_leader(
+        cluster_config, cluster_config["ports"], timeout=45
+    )
+    assert len(recovered) == 3
+    assert all(item["leader_id"] == recovered_leader for item in recovered)
+
+    # Read directly from the restarted follower, not through the proxy.
+    follower_client = _client(
+        cluster_config, root=True, port=follower["port"], timeout=5
+    )
+    for key, value in committed.items():
+        assert follower_client.get(key) == [value]
