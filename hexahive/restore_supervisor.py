@@ -41,6 +41,7 @@ class RestoreProcessConfig:
     health_timeout_seconds: float = 2.0
     shutdown_timeout_seconds: float = 5.0
     keep_successful_data: bool = False
+    extra_args: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.etcd, str) or not self.etcd.strip():
@@ -59,6 +60,8 @@ class RestoreProcessConfig:
                 raise ValueError(f"{field} must be a valid loopback HTTP URL")
         if self.client_url == self.peer_url:
             raise ValueError("client_url and peer_url must use separate ports")
+        if not isinstance(self.extra_args, tuple) or any(not isinstance(arg, str) or not arg for arg in self.extra_args):
+            raise ValueError("extra_args must be a tuple of non-empty strings")
         for name, value in (("startup_timeout_seconds", self.startup_timeout_seconds),
                             ("health_timeout_seconds", self.health_timeout_seconds),
                             ("shutdown_timeout_seconds", self.shutdown_timeout_seconds)):
@@ -140,6 +143,10 @@ class EtcdRestoreProcessSupervisor:
             raise ValueError("the supervisor must own restore audit lifecycle; configure adapter audit=None")
         if getattr(restore, "audit", None) is not None:
             raise ValueError("the supervisor must own restore audit lifecycle; configure adapter audit=None")
+        adapter_config = getattr(restore, "config", None)
+        adapter_peer_url = getattr(adapter_config, "peer_url", config.peer_url)
+        if adapter_peer_url != config.peer_url:
+            raise ValueError("supervisor peer_url must match the snapshot restore adapter peer_url")
         self.restore = restore
         self.config = config
         self.probe = probe
@@ -216,6 +223,9 @@ class EtcdRestoreProcessSupervisor:
                 f"--advertise-client-urls={self.config.client_url}",
                 f"--listen-peer-urls={self.config.peer_url}",
                 f"--initial-advertise-peer-urls={self.config.peer_url}",
+                f"--initial-cluster={self.config.member_name}={self.config.peer_url}",
+                "--initial-cluster-state=new",
+                *self.config.extra_args,
             ]
             env = {"PATH": os.environ.get("PATH", os.defpath)}
             process = self.process_factory(command, stdin=subprocess.DEVNULL,
