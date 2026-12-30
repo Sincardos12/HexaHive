@@ -761,3 +761,23 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Prove backup calls are skipped/audited when restore owns the lock and restore fails closed before creating data when backup owns it.
 - [x] Current standard CI run 52718273482: 320 passed, 2 skipped, 1 warning in 7.57 seconds.
 - [~] Same-host filesystem lock only; every caller must use the same path. Not a distributed lock for independent hosts or regions.
+
+## S3-compatible off-host backup prototype — 2026-12-30
+
+- [x] Add provider-neutral `ObjectStore` protocol and S3-compatible `S3ObjectStore` adapter in `hexahive/object_storage.py`.
+- [x] Inject SDK credentials through a provider callable; reject unknown credential fields and keep credentials out of manifests, metadata and audit events.
+- [x] Add optional S3 server-side encryption configuration for AES256 and aws:kms; validate configured encryption mode and KMS key ID on HEAD responses.
+- [x] Publish immutable generation-scoped keys with conditional create-only writes; snapshot is uploaded and fully read-back verified before the manifest is published.
+- [x] Refuse overwrite of existing objects; clean up only objects created by the current failed publication and report cleanup failure distinctly.
+- [x] Verify remote manifest HEAD metadata and exact bytes, strict manifest schema/generation ID, snapshot HEAD metadata, and exact snapshot SHA-256 before restore.
+- [x] Restore a verified remote generation into a new local BackupGenerationStore using its atomic publication and post-copy verification; remote source remains unchanged.
+- [x] Unit tests cover credentials, conditional conflicts, publication order, failed snapshot/manifest upload, partial-object cleanup, corrupted read-back, corrupted remote snapshot, corrupted manifest, generation mismatch, local restore and SSE metadata.
+- [x] Add MinIO S3-compatible integration workflow using a pinned GHCR mirror image; the original Docker Hub and Quay references failed to pull during CI.
+- [x] Live MinIO run 52723390746: 1 integration test passed in 0.30 seconds; upload, remote read-back, immutable conflict, restore to new local store and real invalid-credential rejection all passed.
+- [x] Standard CI run 52723390818: 333 passed, 3 skipped, 1 warning in 8.63 seconds.
+- [~] MinIO runs on the same GitHub Actions host as the test. This proves S3 API compatibility, not independent-host/off-site recovery or a separate failure domain.
+- [~] Conditional create-only writes prevent accidental overwrite, but do not provide WORM protection against a principal allowed to delete and recreate objects. S3 Object Lock/versioning and least-privilege IAM remain unimplemented.
+- [~] Single-request PutObject is deliberately capped at 5 GiB. Multipart conditional publication is not implemented.
+- [ ] Test remote endpoint outages and interrupted partial uploads against live MinIO.
+- [ ] Test KMS integration, key rotation/recovery, Object Lock, versioning and least-privilege remote credentials.
+- [ ] Implement remote audit replication and restore from a genuinely independent host or cloud failure domain.
