@@ -786,7 +786,7 @@ authority and destination-side atomic fencing for every protected external write
 | 512 KiB | 1,085,472 / 1,073,184 | 312 / 211 ms | 29 / 40 ms | 14 / 9 ms | 1,118 / 902 ms |
 
 - [~] Two same-host observations per size; the base snapshot bytes differ between runs. This is initial evidence only, not a statistically supported RPO/RTO objective or a separate failure-domain recovery guarantee.
-- [x] Standard CI run 52725865615: 343 passed, 3 skipped, 1 warning in 8.88 seconds.
+- [x] Standard CI run 52726069603: 343 passed, 3 skipped, 1 warning in 7.32 seconds.
 - [~] MinIO runs on the same GitHub Actions host as the test. This proves S3 API compatibility, not independent-host/off-site recovery or a separate failure domain.
 - [~] Conditional create-only writes prevent accidental overwrite, but do not provide WORM protection against a principal allowed to delete and recreate objects. S3 Object Lock/versioning and least-privilege IAM remain unimplemented.
 - [~] Single-request PutObject is deliberately capped at 5 GiB. Multipart conditional publication is not implemented.
