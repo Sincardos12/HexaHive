@@ -776,16 +776,16 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Live MinIO run 52723679987: 1 integration test passed in 0.48 seconds; upload, remote read-back, immutable conflict, restore to new local store, real invalid-credential rejection and unreachable-endpoint failure all passed.
 - [x] Live MinIO run 52725454032: 1 integration test passed in 0.56 seconds; two simultaneous writes to the same generation ID produced exactly one winner and one immutable conflict.
 - [x] Extend the live etcd 3.7.5 pilot to publish a real etcd snapshot to MinIO, restore it into a fresh local backup store, and then run the supervised etcd restore with authenticated exact-byte marker verification; verify the original local generation remains unchanged.
-- [x] Live remote recovery pilot run 52724618040: 30 passed in 61.65 seconds. Same-host CI only; MinIO and etcd ran on the same GitHub Actions runner.
-- [x] Remote snapshot measurements from that run:
+- [x] Live remote recovery pilot runs 52724618040 (30 passed, 61.65s) and 52725350943 (30 passed, 58.42s). Real etcd snapshots are published to MinIO, restored into a fresh local backup store and then run as an isolated authenticated etcd process. Both runs are same-host CI only.
+- [x] Two remote snapshot measurements per marker payload (run 52724618040 / run 52725350943):
 
 | Marker payload | Snapshot bytes | RPO | Upload | Download + verify + publish | End-to-end RTO |
 |---:|---:|---:|---:|---:|---:|
-| 16 KiB | 102,432 | 299 ms | 22 ms | 11 ms | 1,406 ms |
-| 128 KiB | 274,464 | 306 ms | 21 ms | 12 ms | 704 ms |
-| 512 KiB | 1,085,472 | 312 ms | 29 ms | 14 ms | 1,118 ms |
+| 16 KiB | 102,432 / 90,144 | 299 / 198 ms | 22 / 22 ms | 11 / 8 ms | 1,406 / 878 ms |
+| 128 KiB | 274,464 / 262,176 | 306 / 218 ms | 21 / 14 ms | 12 / 7 ms | 704 / 877 ms |
+| 512 KiB | 1,085,472 / 1,073,184 | 312 / 211 ms | 29 / 40 ms | 14 / 9 ms | 1,118 / 902 ms |
 
-- [~] One live observation per size; useful initial evidence only, not a statistically supported RPO/RTO objective or a separate failure-domain recovery guarantee.
+- [~] Two same-host observations per size; the base snapshot bytes differ between runs. This is initial evidence only, not a statistically supported RPO/RTO objective or a separate failure-domain recovery guarantee.
 - [x] Standard CI run 52725351020: 343 passed, 3 skipped, 1 warning in 7.90 seconds.
 - [~] MinIO runs on the same GitHub Actions host as the test. This proves S3 API compatibility, not independent-host/off-site recovery or a separate failure domain.
 - [~] Conditional create-only writes prevent accidental overwrite, but do not provide WORM protection against a principal allowed to delete and recreate objects. S3 Object Lock/versioning and least-privilege IAM remain unimplemented.
