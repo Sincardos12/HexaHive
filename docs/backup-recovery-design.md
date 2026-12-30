@@ -352,15 +352,15 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - Live MinIO run 52723679987 passed the integration test in 0.48 seconds. It proves S3 API compatibility, upload/read-back, immutable conflict behavior, restore into a new local directory, real invalid-credential rejection and fail-closed behavior for an unreachable endpoint. All actions run on one GitHub Actions host; this does **not** prove independent-host, cross-region, or off-site failure-domain recovery.
 - A later live MinIO run 52725454032 passed in 0.56 seconds and raced two concurrent publishers against the same new generation ID; exactly one publication succeeded and the other received the immutable-object conflict. This verifies the conditional create-only behavior against the running S3-compatible service, not just the unit fake.
 - Extended the live etcd 3.7.5 pilot to publish the actual authenticated etcd snapshot to MinIO, download it into a fresh local backup store, and then start the restored etcd process through the supervised restore path. The test compares the exact pre-snapshot transaction marker bytes, confirms the post-snapshot marker is absent, verifies the original local generation remains unchanged, and checks remote backup/restore audit event order.
-- Live end-to-end remote recovery pilot run 52724618040: **30 passed in 61.65 seconds**. This remains a same-host GitHub Actions run with a disposable MinIO container, not an independent-host recovery proof.
-- One observed remote-recovery measurement per snapshot size:
+- Two live end-to-end remote recovery pilot runs: 52724618040 (**30 passed in 61.65s**) and 52725350943 (**30 passed in 58.42s**). Each publishes a real authenticated etcd snapshot to MinIO, restores it into a fresh local backup store, starts a separate etcd process through the supervisor, checks exact marker bytes and verifies the original local generation remains unchanged. Both runs use MinIO and etcd on the same GitHub Actions host; neither is an independent-host recovery proof.
+- Two observed remote-recovery measurements per marker payload (each cell lists run 52724618040 / run 52725350943):
 
 | Marker payload | Snapshot bytes | RPO | Remote upload | Download + verify + local publish | End-to-end RTO |
 |---:|---:|---:|---:|---:|---:|
-| 16 KiB | 102,432 | 299 ms | 22 ms | 11 ms | 1,406 ms |
-| 128 KiB | 274,464 | 306 ms | 21 ms | 12 ms | 704 ms |
-| 512 KiB | 1,085,472 | 312 ms | 29 ms | 14 ms | 1,118 ms |
+| 16 KiB | 102,432 / 90,144 | 299 / 198 ms | 22 / 22 ms | 11 / 8 ms | 1,406 / 878 ms |
+| 128 KiB | 274,464 / 262,176 | 306 / 218 ms | 21 / 14 ms | 12 / 7 ms | 704 / 877 ms |
+| 512 KiB | 1,085,472 / 1,073,184 | 312 / 211 ms | 29 / 40 ms | 14 / 9 ms | 1,118 / 902 ms |
 
-- End-to-end RTO starts at the remote restore audit event and ends after the separate etcd process passes authenticated exact-byte marker read-back. The single-run figures include remote download/verification/local publication and supervised etcd startup/read-back. They are initial observations only, not a statistically valid performance curve or production objective.
+- End-to-end RTO starts at the remote restore audit event and ends after the separate etcd process passes authenticated exact-byte marker read-back. The measurements include remote download/verification/local publication and supervised etcd startup/read-back. Two same-host observations per payload are only an initial sample, not a statistically valid performance curve or production objective; the base snapshot bytes also differ between runs.
 - No production credentials, paid cloud storage, cloud account, or production bucket were used.
 - Remaining work: inject a real mid-stream partial upload interruption against MinIO; add multipart upload above 5 GiB; design S3 Object Lock/versioning and least-privilege IAM; test separate-host recovery and remote audit; add interrupted restore/backup and key-management tests.
