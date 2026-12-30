@@ -658,12 +658,30 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Reject corrupt/missing snapshot content, non-empty destinations, symlink destinations/parent components, backup-generation overlap, and non-loopback peer URLs.
 - [x] Bound etcdutl status/restore commands with a configurable timeout.
 - [x] Remove newly-created partial restore directories after command failure, timeout, or tool launch error.
-- [x] Unit tests pass: standard CI run 52704192348, 263 passed, 2 skipped, 1 warning in 7.39 seconds.
+- [x] Unit tests pass: standard CI run 52705126911, 268 passed, 2 skipped, 1 warning in 7.65 seconds.
 - [x] Live etcd pilot uses the restore adapter, starts a separate restored etcd process on distinct ports, authenticates, and reads the exact marker value.
 - [x] Verify the original source cluster still returns its marker after the corruption rejection test.
-- [x] Live etcd pilot run 52704192325: 28 passed in 52.19 seconds.
+- [x] Live etcd pilot run 52705126925: 28 passed in 51.55 seconds.
 - [~] The adapter does not yet supervise the restored etcd process or provide its own authenticated read-back/process cleanup API; the integration harness handles these steps inside a disposable container.
 - [ ] Add failure-injection coverage for missing snapshot files, malformed manifest, invalid etcdutl status JSON, bad snapshot status hash, and restore destination cleanup failures.
 - [ ] Add supervised restore process lifecycle with guaranteed stop/cleanup and authenticated health/read-back.
 - [ ] Add explicit wrong credentials, unavailable endpoint, interrupted backup/restore, and backup-vs-restore overlap tests.
 - [ ] Integrate restore audit events, RPO/RTO measurements, retention audit, and off-host backup validation.
+
+
+### Restore audit and failure-path hardening — 2026-12-30
+
+- [x] Record `restore_started` before restore; fail closed if the audit log cannot be opened/written.
+- [x] Record `restore_completed` with generation ID, revision, SHA-256, and elapsed milliseconds.
+- [x] Record `restore_failed` with sanitized exception type for failed restore attempts.
+- [x] Remove restored data if the completion audit event cannot be persisted.
+- [x] Surface partial-directory cleanup failures rather than silently ignoring them.
+- [x] Test missing snapshot, malformed manifest, invalid etcdutl status JSON, start-audit failure, completion-audit failure, and cleanup failure.
+- [x] Standard CI run 52705126911: 268 passed, 2 skipped, 1 warning in 7.65 seconds.
+- [x] Live pilot verifies restore audit order and completion metadata; run 52705126925: 28 passed in 51.55 seconds.
+- [~] Restored etcd process is started and read back by the disposable integration harness; its container is removed by pilot cleanup. No reusable process supervisor API exists yet.
+- [ ] Add independent process supervisor with bounded health/authentication/read-back and guaranteed terminate/kill/wait cleanup.
+- [ ] Validate path overlap against the entire backup-store root, not only the generation directory.
+- [ ] Add invalid status hash, invalid numeric metadata, malformed peer URL, and audit tamper-detection tests.
+- [ ] Add unavailable endpoint, expired credentials, restore/backup concurrency, and interrupted process-start tests.
+- [ ] Add RPO/RTO measurements and off-host recovery validation.
