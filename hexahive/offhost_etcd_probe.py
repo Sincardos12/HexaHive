@@ -458,6 +458,10 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
         "etcd_version": manifest.etcd_version,
         "snapshot_size_bytes": verification.size_bytes,
         "snapshot_revision": manifest.revision,
+        "source_latest_revision": metadata["source_latest_revision"],
+        "rpo_revision_delta": metadata["source_latest_revision"] - manifest.revision,
+        "rpo_ms": rpo_ms,
+        "overall_recovery_rto_ms": overall_recovery_ms,
         "snapshot_sha256": verification.sha256,
     }
 
@@ -466,6 +470,49 @@ def _free_port() -> int:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         return int(listener.getsockname()[1])
+
+
+class _OffhostRestoreProbe:
+    """Verify the included marker and prove the post-snapshot marker is absent."""
+
+    def __init__(self, absent_key: bytes) -> None:
+        self.base = EtcdV3RestoreProbe()
+        self.absent_key = absent_key
+
+    def verify(
+        self, endpoint: str, *, username: str, password: str,
+        marker_key: bytes, marker_value: bytes, timeout: float,
+    ) -> bool:
+        if not self.base.verify(
+            endpoint, username=username, password=password,
+            marker_key=marker_key, marker_value=marker_value, timeout=timeout,
+        ):
+            return False
+        try:
+            context = ssl.create_default_context()
+            auth_request = Request(
+                endpoint + "/v3/auth/authenticate",
+                data=json.dumps({"name": username, "password": password}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(auth_request, context=context, timeout=timeout) as response:
+                token = json.loads(response.read(1024 * 1024)).get("token")
+            if not isinstance(token, str) or not token:
+                return False
+            range_request = Request(
+                endpoint + "/v3/kv/range",
+                data=json.dumps({
+                    "key": base64.b64encode(self.absent_key).decode("ascii")
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Authorization": token},
+                method="POST",
+            )
+            with urlopen(range_request, context=context, timeout=timeout) as response:
+                result = json.loads(response.read(1024 * 1024))
+            return result.get("kvs", []) == []
+        except Exception:
+            return False
 
 
 def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
@@ -493,6 +540,7 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
             max_snapshot_bytes=5 * 1024 * 1024 * 1024,
         ),
     )
+    overall_started = time.monotonic()
     remote_started = time.monotonic()
     generation = repository.restore_generation(metadata["generation_id"], local_store)
     remote_restore_ms = max(0, int((time.monotonic() - remote_started) * 1000))
@@ -533,7 +581,7 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
             shutdown_timeout_seconds=10,
             keep_successful_data=False,
         ),
-        EtcdV3RestoreProbe(),
+        _OffhostRestoreProbe(base64.b64decode(metadata["post_snapshot_key_b64"], validate=True)),
         audit=restore_audit,
         credential_provider=lambda: (ROOT_USER, root_password),
     )
@@ -547,6 +595,12 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
         marker_value=marker_value,
     )
     etcd_restore_ms = max(0, int((time.monotonic() - restore_started) * 1000))
+    overall_recovery_ms = max(0, int((time.monotonic() - overall_started) * 1000))
+    snapshot_created_at = datetime.fromisoformat(manifest.created_at.replace("Z", "+00:00"))
+    post_snapshot_at = datetime.fromisoformat(metadata["post_snapshot_written_at"].replace("Z", "+00:00"))
+    if post_snapshot_at <= snapshot_created_at:
+        raise OffhostEtcdProbeError("post-snapshot marker timestamp does not follow snapshot creation")
+    rpo_ms = max(1, int((post_snapshot_at - snapshot_created_at).total_seconds() * 1000))
     if restored_path.exists():
         raise OffhostEtcdProbeError("restored etcd data directory was not cleaned up")
     with socket.socket() as probe:
