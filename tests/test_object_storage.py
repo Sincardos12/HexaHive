@@ -296,3 +296,26 @@ def test_remote_manifest_corruption_is_detected_before_snapshot_download(tmp_pat
         repository.restore_generation("remote-generation-001", destination)
 
     assert list(destination.generations_dir.glob("*")) == []
+
+
+
+def test_unavailable_object_store_endpoint_fails_closed():
+    class UnavailableClient:
+        def head_object(self, **kwargs):
+            raise ConnectionError("endpoint unavailable")
+
+    adapter = S3ObjectStore(UnavailableClient())
+    with pytest.raises(ObjectStorageError, match="metadata lookup failed"):
+        adapter.head_object("hexahive-test-bucket", "backups/generation/snapshot.db")
+
+
+def test_audit_never_contains_injected_credentials(tmp_path):
+    generation = make_local_generation(tmp_path)
+    client = FakeS3Client()
+    audit = BackupAuditLog(tmp_path / "remote-audit.jsonl")
+    repository = make_repository(client, audit=audit)
+    repository.publish_generation(generation)
+
+    audit_content = audit.path.read_text(encoding="utf-8")
+    assert "test-access" not in audit_content
+    assert "test-secret" not in audit_content
