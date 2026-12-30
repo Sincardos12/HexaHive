@@ -1258,3 +1258,54 @@ def test_stopped_follower_catches_up_after_restart(cluster_config):
     )
     for key, value in committed.items():
         assert follower_client.get(key) == [value]
+
+
+def test_snapshot_can_be_created_verified_and_restored(cluster_config):
+    """Create an authenticated cluster snapshot and restore it into a fresh data dir."""
+    statuses, leader_id = _wait_for_consistent_leader(
+        cluster_config, cluster_config["ports"]
+    )
+    source_index = cluster_config["ports"].index(statuses[0]["port"])
+    source_container = cluster_config["containers"][source_index]
+    snapshot_path = f"/tmp/hexahive-snapshot-{uuid.uuid4().hex}.db"
+    restore_dir = f"/tmp/hexahive-restore-{uuid.uuid4().hex}"
+    key = f"/hexahive/backup-restore/{uuid.uuid4().hex}"
+    value = f"snapshot-value-{uuid.uuid4().hex}"
+
+    _wait_for_app_write(cluster_config, key.encode(), value.encode())
+
+    try:
+        # Snapshot is taken through the authenticated etcd endpoint from inside
+        # the disposable member container, then verified with etcdutl.
+        _docker(
+            "exec", source_container, "etcdctl",
+            "--endpoints=http://127.0.0.1:2379",
+            "--user=root:hh-root-ci-password",
+            "--dial-timeout=3s", "--command-timeout=15s",
+            "snapshot", "save", snapshot_path,
+        )
+        status = _docker(
+            "exec", source_container, "etcdutl", "snapshot", "status",
+            "--write-out=json", snapshot_path,
+        )
+        assert '"revision":' in status
+        assert '"totalKey":' in status
+
+        # Restore into an isolated data directory. This checks the actual
+        # etcdutl restore path without joining or mutating the running cluster.
+        _docker(
+            "exec", source_container, "etcdutl", "snapshot", "restore",
+            snapshot_path,
+            f"--data-dir={restore_dir}",
+            "--name=hexahive-restore-check",
+            "--initial-cluster=hexahive-restore-check=http://127.0.0.1:2380",
+            "--initial-advertise-peer-urls=http://127.0.0.1:2380",
+        )
+        restored_db = f"{restore_dir}/member/snap/db"
+        listing = _docker("exec", source_container, "test", "-s", restored_db)
+        assert listing == ""
+    finally:
+        _docker(
+            "exec", source_container, "rm", "-rf",
+            snapshot_path, restore_dir,
+        )
