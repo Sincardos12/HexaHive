@@ -395,9 +395,10 @@ class MembershipLedger:
         revision = self.get_revision_by_id(revision_id)
         if revision["status"] == "COMMITTED":
             return revision
+        self.mark_ready_from_barrier(revision_id, barrier, leader)
+        revision = self.get_revision_by_id(revision_id)
         if revision["status"] != "READY":
             raise MembershipError("revision must be READY before authoritative commit")
-        self.mark_ready_from_barrier(revision_id, barrier, leader)
         command_digest = hashlib.sha256(
             f"{self.group_id}:{revision_id}".encode("utf-8")
         ).hexdigest()
