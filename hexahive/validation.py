@@ -58,6 +58,8 @@ class ValidatorRegistry:
         self._validators: dict[str, ValidatorIdentity] = {}
         self._events: list[dict[str, Any]] = []
         self._lock = threading.RLock()
+        self._governance_authority: Any | None = None
+        self._governance_required = False
         if db_path is not None:
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
             with self._connect() as conn:
@@ -189,6 +191,32 @@ class ValidatorRegistry:
         ]
         return max(versions, default=0) + 1
 
+    def require_governance(self, authority: Any) -> None:
+        """Enable fail-closed governance checks after trusted genesis bootstrap."""
+        if getattr(authority, "registry", None) is not self:
+            raise ValueError("governance authority must be bound to this validator registry")
+        if not callable(getattr(authority, "verify_certificate", None)):
+            raise TypeError("governance authority must verify governance certificates")
+        with self._lock:
+            self._governance_authority = authority
+            self._governance_required = True
+
+    def _authorize_governance(
+        self, action: str, payload: dict[str, Any], certificate: Any | None
+    ) -> None:
+        if certificate is None:
+            if self._governance_required:
+                raise VoteError("A valid governance certificate is required for validator mutation")
+            return
+        if self._governance_authority is None:
+            raise VoteError("No governance authority is configured for certificate verification")
+        try:
+            self._governance_authority.verify_certificate(
+                certificate, action=action, payload=payload
+            )
+        except Exception as exc:
+            raise VoteError("Validator mutation is not authorized by governance") from exc
+
     def register(
         self,
         validator_id: str,
@@ -196,6 +224,7 @@ class ValidatorRegistry:
         *,
         roles: set[str] | frozenset[str] = frozenset({"validator"}),
         effective_at: int | None = None,
+        governance_certificate: Any | None = None,
     ) -> str:
         if not isinstance(validator_id, str) or not validator_id or len(validator_id) > 128:
             raise ValueError("validator_id must contain 1..128 characters")
@@ -221,6 +250,15 @@ class ValidatorRegistry:
                     raise ValueError("Changing validator roles requires an authorized lifecycle event")
                 return key_id
             version = self._next_version(validator_id)
+            self._authorize_governance(
+                "VALIDATOR_REGISTER",
+                {
+                    "validator_id": validator_id, "key_id": key_id,
+                    "roles": sorted(roles_frozen), "effective_at": timestamp,
+                    "registration_version": version,
+                },
+                governance_certificate,
+            )
             event = {
                 "event_type": "REGISTER", "validator_id": validator_id,
                 "key_id": key_id,
@@ -237,7 +275,10 @@ class ValidatorRegistry:
             )
         return key_id
 
-    def revoke(self, key_id: str, *, effective_at: int | None = None) -> bool:
+    def revoke(
+        self, key_id: str, *, effective_at: int | None = None,
+        governance_certificate: Any | None = None,
+    ) -> bool:
         timestamp = self._now_ms() if effective_at is None else effective_at
         if type(timestamp) is not int or timestamp < 0:
             raise ValueError("effective_at must be a non-negative UTC Unix millisecond timestamp")
@@ -247,6 +288,15 @@ class ValidatorRegistry:
                 return False
             if timestamp < identity.registered_at:
                 raise ValueError("A key cannot be revoked before its registration time")
+            self._authorize_governance(
+                "VALIDATOR_REVOKE",
+                {
+                    "key_id": key_id, "validator_id": identity.validator_id,
+                    "effective_at": timestamp,
+                    "registration_version": identity.registration_version,
+                },
+                governance_certificate,
+            )
             public_b64 = base64.b64encode(identity.public_key.public_bytes(
                 serialization.Encoding.Raw, serialization.PublicFormat.Raw
             )).decode("ascii")
@@ -274,6 +324,7 @@ class ValidatorRegistry:
         *,
         roles: set[str] | frozenset[str] | None = None,
         effective_at: int | None = None,
+        governance_certificate: Any | None = None,
     ) -> str:
         """Atomically revoke one key and register its successor for the same identity."""
         if not isinstance(new_public_key, Ed25519PublicKey):
@@ -296,6 +347,17 @@ class ValidatorRegistry:
             if not new_roles or not new_roles.issubset(self.ALLOWED_ROLES):
                 raise ValueError("roles must be a non-empty subset of allowed roles")
             version = self._next_version(old.validator_id)
+            self._authorize_governance(
+                "VALIDATOR_ROTATE",
+                {
+                    "validator_id": old.validator_id,
+                    "old_key_id": old_key_id, "new_key_id": new_key_id,
+                    "roles": sorted(new_roles), "effective_at": timestamp,
+                    "old_registration_version": old.registration_version,
+                    "new_registration_version": version,
+                },
+                governance_certificate,
+            )
             old_public_b64 = base64.b64encode(old.public_key.public_bytes(
                 serialization.Encoding.Raw, serialization.PublicFormat.Raw
             )).decode("ascii")
