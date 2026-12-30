@@ -38,7 +38,7 @@ from hexahive.backup_runner import BackupRunCoordinator
 from hexahive.backup_schedule import BackupSchedule
 from hexahive.backup_service import EtcdBackupService
 from hexahive.backup_restore import EtcdSnapshotRestore, SnapshotRestoreConfig
-from hexahive.restore_supervisor import EtcdRestoreProcessSupervisor, EtcdV3RestoreProbe, RestoreProcessConfig
+from hexahive.restore_supervisor import EtcdRestoreProcessSupervisor, EtcdV3RestoreProbe, RestoreProcessConfig, RestoreSupervisorError
 from hexahive.recovery_metrics import RecoveryMarker, measure_recovery
 
 requests = pytest.importorskip("requests", reason="install requirements-etcd-pilot.txt for live etcd tests")
@@ -1453,8 +1453,8 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config,
         peer_reservation.close()
         container_name = f"hexahive-restore-supervisor-{uuid.uuid4().hex[:12]}"
         image = _docker("inspect", "--format={{.Config.Image}}", source_container)
-        private_key = tmp_path / "restore-auth-private.pem"
-        public_key = tmp_path / "restore-auth-public.pem"
+        private_key = tmp_path / f"{container_name}-auth-private.pem"
+        public_key = tmp_path / f"{container_name}-auth-public.pem"
         _docker("cp", f"{source_container}:/certs/auth-private.pem", str(private_key))
         _docker("cp", f"{source_container}:/certs/auth-public.pem", str(public_key))
         host_data_arg = next(arg for arg in command if arg.startswith("--data-dir="))
@@ -1601,6 +1601,54 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config,
         f"restored_latest_revision={report.restored_latest_revision}"
     )
     assert (generation / "snapshot.db").read_bytes() == snapshot_bytes
+
+    def assert_live_restore_failure(case_name, *, expected_value=value, username="root",
+                                    password="hh-root-ci-password", extra_args=(),
+                                    startup_timeout=2):
+        failure_dir = tmp_path / f"failed-restore-{case_name}"
+        failure_audit = BackupAuditLog(tmp_path / f"restore-failure-{case_name}.jsonl")
+        failure_supervisor = EtcdRestoreProcessSupervisor(
+            restore_adapter,
+            RestoreProcessConfig(
+                etcd="etcd",
+                member_name=f"hexahive-restore-failure-{case_name}",
+                client_url=f"http://127.0.0.1:{client_port}",
+                peer_url=f"http://127.0.0.1:{peer_port}",
+                startup_timeout_seconds=startup_timeout,
+                health_timeout_seconds=0.5,
+                shutdown_timeout_seconds=10,
+                extra_args=(
+                    "--auth-token=jwt,priv-key=/certs/auth-private.pem,"
+                    "pub-key=/certs/auth-public.pem,sign-method=RS256,ttl=10m",
+                    *extra_args,
+                ),
+            ),
+            EtcdV3RestoreProbe(),
+            audit=failure_audit,
+            process_factory=start_docker_etcd,
+            credential_provider=lambda: (username, password),
+        )
+        with pytest.raises(RestoreSupervisorError):
+            failure_supervisor.restore_and_verify(
+                generation, failure_dir, marker_key=key.encode(), marker_value=expected_value
+            )
+        assert not failure_dir.exists()
+        assert [event["event_type"] for event in failure_audit.read_events()] == [
+            "restore_started", "restore_failed"
+        ]
+        assert managed_processes[-1].poll() is not None
+        assert (generation / "snapshot.db").read_bytes() == snapshot_bytes
+
+    # These are real etcd process failure injections, not fake process objects.
+    assert_live_restore_failure(
+        "invalid-credentials", password="not-the-root-password", startup_timeout=1.5
+    )
+    assert_live_restore_failure(
+        "marker-mismatch", expected_value=b"deliberately-wrong-marker", startup_timeout=1.5
+    )
+    assert_live_restore_failure(
+        "process-crash", extra_args=("--unknown-pilot-flag=true",), startup_timeout=3
+    )
 
     # A truncated copy must be rejected by both snapshot inspection and
     # restore. Keep the original running cluster readable to prove the
