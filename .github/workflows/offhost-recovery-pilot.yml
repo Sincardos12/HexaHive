@@ -51,6 +51,10 @@ jobs:
           if len(os.environ["HEXAHIVE_ETCD_ROOT_PASSWORD"]) < 16:
               raise SystemExit("HEXAHIVE_ETCD_ROOT_PASSWORD must be at least 16 characters")
           PY
+      - name: Install Nginx mTLS gateway for source etcd
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nginx
       - name: Install HexaHive test dependencies
         run: |
           python -m pip install --upgrade pip
