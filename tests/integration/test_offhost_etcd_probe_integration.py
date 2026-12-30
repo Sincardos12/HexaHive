@@ -7,6 +7,7 @@ probe's cross-runner guard during this same-host integration test.
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -63,3 +64,11 @@ def test_real_etcd_snapshot_publishes_and_restores_through_s3(tmp_path: Path, mo
     assert restored["remote_generation_unchanged"] is True
     assert restored["rpo_ms"] > 0
     assert restored["overall_recovery_rto_ms"] > 0
+    print("OFFHOST_SAME_HOST_RECOVERY_METRICS " + json.dumps({
+        "rpo_ms": restored["rpo_ms"],
+        "overall_recovery_rto_ms": restored["overall_recovery_rto_ms"],
+        "remote_download_verify_publish_ms": restored["remote_download_verify_publish_ms"],
+        "etcd_process_restore_and_marker_verify_ms": restored["etcd_process_restore_and_marker_verify_ms"],
+        "rpo_revision_delta": restored["rpo_revision_delta"],
+        "snapshot_size_bytes": restored["snapshot_size_bytes"],
+    }, sort_keys=True))
