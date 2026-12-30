@@ -984,3 +984,26 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [~] A transition is authorized by the old policy and the new policy's genesis signature; operational key custody and recovery procedures remain deployment requirements.
 - [ ] Perform a repository-wide audit of every administrative mutation and command entry point to identify any remaining bypass path.
 - [ ] Add independent multi-process and multi-host governance failover, equivocation, partition, and replay tests.
+
+### Governance approval acceptance-time integrity — 2026-12-30
+
+- [x] Record trusted approval acceptance time separately from the validator-declared signing timestamp.
+- [x] Resolve approver key validity at the trusted acceptance time, preventing a revoked key from backdating an approval delivered after revocation.
+- [x] Preserve approvals accepted before a later key revocation by verifying certificate evidence against the persisted acceptance receipt.
+- [x] Add append-only approval receipt storage and include accepted_at in the hashed approval audit event and portable governance certificate.
+- [x] Recover legacy acceptance receipts from matching audit records where available; approvals without trustworthy receipt evidence fail closed.
+- [x] Add tests for late delivery after revocation, historical accepted approvals after revocation, receipt immutability, and legacy receipt recovery.
+- [x] Standard CI run 52839344119 on commit 4da67d7c07c463e9a309c071ba01a2cc0cdda98e: 438 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 10.71 seconds; full workflow succeeded.
+- [~] Acceptance timestamps are local SQLite receipt/audit evidence, not an external trusted timestamping service.
+
+### Governance enforcement for identity directory and round policy
+
+- [x] Close the IdentityDirectory admission/revocation bypass by binding it to the same ValidatorRegistry and GovernanceAuthority; governance-required mode delegates mutations to certificate-verified registry methods.
+- [x] Make IdentityDirectory.build_registry return the shared authoritative registry in governance-required mode instead of creating a permissive copy.
+- [x] Add append-only guards and lifecycle metadata to the local identity event projection.
+- [x] Add `ROUND_POLICY_BIND` certificates binding network, round, epoch, eligible membership, quorum, and canonical policy hash.
+- [x] Persist the round-policy governance certificate and reverify it before vote replay after restart.
+- [x] Refuse to promote legacy round-policy rows without governance evidence into governance-required operation.
+- [x] Add fail-closed and replay tests for direct policy binding, changed quorum, changed round, restart, legacy migration, and immutable policy rows.
+- [x] Standard CI run 52839344119 includes these tests: 438 passed, 5 skipped, 1 existing warning; full workflow succeeded.
+- [~] Governance-required mode remains explicit configuration; the default development constructors remain permissive. Production bootstrap must enable the shared authority on ValidatorRegistry, IdentityDirectory, MembershipLedger, and VoteJournal before exposing mutation APIs.
