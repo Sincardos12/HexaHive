@@ -4,11 +4,13 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from hexahive.backup_audit import BackupAuditLog
 from hexahive.backup_manifest import BackupManifest, BackupPolicy
 from hexahive.backup_runner import BackupRunCoordinator
 from hexahive.backup_schedule import BackupSchedule
-from hexahive.backup_service import EtcdBackupService
+from hexahive.backup_service import BackupServiceError, EtcdBackupService
 from hexahive.backup_store import BackupGenerationStore
 
 
@@ -102,3 +104,74 @@ def test_service_does_not_burst_after_long_scheduler_outage(tmp_path):
     ][-1]
     assert service.run_if_due(now=latest_success + timedelta(seconds=1)) is None
     assert adapter.counter == 2
+
+
+
+def test_service_runs_audited_retention_after_verified_backup_success(tmp_path):
+    current = datetime.now(timezone.utc)
+    store = BackupGenerationStore(
+        tmp_path / "store",
+        BackupPolicy(interval_seconds=60, retention_generations=1, max_snapshot_bytes=1024),
+    )
+    adapter = FakeAdapter(store, clock=lambda: current)
+    audit = BackupAuditLog(tmp_path / "audit.jsonl")
+    service = EtcdBackupService(
+        adapter, BackupSchedule(60), BackupRunCoordinator(tmp_path / "run", audit), audit
+    )
+
+    first = service.run_if_due(now=current)
+    first_success = datetime.fromisoformat(
+        next(event for event in audit.read_events() if event["event_type"] == "backup_completed")["timestamp"].replace("Z", "+00:00")
+    )
+    second = service.run_if_due(now=first_success + timedelta(seconds=60))
+    second_success = [
+        datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
+        for event in audit.read_events()
+        if event["event_type"] == "backup_completed"
+    ][-1]
+    third = service.run_if_due(now=second_success + timedelta(seconds=60))
+
+    assert first is not None and second is not None and third is not None
+    assert adapter.counter == 3
+    assert {path.name for path in store.generations_dir.iterdir()} == {third.name}
+    events = audit.read_events()
+    completed_positions = [
+        index for index, event in enumerate(events)
+        if event["event_type"] == "backup_completed"
+    ]
+    assert len(completed_positions) == 3
+    assert [events[index + 1]["event_type"] for index in completed_positions[1:]] == [
+        "generation_prune_started", "generation_prune_started",
+    ]
+    assert [event["event_type"] for event in events if event["event_type"] == "generation_pruned"] == [
+        "generation_pruned", "generation_pruned",
+    ]
+
+
+def test_service_aborts_retention_without_deleting_when_generation_is_corrupt(tmp_path):
+    current = datetime.now(timezone.utc)
+    store = BackupGenerationStore(
+        tmp_path / "store",
+        BackupPolicy(interval_seconds=60, retention_generations=1, max_snapshot_bytes=1024),
+    )
+    adapter = FakeAdapter(store, clock=lambda: current)
+    audit = BackupAuditLog(tmp_path / "audit.jsonl")
+    service = EtcdBackupService(
+        adapter, BackupSchedule(60), BackupRunCoordinator(tmp_path / "run", audit), audit
+    )
+    first = service.run_if_due(now=current)
+    assert first is not None
+    (first / "snapshot.db").write_bytes(b"corrupted")
+    first_success = datetime.fromisoformat(
+        next(event for event in audit.read_events() if event["event_type"] == "backup_completed")["timestamp"].replace("Z", "+00:00")
+    )
+
+    with pytest.raises(BackupServiceError, match="backup completed and verified"):
+        service.run_if_due(now=first_success + timedelta(seconds=60))
+
+    assert adapter.counter == 2
+    assert first.exists()
+    assert len(list(store.generations_dir.iterdir())) == 2
+    events = audit.read_events()
+    assert events[-1]["event_type"] == "generation_prune_aborted"
+    assert events[-1]["result"] == "aborted"
