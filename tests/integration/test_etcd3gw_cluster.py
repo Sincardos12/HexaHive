@@ -1290,16 +1290,50 @@ def test_snapshot_can_be_created_verified_and_restored(cluster_config):
     assert '"revision":' in status
     assert '"totalKey":' in status
 
-    # Restore into an isolated data directory. This checks the actual
-    # etcdutl restore path without joining or mutating the running cluster.
+    # Restore into an isolated data directory, then boot a separate etcd
+    # process against it. The restored process uses distinct loopback ports
+    # and the same JWT signing keys as the disposable source member.
     _docker(
         "exec", source_container, "etcdutl", "snapshot", "restore",
         snapshot_path,
         f"--data-dir={restore_dir}",
         "--name=hexahive-restore-check",
-        "--initial-cluster=hexahive-restore-check=http://127.0.0.1:2380",
-        "--initial-advertise-peer-urls=http://127.0.0.1:2380",
+        "--initial-cluster=hexahive-restore-check=http://127.0.0.1:12380",
+        "--initial-advertise-peer-urls=http://127.0.0.1:12380",
     )
-    restored_db = f"{restore_dir}/member/snap/db"
-    listing = _docker("exec", source_container, "test", "-s", restored_db)
-    assert listing == ""
+    _docker(
+        "exec", "-d", source_container, "etcd",
+        "--name=hexahive-restore-check",
+        f"--data-dir={restore_dir}",
+        "--listen-client-urls=http://127.0.0.1:12379",
+        "--advertise-client-urls=http://127.0.0.1:12379",
+        "--listen-peer-urls=http://127.0.0.1:12380",
+        "--initial-advertise-peer-urls=http://127.0.0.1:12380",
+        "--initial-cluster=hexahive-restore-check=http://127.0.0.1:12380",
+        "--initial-cluster-state=new",
+        "--auth-token=jwt,priv-key=/certs/auth-private.pem,pub-key=/certs/auth-public.pem,sign-method=RS256,ttl=10m",
+    )
+
+    restored_value = None
+    last_error = None
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        try:
+            restored_value = _docker(
+                "exec", source_container, "etcdctl",
+                "--endpoints=http://127.0.0.1:12379",
+                "--user=root:hh-root-ci-password",
+                "--dial-timeout=1s", "--command-timeout=2s",
+                "get", key, "--print-value-only",
+            )
+            break
+        except subprocess.CalledProcessError as exc:
+            last_error = exc
+            time.sleep(0.5)
+
+    assert restored_value is not None, (
+        f"restored etcd did not become readable; last error: {last_error}"
+    )
+    assert restored_value == value, (
+        f"snapshot restore returned unexpected value: {restored_value!r}"
+    )
