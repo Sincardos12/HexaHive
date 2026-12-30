@@ -9,7 +9,7 @@ from typing import Protocol
 from .backup_audit import BackupAuditError, BackupAuditLog
 from .backup_runner import BackupRunCoordinator
 from .backup_schedule import BackupSchedule, BackupScheduleError
-from .backup_store import BackupGenerationStore, BackupStoreError
+from .backup_store import BackupGenerationStore
 
 
 class SnapshotBackupAdapter(Protocol):
