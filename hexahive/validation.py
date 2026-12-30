@@ -205,6 +205,8 @@ class ValidatorRegistry:
         if not callable(getattr(authority, "verify_certificate", None)):
             raise TypeError("governance authority must verify governance certificates")
         with self._lock:
+            if self._governance_required and self._governance_authority is not authority:
+                raise ValueError("validator registry governance authority is already pinned")
             self._governance_authority = authority
             self._governance_required = True
 

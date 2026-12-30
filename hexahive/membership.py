@@ -98,6 +98,8 @@ class MembershipLedger:
         """Enable fail-closed authorization after the governance genesis is ready."""
         if not callable(getattr(authority, "verify_certificate", None)):
             raise TypeError("authority must verify governance certificates")
+        if self._governance_required and self._governance_authority is not authority:
+            raise MembershipError("membership ledger governance authority is already pinned")
         self._governance_authority = authority
         self._governance_required = True
 

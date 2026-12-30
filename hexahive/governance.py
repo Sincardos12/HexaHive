@@ -874,3 +874,102 @@ class GovernanceAuthority:
                 return False
             previous = event_hash
         return True
+
+class GovernanceRuntime:
+    """Fail-closed wiring for the local governance-protected mutation surfaces.
+
+    This composes existing stores; it does not turn local SQLite state into a
+    replicated authority or prove distributed consensus.
+    """
+
+    def __init__(
+        self, *, registry: Any, authority: GovernanceAuthority,
+        identity_directory: Any, membership_ledger: Any, vote_journal: Any,
+        fencing_barrier: Any, dispatcher: Any, command_source: Any,
+    ) -> None:
+        self.registry = registry
+        self.authority = authority
+        self.identity_directory = identity_directory
+        self.membership_ledger = membership_ledger
+        self.vote_journal = vote_journal
+        self.fencing_barrier = fencing_barrier
+        self.dispatcher = dispatcher
+        self.command_source = command_source
+        self._active = False
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
+    def activate(self) -> "GovernanceRuntime":
+        if getattr(self.authority, "registry", None) is not self.registry:
+            raise GovernanceError("governance authority is not bound to the supplied validator registry")
+        for component, required_attr, authority_attr, label in (
+            (self.registry, "_governance_required", "_governance_authority", "validator registry"),
+            (self.identity_directory, "governance_required", "governance_authority", "identity directory"),
+            (self.membership_ledger, "_governance_required", "_governance_authority", "membership ledger"),
+            (self.vote_journal, "_governance_required", "_governance_authority", "vote journal"),
+        ):
+            if getattr(component, required_attr, False) and getattr(
+                component, authority_attr, None
+            ) is not self.authority:
+                raise GovernanceError(f"{label} is already pinned to another governance authority")
+        existing_barrier = getattr(self.membership_ledger, "_trusted_barrier", None)
+        if existing_barrier is not None and existing_barrier is not self.fencing_barrier:
+            raise GovernanceError("membership ledger already pins a different fencing barrier")
+        existing_dispatcher = getattr(self.membership_ledger, "_trusted_dispatcher", None)
+        if existing_dispatcher is not None and existing_dispatcher is not self.dispatcher:
+            raise GovernanceError("membership ledger already pins a different fenced dispatcher")
+        existing_command_source = getattr(self.membership_ledger, "_command_source", None)
+        if existing_command_source is not None and existing_command_source is not self.command_source:
+            raise GovernanceError("membership ledger already pins a different command source")
+        if getattr(self.identity_directory, "validator_registry", None) not in (
+            None, self.registry
+        ):
+            raise GovernanceError("identity directory is bound to a different validator registry")
+        if not callable(getattr(self.identity_directory, "require_governance", None)):
+            raise GovernanceError("identity directory does not support governance enforcement")
+        if not callable(getattr(self.membership_ledger, "require_governance", None)):
+            raise GovernanceError("membership ledger does not support governance enforcement")
+        if not callable(getattr(self.membership_ledger, "set_fencing_barrier", None)):
+            raise GovernanceError("membership ledger cannot pin a destination fencing barrier")
+        if not callable(getattr(self.membership_ledger, "set_dispatcher", None)):
+            raise GovernanceError("membership ledger cannot pin a fenced dispatcher")
+        if not callable(getattr(self.membership_ledger, "set_command_source", None)):
+            raise GovernanceError("membership ledger cannot pin a command journal source")
+        if not callable(getattr(self.vote_journal, "require_governance", None)):
+            raise GovernanceError("vote journal does not support governance enforcement")
+        if not callable(getattr(self.fencing_barrier, "status", None)) or not callable(
+            getattr(self.fencing_barrier, "is_ready", None)
+        ):
+            raise GovernanceError("a valid trusted fencing barrier is required")
+        if not callable(getattr(self.dispatcher, "dispatch", None)) or not callable(
+            getattr(self.dispatcher, "read_commands", None)
+        ):
+            raise GovernanceError("a read-back capable fenced dispatcher is required")
+        if getattr(self.dispatcher, "group_id", None) != getattr(
+            self.membership_ledger, "group_id", None
+        ):
+            raise GovernanceError("fenced dispatcher group does not match membership ledger group")
+        source_group = getattr(self.command_source, "group_id", None)
+        if source_group is not None and source_group != self.membership_ledger.group_id:
+            raise GovernanceError("command journal source group does not match membership ledger group")
+        if not callable(getattr(self.command_source, "commands", None)) and not callable(
+            getattr(self.command_source, "read_commands", None)
+        ):
+            raise GovernanceError("a trusted command journal source is required")
+
+        # Configure infrastructure dependencies before enabling the mutation gates.
+        self.membership_ledger.set_fencing_barrier(self.fencing_barrier)
+        self.membership_ledger.set_dispatcher(self.dispatcher)
+        self.membership_ledger.set_command_source(self.command_source)
+        self.vote_journal.require_governance(self.authority)
+        self.membership_ledger.require_governance(self.authority)
+        self.identity_directory.require_governance(self.authority, self.registry)
+        self._active = True
+        return self
+
+    def assert_active(self) -> None:
+        if not self._active:
+            raise GovernanceError("governance runtime has not been activated")
+

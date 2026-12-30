@@ -88,6 +88,12 @@ class IdentityDirectory:
     ) -> None:
         if getattr(authority, "registry", None) is not registry:
             raise ValueError("governance authority must use the identity directory's registry")
+        if self.governance_required and (
+            self.governance_authority is not authority or self.validator_registry is not registry
+        ):
+            raise IdentityDirectoryError("identity directory governance authority is already pinned")
+        if self.validator_registry is not None and self.validator_registry is not registry:
+            raise ValueError("identity directory is already bound to another validator registry")
         if not callable(getattr(authority, "verify_certificate", None)):
             raise TypeError("authority must verify governance certificates")
         registry.require_governance(authority)

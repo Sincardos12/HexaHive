@@ -99,6 +99,8 @@ class VoteJournal:
         """Require governance certificates for every new round-policy binding."""
         if not callable(getattr(authority, "verify_certificate", None)):
             raise TypeError("authority must verify governance certificates")
+        if self._governance_required and self._governance_authority is not authority:
+            raise ValueError("vote journal governance authority is already pinned")
         self._governance_authority = authority
         self._governance_required = True
 

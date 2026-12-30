@@ -117,3 +117,15 @@ projection consumer pins its journal source and rejects caller-supplied event
 objects that do not exactly match the journal record. These controls keep
 certificate approval, fencing readiness, and journal ordering as separate
 checks; they do not imply that the SQLite command journal is distributed.
+
+
+## Unified governance runtime bootstrap
+
+`GovernanceRuntime` now provides one fail-closed activation path for the
+ValidatorRegistry, IdentityDirectory, MembershipLedger and VoteJournal. It
+preflights the shared authority, group identity, fencing barrier, fenced
+dispatcher and command-journal source before enabling the mutation gates.
+Once activated, the stores pin the exact GovernanceAuthority instance and
+reject runtime replacement with a different authority. This is a local
+composition/bootstrap guard; deployment code must still instantiate it before
+serving mutation requests and provide the real trusted infrastructure objects.
