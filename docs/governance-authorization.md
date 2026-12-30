@@ -172,3 +172,26 @@ separate process-local registry/authority/journal instances and shared database
 files on one host. They are local multi-process evidence only; they do not
 establish independent-host behavior, network partition safety, replication, or
 distributed consensus.
+
+
+## Strict-majority governance and epoch transition vote locks
+
+Governance policies now require a strict majority of configured approver keys.
+At genesis and every policy transition, the authority additionally validates
+the threshold against the number of distinct validator identities represented
+by those keys and verifies that required roles can be covered by distinct
+identities. Multiple keys owned by one validator identity never increase the
+effective quorum.
+
+For `GOVERNANCE_POLICY_TRANSITION`, an identity may approve only one active
+competing transition proposal for a given previous policy hash. The append-only
+lock records the validator identity and proposal expiry. A rejected or expired
+proposal releases the identity to support a replacement proposal; a certified
+or still-open proposal blocks conflicting transition approvals. The lock is
+retained as audit history.
+
+The genesis policy's effective timestamp is recorded at bootstrap. Legacy
+genesis rows with a zero timestamp use the validator registration history as a
+conservative effective-time fallback. These are local SQLite controls; they do
+not prevent independent hosts from accepting conflicting events until a
+replicated governance event log and peer protocol are implemented.

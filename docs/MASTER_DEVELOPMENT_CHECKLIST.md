@@ -1055,3 +1055,18 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [~] These are same-host, shared-SQLite multi-process tests. They do not prove independent-host, network-partition, replication, or distributed consensus behavior.
 - [ ] Build independent HexaUnit multi-host governance/command-journal test environment.
 - [ ] Test cross-host partitions, delayed/lost messages, process crashes, stale leadership, certificate replay, concurrent epoch transitions, and recovery.
+
+### Strict-majority quorum and conflicting epoch transition prevention — 2026-12-30
+
+- [x] Require a strict majority of configured approver keys in GovernancePolicy.
+- [x] Validate genesis and transitioned policy thresholds against distinct validator identities, not public-key count.
+- [x] Validate required-role coverage using distinct validator identities at the policy effective time.
+- [x] Record the genesis policy effective timestamp; add a conservative legacy fallback for historical zero timestamps.
+- [x] Add append-only per-identity policy-transition vote locks scoped to the previous policy hash.
+- [x] Prevent one identity from approving competing epoch-transition proposals while a prior proposal remains OPEN or CERTIFIED and unexpired.
+- [x] Mark a proposal REJECTED on a valid rejection vote; allow replacement transition proposals after rejection or expiry without deleting historical locks.
+- [x] Migrate legacy transition locks from signed proposal records and trusted approval receipts; fail closed on conflicting legacy votes.
+- [x] Add tests for strict majority, duplicate identities in genesis policy, competing transitions, rejection release, legacy history and process-level transition races.
+- [x] Standard CI run 52842623406 on commit 195aa336d6774a6c546a032de4e71ac44f4bbae1: 448 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 8.63 seconds; full workflow succeeded.
+- [~] Vote locks and policy state are local SQLite; independent hosts can still diverge until a replicated event log and peer protocol exist.
+- [ ] Design and implement a replicated governance event envelope/log with sequence, previous-hash, policy binding, certificate evidence, idempotent apply and peer synchronization.
