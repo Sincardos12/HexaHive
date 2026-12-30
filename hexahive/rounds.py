@@ -71,7 +71,11 @@ class VoteRound:
     def submit(self, vote: dict[str, Any]) -> str:
         """Store one verified vote. Exact retry is idempotent; conflicting retry is equivocation."""
         verify_vote(
-            vote, self.registry, expected_network_id=self.policy.network_id
+            vote,
+            self.registry,
+            expected_network_id=self.policy.network_id,
+            expected_epoch=self.policy.epoch,
+            expected_policy_hash=self.policy.policy_hash,
         )
         key_id = vote["validator_key_id"]
         if key_id not in self.policy.eligible_validator_keys:
