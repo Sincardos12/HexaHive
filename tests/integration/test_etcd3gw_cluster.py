@@ -1413,7 +1413,7 @@ def test_live_authenticated_snapshot_adapter_publishes_verified_generation(tmp_p
     assert client.get(key) == [value]
 
     config = EtcdSnapshotConfig(
-        endpoint=cluster_config["endpoint"],
+        endpoint=os.environ["ETCD_PILOT_SNAPSHOT_ENDPOINT"],
         ca_file=Path(cluster_config["ca"]),
         client_cert_file=Path(cluster_config["cert"]),
         client_key_file=Path(cluster_config["key"]),
