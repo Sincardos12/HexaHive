@@ -82,3 +82,43 @@ def test_concurrent_duplicate_submissions_are_serialized(tmp_path):
     assert outcomes.count("DUPLICATE") == 15
     events = journal.events("testnet", "round-1")
     assert len(events) == 16
+
+
+def test_round_policy_snapshot_is_persisted_and_immutable(tmp_path):
+    from hexahive.rounds import RoundPolicy
+
+    journal = VoteJournal(str(tmp_path / "policy.db"))
+    members = []
+    registry = ValidatorRegistry()
+    for index in range(3):
+        private = Ed25519PrivateKey.generate()
+        members.append(registry.register(f"validator-{index}", private.public_key()))
+    policy = RoundPolicy("testnet", "round-epoch-4", frozenset(members), 2, epoch=4)
+
+    first_hash = journal.bind_round_policy(policy)
+    stored = journal.round_policy("testnet", "round-epoch-4")
+    assert stored["policy_hash"] == first_hash
+    assert stored["epoch"] == 4
+    assert stored["snapshot"] == policy.snapshot()
+
+    reopened = VoteJournal(str(tmp_path / "policy.db"))
+    assert reopened.bind_round_policy(policy) == first_hash
+    assert reopened.round_policy("testnet", "round-epoch-4")["policy_hash"] == first_hash
+
+
+def test_round_policy_mutation_is_rejected_for_existing_round(tmp_path):
+    import pytest
+    from hexahive.rounds import RoundPolicy
+
+    journal = VoteJournal(str(tmp_path / "policy.db"))
+    members = [f"{index:064x}" for index in range(1, 4)]
+    original = RoundPolicy("testnet", "round-immutable", frozenset(members), 2, epoch=7)
+    journal.bind_round_policy(original)
+
+    changed_membership = RoundPolicy("testnet", "round-immutable", frozenset(members[:2]), 2, epoch=7)
+    changed_quorum = RoundPolicy("testnet", "round-immutable", frozenset(members), 3, epoch=7)
+    changed_epoch = RoundPolicy("testnet", "round-immutable", frozenset(members), 2, epoch=8)
+
+    for changed in (changed_membership, changed_quorum, changed_epoch):
+        with pytest.raises(ValueError, match="immutable"):
+            journal.bind_round_policy(changed)

@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import hashlib
+
+import rfc8785
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +32,18 @@ class VoteJournal:
                     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
                 )
             """)
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS validation_round_policies (
+                    network_id TEXT NOT NULL,
+                    round_id TEXT NOT NULL,
+                    epoch INTEGER NOT NULL,
+                    policy_hash TEXT NOT NULL,
+                    policy_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                    PRIMARY KEY (network_id, round_id)
+                )
+            """)
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_vote_events_round
                 ON validation_vote_events(network_id, round_id, event_id)
@@ -37,6 +52,54 @@ class VoteJournal:
                 CREATE INDEX IF NOT EXISTS idx_vote_events_validator
                 ON validation_vote_events(network_id, round_id, validator_key_id)
             """)
+
+
+    def bind_round_policy(self, policy) -> str:
+        """Persist the first policy snapshot; refuse any later mutation for this round."""
+        snapshot = policy.snapshot()
+        serialized = rfc8785.dumps(snapshot).decode("utf-8")
+        policy_hash = hashlib.sha256(
+            b"HexaHive:RoundPolicy:v1\\x00" + serialized.encode("utf-8")
+        ).hexdigest()
+        if policy_hash != policy.policy_hash:
+            raise ValueError("Round policy hash calculation mismatch")
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("""
+                INSERT INTO validation_round_policies
+                    (network_id, round_id, epoch, policy_hash, policy_json)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(network_id, round_id) DO NOTHING
+            """, (policy.network_id, policy.round_id, policy.epoch, policy_hash, serialized))
+            stored = conn.execute("""
+                SELECT epoch, policy_hash, policy_json
+                FROM validation_round_policies
+                WHERE network_id=? AND round_id=?
+            """, (policy.network_id, policy.round_id)).fetchone()
+            if stored is None or (
+                stored["epoch"] != policy.epoch
+                or stored["policy_hash"] != policy_hash
+                or stored["policy_json"] != serialized
+            ):
+                raise ValueError("Round policy is immutable once bound to the journal")
+        return policy_hash
+
+    def round_policy(self, network_id: str, round_id: str) -> dict[str, Any] | None:
+        """Return the persisted policy snapshot and hash for audit/recovery."""
+        with self._connect() as conn:
+            row = conn.execute("""
+                SELECT epoch, policy_hash, policy_json, created_at
+                FROM validation_round_policies
+                WHERE network_id=? AND round_id=?
+            """, (network_id, round_id)).fetchone()
+        if row is None:
+            return None
+        return {
+            "epoch": row["epoch"],
+            "policy_hash": row["policy_hash"],
+            "snapshot": json.loads(row["policy_json"]),
+            "created_at": row["created_at"],
+        }
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10)

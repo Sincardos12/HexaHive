@@ -867,3 +867,16 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [ ] Define immutable round-epoch membership snapshots and quorum policy hashes before introducing distributed HexaUnits.
 - [ ] Add persistent registry storage and explicit key-rotation/revocation effective-time semantics.
 - [ ] Design multi-process/distributed vote-journal replication and crash/replay semantics; SQLite journal remains local to one process/host.
+
+
+### Immutable round membership and quorum snapshots — 2026-12-30
+
+- [x] Add deterministic RFC 8785 round-policy snapshots containing schema version, network, round ID, epoch, sorted eligible validator key IDs and quorum threshold.
+- [x] Derive a domain-separated SHA-256 policy hash from the canonical snapshot.
+- [x] Persist the first policy snapshot in the local SQLite vote journal and refuse changed membership, epoch or quorum for an existing network/round pair.
+- [x] Bind the policy snapshot before ValidationService replays or accepts votes.
+- [x] Add tests for persistence across journal reopen, deterministic hash reuse, changed membership/quorum/epoch rejection, and service restart protection.
+- [~] This is a local immutable journal binding, not distributed consensus or a network-wide membership authority. The first process that binds a new round still relies on trusted local policy input.
+- [ ] Define authenticated governance/authorization for creating new epochs and policy snapshots.
+- [ ] Add persistent validator identity/key lifecycle and historical revocation effective-time semantics.
+- [ ] Extend vote evidence schema to carry and cryptographically bind the policy hash/epoch, then define migration compatibility.

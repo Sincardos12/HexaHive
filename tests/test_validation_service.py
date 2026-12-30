@@ -134,3 +134,22 @@ def test_replay_preserves_quorum_and_equivocation_after_restart(tmp_path):
     assert result.rejected == 0
     assert result.missing == 1
     assert result.equivocated == (members[0][1],)
+
+def test_service_persists_round_policy_before_accepting_votes(tmp_path):
+    registry, members, policy, journal = setup(tmp_path)
+    service = ValidationService(policy, registry, journal)
+    persisted = journal.round_policy("testnet", "round-1")
+    assert persisted is not None
+    assert persisted["policy_hash"] == service.policy_hash
+    assert persisted["snapshot"] == policy.snapshot()
+
+
+def test_service_restart_rejects_changed_membership_for_same_round(tmp_path):
+    registry, members, policy, journal = setup(tmp_path)
+    ValidationService(policy, registry, journal)
+    changed = RoundPolicy(
+        "testnet", "round-1",
+        frozenset(key for _, key in members[:2]), 2,
+    )
+    with pytest.raises(ValueError, match="immutable"):
+        ValidationService(changed, registry, journal)

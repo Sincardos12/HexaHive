@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
 from typing import Any
+
+import rfc8785
 
 from hexahive.validation import ValidatorRegistry, VoteError, verify_vote
 
@@ -13,16 +16,37 @@ class RoundPolicy:
     round_id: str
     eligible_validator_keys: frozenset[str]
     quorum: int
+    epoch: int = 0
 
     def __post_init__(self) -> None:
         if not self.network_id or not self.round_id:
             raise ValueError("network_id and round_id are required")
+        if type(self.epoch) is not int or self.epoch < 0:
+            raise ValueError("epoch must be a non-negative integer")
         if not self.eligible_validator_keys:
             raise ValueError("At least one eligible validator is required")
         if any(not isinstance(key, str) or len(key) != 64 for key in self.eligible_validator_keys):
             raise ValueError("Eligible validator keys must be 64-character key IDs")
         if type(self.quorum) is not int or not 1 <= self.quorum <= len(self.eligible_validator_keys):
             raise ValueError("quorum must be between 1 and eligible membership size")
+
+    def snapshot(self) -> dict[str, Any]:
+        """Return the immutable, deterministic policy snapshot for this round."""
+        return {
+            "schema_version": 1,
+            "network_id": self.network_id,
+            "round_id": self.round_id,
+            "epoch": self.epoch,
+            "eligible_validator_keys": sorted(self.eligible_validator_keys),
+            "quorum": self.quorum,
+        }
+
+    @property
+    def policy_hash(self) -> str:
+        """SHA-256 of the RFC 8785 canonical round-policy snapshot."""
+        return hashlib.sha256(
+            b"HexaHive:RoundPolicy:v1\\x00" + rfc8785.dumps(self.snapshot())
+        ).hexdigest()
 
 
 @dataclass
