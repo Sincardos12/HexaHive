@@ -10,7 +10,7 @@ on:
       - "hexahive/object_storage.py"
       - "hexahive/backup_restore.py"
       - "hexahive/restore_supervisor.py"
-      - "tests/integration/test_offhost_etcd_probe.py"
+      - "tests/integration/test_offhost_etcd_probe_integration.py"
   workflow_dispatch:
 
 permissions:
@@ -74,7 +74,7 @@ jobs:
           echo "ETCDCTL=$RUNNER_TEMP/etcd-bin/etcdctl" >> "$GITHUB_ENV"
           echo "ETCDUTL=$RUNNER_TEMP/etcd-bin/etcdutl" >> "$GITHUB_ENV"
       - name: Exercise complete real etcd publish and restore probe against MinIO
-        run: pytest -q -s tests/integration/test_offhost_etcd_probe.py
+        run: pytest -q -s tests/integration/test_offhost_etcd_probe_integration.py
       - name: Collect diagnostics on failure
         if: failure()
         run: |
