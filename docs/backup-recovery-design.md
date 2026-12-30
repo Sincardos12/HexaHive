@@ -144,7 +144,7 @@ For every failure, verify the source cluster is still readable, the previous las
 | 1 | Pure manifest/config validation and streaming SHA-256 verification | Unit tests for valid/invalid schema, missing file, truncation, bit flips, path traversal |
 | 2 | Local generation manager with staging, fsync, atomic publication, lock, and crash recovery | Failure-injection tests prove no partial generation is published |
 | 3 | Retention/rotation | Tests prove the last known-good generation is never removed |
-| 4 | Authenticated etcd snapshot adapter | Live disposable-cluster tests for valid/invalid credentials, timeout, and snapshot verification |
+| 4 | Authenticated etcd snapshot adapter | Unit tests currently pass; live adapter invocation against the disposable cluster remains a release gate |
 | 5 | Isolated restore runner | Live pilot proves source isolation, exact read-back, startup failure cleanup |
 | 6 | Audit events and one-shot interval scheduler | Deterministic schedule, overlap, missed-run, audit failure tests |
 | 7 | RPO/RTO measurement | Repeatable write-marker and restore-timing results with environment recorded |
@@ -186,3 +186,17 @@ The implementation status table is updated as follows:
 Tests cover newest-generation retention, preserving the only verified generation, fail-closed behavior on a corrupt generation or symlink entry, and directory/manifest ID mismatch. Standard CI passed **233 tests, 2 skipped, 1 warning in 9.24 seconds** (run 52694720700).
 
 This remains local Linux filesystem retention. It does not yet coordinate with an active restore operation, write audit events for deletion, or apply object-store lifecycle/remote replication policies. The eventual restore runner must hold the same store lock or an explicit per-generation lease while a generation is in use.
+
+
+### Authenticated snapshot adapter prototype — 2026-12-30
+
+- Added `hexahive/etcd_snapshot_backup.py` with HTTPS endpoint enforcement, explicit CA/client certificate/key paths, injected credentials, bounded subprocess timeout, snapshot output validation, `etcdutl snapshot status --write-out=json` metadata validation, streaming SHA-256, manifest creation, and publication through `BackupGenerationStore`.
+- Credentials are passed to `etcdctl` using its `ETCDCTL_USER` environment setting rather than a command-line argument. The child process receives only `PATH` and `ETCDCTL_USER`; username values containing a colon are rejected.
+- Command stdout/stderr are not copied into raised errors because they may contain sensitive diagnostics. Failures before publication leave no completed generation; the existing store refuses generation-ID overwrite.
+- Added `tests/test_etcd_snapshot_backup.py` for successful mocked capture/publication, rejected authentication, timeout, missing output, invalid status metadata, duplicate generation protection, minimal child environment, secret absence from command arguments, and strict timeout/credential validation.
+- Latest standard CI for commit `07c784f2add4c4fb298121d29f31e631815954e9`: **241 passed, 2 skipped, 1 warning in 9.11 seconds** (run 52698903672).
+- A separate etcd cluster regression pilot on commit `7434237bb15984e11b8c4639a82aedc34ad97721` passed **26 integration tests in 48.06 seconds** (run 52698683957). That pilot runs the existing three-member quorum/failover/recovery suite; it does not invoke the new snapshot adapter. A pilot rerun for the latest adapter-hardening commit was still in progress at the time of this documentation update.
+- **Important limitation:** the adapter's runner is mocked in unit tests. The actual `etcdctl`/`etcdutl` binaries, live JWT authentication via `ETCDCTL_USER`, and live adapter-to-store transaction have not yet been verified together against the pilot cluster. Environment variables are not a production-grade secret-isolation boundary and may be observable to privileged processes.
+- The adapter does not schedule backups, emit audit events, restore snapshots, measure RPO/RTO, or provide off-host storage. No production service is implemented.
+
+Current step 4 status: **prototype implemented and unit-tested; live adapter integration and secret-handling review outstanding.**
