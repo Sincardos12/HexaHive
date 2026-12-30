@@ -1021,3 +1021,14 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Standard CI run 52840135319 on commit ba6522487fa9dc5600a64d2633161530ad31f8bb: 439 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 8.75 seconds; full workflow succeeded.
 - [~] The trusted barrier, dispatcher and command-store instances must be wired by the deployment bootstrap. Governance-required construction without those dependencies fails closed at the affected operation.
 - [~] The command journal is still a local SQLite-backed coordination prototype; read-back is not proof of replicated multi-host consensus.
+
+### Unified governance runtime and authority pinning — 2026-12-30
+
+- [x] Add `GovernanceRuntime` as a single fail-closed activation path for ValidatorRegistry, IdentityDirectory, MembershipLedger and VoteJournal.
+- [x] Preflight the shared GovernanceAuthority/ValidatorRegistry binding, membership group, trusted destination barrier, fenced dispatcher and command-journal source before enabling mutation gates.
+- [x] Pin the exact GovernanceAuthority instance in all four mutation stores; reject replacement by another authority while the runtime is active.
+- [x] Pin the trusted barrier, dispatcher and command source in MembershipLedger; reject replacement with different instances.
+- [x] Add tests proving runtime activation enables all mutation gates, missing certificates are rejected across all components, invalid dependencies fail before partial activation, and trusted authority replacement is rejected.
+- [x] Standard CI run 52840590330 on commit abf9d15ea57806efc9fd6b0e4995226c458482b9: 442 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 10.77 seconds; full workflow succeeded.
+- [~] GovernanceRuntime is a composition/bootstrap helper; the deployment entry point must instantiate and activate it before exposing any mutation API.
+- [~] All authority stores and journals remain local SQLite implementations. This does not provide replicated governance, multi-host finality, or Byzantine fault tolerance.
