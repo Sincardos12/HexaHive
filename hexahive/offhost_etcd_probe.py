@@ -437,10 +437,6 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
                     f"--data-dir={data_dir}",
                     "--listen-client-urls=http://127.0.0.1:12379",
                     "--advertise-client-urls=http://127.0.0.1:12379",
-                    f"--cert-file={server_cert}",
-                    f"--key-file={server_key}",
-                    f"--trusted-ca-file={ca}",
-                    "--client-cert-auth=true",
                     "--listen-peer-urls=http://127.0.0.1:12380",
                     "--initial-advertise-peer-urls=http://127.0.0.1:12380",
                     "--initial-cluster=hexahive-source=http://127.0.0.1:12380",
@@ -467,12 +463,12 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
                 _etcdctl("user", "grant-role", ROOT_USER, "root", endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
                 _etcdctl(
                     "user", "add", APP_USER, f"--new-user-password={app_password}",
-                    endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key,
+                    endpoint=SOURCE_GRPC_ENDPOINT, ca=ca, cert=client_cert, key=client_key,
                 )
                 _etcdctl("role", "add", APP_USER, endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
                 _etcdctl(
                     "role", "grant-permission", APP_USER, "readwrite", "/hexahive/", "--prefix",
-                    endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key,
+                    endpoint=SOURCE_GRPC_ENDPOINT, ca=ca, cert=client_cert, key=client_key,
                 )
                 _etcdctl("user", "grant-role", APP_USER, APP_USER, endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
                 _etcdctl("auth", "enable", endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
@@ -492,7 +488,7 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
                 )
                 backup = EtcdSnapshotBackup(
                     EtcdSnapshotConfig(
-                        endpoint=SOURCE_ENDPOINT,
+                        endpoint=SOURCE_GRPC_ENDPOINT,
                         ca_file=ca,
                         client_cert_file=client_cert,
                         client_key_file=client_key,
