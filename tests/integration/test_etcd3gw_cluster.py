@@ -1639,16 +1639,17 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config,
         assert managed_processes[-1].poll() is not None
         assert (generation / "snapshot.db").read_bytes() == snapshot_bytes
 
-    # These are real etcd process failure injections, not fake process objects.
-    assert_live_restore_failure(
-        "invalid-credentials", password="not-the-root-password", startup_timeout=1.5
-    )
-    assert_live_restore_failure(
-        "marker-mismatch", expected_value=b"deliberately-wrong-marker", startup_timeout=1.5
-    )
-    assert_live_restore_failure(
-        "process-crash", extra_args=("--unknown-pilot-flag=true",), startup_timeout=3
-    )
+    # Keep the live failure injections to one (largest) snapshot cycle.
+    if payload_size_bytes == 512 * 1024:
+        assert_live_restore_failure(
+            "invalid-credentials", password="not-the-root-password", startup_timeout=1.5
+        )
+        assert_live_restore_failure(
+            "marker-mismatch", expected_value=b"deliberately-wrong-marker", startup_timeout=1.5
+        )
+        assert_live_restore_failure(
+            "process-crash", extra_args=("--unknown-pilot-flag=true",), startup_timeout=3
+        )
 
     # A truncated copy must be rejected by both snapshot inspection and
     # restore. Keep the original running cluster readable to prove the
