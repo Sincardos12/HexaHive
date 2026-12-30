@@ -46,11 +46,17 @@ def test_restore_verifies_generation_and_invokes_etcdutl_in_new_directory(tmp_pa
     generation = publish_generation(tmp_path)
     destination = tmp_path / "isolated" / "restored-data"
     destination.parent.mkdir()
-    captured = {}
+    captured = {"commands": []}
 
     def runner(command, **kwargs):
-        captured["command"] = command
+        captured["commands"].append(command)
         captured["kwargs"] = kwargs
+        if "status" in command:
+            return subprocess.CompletedProcess(
+                command, 0,
+                json.dumps({"revision": 22, "totalKey": 3, "totalSize": len(PAYLOAD)}), ""
+            )
+        captured["command"] = command
         data_dir = Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--data-dir=")))
         (data_dir / "member").mkdir()
         return subprocess.CompletedProcess(command, 0, "", "")
@@ -65,6 +71,8 @@ def test_restore_verifies_generation_and_invokes_etcdutl_in_new_directory(tmp_pa
     assert path == destination
     assert manifest.generation_id == "restore-fixture"
     assert verification.sha256 == hashlib.sha256(PAYLOAD).hexdigest()
+    assert len(captured["commands"]) == 2
+    assert captured["commands"][0][1:3] == ["snapshot", "status"]
     assert captured["command"][:3] == ["/usr/bin/etcdutl", "snapshot", "restore"]
     assert f"--data-dir={destination}" in captured["command"]
     assert captured["kwargs"]["timeout"] == 9
@@ -122,7 +130,16 @@ def test_restore_cleans_up_destination_after_tool_failure(tmp_path):
     generation = publish_generation(tmp_path)
     destination = tmp_path / "restore-failed"
 
+    calls = 0
+
     def runner(command, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return subprocess.CompletedProcess(
+                command, 0,
+                json.dumps({"revision": 22, "totalKey": 3, "totalSize": len(PAYLOAD)}), ""
+            )
         (destination / "partial").write_text("partial")
         return subprocess.CompletedProcess(command, 1, "", "corrupt snapshot")
 
@@ -161,3 +178,24 @@ def test_restore_rejects_invalid_cluster_and_config(tmp_path):
     with pytest.raises(SnapshotRestoreError, match="initial_cluster"):
         restore.restore(generation, destination, initial_cluster=",")
     assert not destination.exists()
+
+
+def test_restore_rejects_snapshot_status_mismatch_and_preserves_backup(tmp_path):
+    generation = publish_generation(tmp_path)
+    destination = tmp_path / "restore-status-mismatch"
+    calls = 0
+
+    def runner(command, **kwargs):
+        nonlocal calls
+        calls += 1
+        return subprocess.CompletedProcess(
+            command, 0,
+            json.dumps({"revision": 999, "totalKey": 3, "totalSize": len(PAYLOAD)}), ""
+        )
+
+    restore = EtcdSnapshotRestore(runner=runner)
+    with pytest.raises(SnapshotRestoreError, match="does not match"):
+        restore.restore(generation, destination)
+    assert calls == 1
+    assert not destination.exists()
+    assert (generation / "snapshot.db").read_bytes() == PAYLOAD
