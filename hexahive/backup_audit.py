@@ -82,8 +82,9 @@ class BackupAuditLog:
             ("restored_latest_revision", restored_latest_revision),
             ("markers_written", markers_written), ("markers_restored", markers_restored),
         ):
+            minimum = 1 if field == "snapshot_size_bytes" else 0
             if value is not None and (
-                isinstance(value, bool) or not isinstance(value, int) or value < 0
+                isinstance(value, bool) or not isinstance(value, int) or value < minimum
             ):
                 raise BackupAuditError(f"{field} is invalid")
         for field, value in (
