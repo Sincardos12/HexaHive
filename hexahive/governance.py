@@ -303,6 +303,7 @@ class GovernanceAuthority:
             raise GovernanceError("genesis trust anchor is not an active registered key")
         _verify(genesis_identity.public_key, genesis_signature, GENESIS_DOMAIN, policy.snapshot())
         with sqlite3.connect(database_path) as conn:
+            conn.row_factory = sqlite3.Row
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS governance_policy_binding (
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
