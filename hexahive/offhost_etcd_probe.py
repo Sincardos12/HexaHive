@@ -1,0 +1,560 @@
+"""Two-runner recovery using a real etcd 3.7.5 snapshot and external S3.
+
+Unlike the legacy integrity-only probe, this module creates a live authenticated
+etcd source, captures its native snapshot, publishes it to S3, then restores and
+starts etcd on the independent runner before checking the exact marker bytes.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import platform
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import requests
+
+from .backup_audit import BackupAuditLog
+from .backup_manifest import BackupPolicy, verify_generation
+from .backup_restore import EtcdSnapshotRestore, SnapshotRestoreConfig
+from .backup_store import BackupGenerationStore
+from .etcd_snapshot_backup import (
+    EtcdSnapshotBackup,
+    EtcdSnapshotConfig,
+    SnapshotCredentials,
+)
+from .object_storage import RemoteBackupRepository, S3ObjectStore
+from .restore_supervisor import (
+    EtcdRestoreProcessSupervisor,
+    EtcdV3RestoreProbe,
+    RestoreProcessConfig,
+)
+
+
+ETCD_VERSION = "3.7.5"
+SOURCE_ENDPOINT = "https://127.0.0.1:2379"
+ROOT_USER = "root"
+APP_USER = "hexahive"
+
+
+class OffhostEtcdProbeError(RuntimeError):
+    """Raised when a real etcd cross-runner recovery cannot be verified."""
+
+
+def _required_env(name: str) -> str:
+    value = os.environ.get(name, "")
+    if not value.strip():
+        raise OffhostEtcdProbeError(f"required environment variable is missing: {name}")
+    return value
+
+
+def _binary(name: str, fallback: str) -> str:
+    value = os.environ.get(name, fallback)
+    if not value.strip():
+        raise OffhostEtcdProbeError(f"{name} executable is not configured")
+    return value
+
+
+def _external_repository(*, prefix: str, audit: BackupAuditLog) -> RemoteBackupRepository:
+    endpoint = _required_env("HEXAHIVE_S3_ENDPOINT")
+    parsed = urlsplit(endpoint)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        raise OffhostEtcdProbeError("external S3 endpoint must use HTTPS without embedded credentials")
+    credentials = {
+        "aws_access_key_id": _required_env("HEXAHIVE_S3_ACCESS_KEY"),
+        "aws_secret_access_key": _required_env("HEXAHIVE_S3_SECRET_KEY"),
+    }
+    session_token = os.environ.get("HEXAHIVE_S3_SESSION_TOKEN", "")
+    if session_token:
+        credentials["aws_session_token"] = session_token
+    store = S3ObjectStore.from_credentials(
+        endpoint_url=endpoint,
+        region_name=os.environ.get("HEXAHIVE_S3_REGION") or "us-east-1",
+        credential_provider=lambda: dict(credentials),
+        server_side_encryption=os.environ.get("HEXAHIVE_S3_SSE") or None,
+        kms_key_id=os.environ.get("HEXAHIVE_S3_KMS_KEY_ID") or None,
+    )
+    return RemoteBackupRepository(
+        store,
+        bucket=_required_env("HEXAHIVE_S3_BUCKET"),
+        prefix=prefix,
+        max_snapshot_bytes=5 * 1024 * 1024 * 1024,
+        audit=audit,
+    )
+
+
+def _run(command: list[str], *, env: dict[str, str] | None = None, timeout: int = 20) -> str:
+    result = subprocess.run(
+        command,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env=env or {"PATH": os.environ.get("PATH", os.defpath)},
+    )
+    if result.returncode:
+        # Keep errors useful without emitting command arguments or environment secrets.
+        diagnostic = (result.stderr or "").strip()[-1200:]
+        raise OffhostEtcdProbeError(
+            f"command failed with exit={result.returncode}: {diagnostic}"
+        )
+    return result.stdout
+
+
+def _make_certificate(directory: Path, name: str, common_name: str, usage: str) -> tuple[Path, Path]:
+    key = directory / f"{name}.key"
+    csr = directory / f"{name}.csr"
+    cert = directory / f"{name}.crt"
+    extension = directory / f"{name}.ext"
+    _run([
+        "openssl", "req", "-newkey", "rsa:3072", "-sha256", "-nodes",
+        "-subj", f"/CN={common_name}", "-keyout", str(key), "-out", str(csr),
+    ], timeout=30)
+    extension.write_text(
+        "subjectAltName=DNS:localhost,IP:127.0.0.1\n"
+        f"extendedKeyUsage={usage}\n"
+        "keyUsage=digitalSignature,keyEncipherment\n",
+        encoding="utf-8",
+    )
+    _run([
+        "openssl", "x509", "-req", "-in", str(csr),
+        "-CA", str(directory / "ca.crt"), "-CAkey", str(directory / "ca.key"),
+        "-CAcreateserial", "-out", str(cert), "-days", "2", "-sha256",
+        "-extfile", str(extension),
+    ], timeout=30)
+    os.chmod(key, 0o600)
+    return cert, key
+
+
+def _create_tls(directory: Path) -> tuple[Path, Path, Path]:
+    ca_key, ca_cert = directory / "ca.key", directory / "ca.crt"
+    _run([
+        "openssl", "req", "-x509", "-newkey", "rsa:3072", "-sha256", "-nodes",
+        "-days", "2", "-subj", "/CN=HexaHive off-host CI CA",
+        "-keyout", str(ca_key), "-out", str(ca_cert),
+    ], timeout=30)
+    os.chmod(ca_key, 0o600)
+    server_cert, server_key = _make_certificate(directory, "server", "localhost", "serverAuth")
+    client_cert, client_key = _make_certificate(directory, "client", "hexahive-ci-client", "clientAuth")
+    return ca_cert, server_cert, server_key, client_cert, client_key
+
+
+def _etcdctl(
+    *args: str,
+    endpoint: str,
+    ca: Path,
+    cert: Path,
+    key: Path,
+    username: str | None = None,
+    password: str | None = None,
+    timeout: int = 20,
+) -> str:
+    env = {"PATH": os.environ.get("PATH", os.defpath), "ETCDCTL_API": "3"}
+    if username is not None:
+        if password is None:
+            raise ValueError("password is required when username is supplied")
+        env["ETCDCTL_USER"] = f"{username}:{password}"
+    return _run([
+        _binary("ETCDCTL", "etcdctl"),
+        f"--endpoints={endpoint}",
+        f"--cacert={ca}",
+        f"--cert={cert}",
+        f"--key={key}",
+        *args,
+    ], env=env, timeout=timeout)
+
+
+def _put_binary_marker(
+    endpoint: str, ca: Path, cert: Path, key: Path, *,
+    username: str, password: str, marker_key: bytes, marker_value: bytes,
+) -> None:
+    session = requests.Session()
+    session.verify = str(ca)
+    session.cert = (str(cert), str(key))
+    auth = session.post(
+        endpoint + "/v3/auth/authenticate",
+        json={"name": username, "password": password},
+        timeout=10,
+    )
+    auth.raise_for_status()
+    token = auth.json().get("token")
+    if not isinstance(token, str) or not token:
+        raise OffhostEtcdProbeError("etcd did not return an authentication token")
+    response = session.post(
+        endpoint + "/v3/kv/put",
+        headers={"Authorization": token},
+        json={
+            "key": base64.b64encode(marker_key).decode("ascii"),
+            "value": base64.b64encode(marker_value).decode("ascii"),
+        },
+        timeout=10,
+    )
+    response.raise_for_status()
+    if not response.json().get("header"):
+        raise OffhostEtcdProbeError("etcd did not acknowledge the binary marker write")
+    readback = session.post(
+        endpoint + "/v3/kv/range",
+        headers={"Authorization": token},
+        json={"key": base64.b64encode(marker_key).decode("ascii")},
+        timeout=10,
+    )
+    readback.raise_for_status()
+    kvs = readback.json().get("kvs", [])
+    if not kvs or base64.b64decode(kvs[0]["value"], validate=True) != marker_value:
+        raise OffhostEtcdProbeError("source etcd binary marker read-back did not match")
+
+
+def _write_metadata(path: Path, value: dict[str, Any]) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(
+        json.dumps(value, sort_keys=True, separators=(",", ":")),
+        encoding="utf-8",
+    )
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+
+
+def _read_metadata(path: Path) -> dict[str, Any]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise OffhostEtcdProbeError("recovery metadata is missing or malformed") from exc
+    if not isinstance(raw, dict) or raw.get("schema_version") != 2:
+        raise OffhostEtcdProbeError("recovery metadata schema is unsupported")
+    generation = raw.get("generation_id")
+    prefix = raw.get("prefix")
+    bucket = raw.get("bucket")
+    digest = raw.get("snapshot_sha256")
+    size = raw.get("snapshot_size_bytes")
+    revision = raw.get("snapshot_revision")
+    if not isinstance(generation, str) or not generation.startswith("etcd-"):
+        raise OffhostEtcdProbeError("real etcd generation ID is invalid")
+    if not isinstance(prefix, str) or not prefix or prefix.startswith("/") or any(
+        part in {"", ".", ".."} for part in prefix.split("/")
+    ):
+        raise OffhostEtcdProbeError("recovery object prefix is invalid")
+    if not isinstance(bucket, str) or not bucket:
+        raise OffhostEtcdProbeError("recovery bucket is invalid")
+    if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        raise OffhostEtcdProbeError("snapshot SHA-256 metadata is invalid")
+    if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+        raise OffhostEtcdProbeError("snapshot size metadata is invalid")
+    if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
+        raise OffhostEtcdProbeError("snapshot revision metadata is invalid")
+    try:
+        marker_key = base64.b64decode(raw["marker_key_b64"], validate=True)
+        marker_value = base64.b64decode(raw["marker_value_b64"], validate=True)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise OffhostEtcdProbeError("binary marker metadata is invalid") from exc
+    if not marker_key or not marker_value or len(marker_key) > 4096 or len(marker_value) > 1024 * 1024:
+        raise OffhostEtcdProbeError("binary marker metadata is outside configured bounds")
+    if raw.get("etcd_version") != ETCD_VERSION:
+        raise OffhostEtcdProbeError("recovery metadata etcd version is not the pinned release")
+    return raw
+
+
+def _wait_for_etcd(process: subprocess.Popen, *, endpoint: str, ca: Path, cert: Path, key: Path) -> None:
+    deadline = time.monotonic() + 40
+    last_error = ""
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise OffhostEtcdProbeError("source etcd process exited during startup")
+        try:
+            _etcdctl(
+                "endpoint", "health", endpoint=endpoint, ca=ca, cert=cert, key=key,
+                timeout=5,
+            )
+            return
+        except Exception as exc:
+            last_error = type(exc).__name__
+            time.sleep(0.5)
+    raise OffhostEtcdProbeError(f"source etcd health check timed out ({last_error})")
+
+
+def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
+    run_id = _required_env("GITHUB_RUN_ID")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+    if not run_id.isdigit() or not attempt.isdigit():
+        raise OffhostEtcdProbeError("GitHub run identity is invalid")
+    prefix = _required_env("HEXAHIVE_S3_PREFIX").strip("/")
+    if not prefix or any(part in {"", ".", ".."} for part in prefix.split("/")):
+        raise OffhostEtcdProbeError("configured remote prefix is invalid")
+    bucket = _required_env("HEXAHIVE_S3_BUCKET")
+    root_password = _required_env("HEXAHIVE_ETCD_ROOT_PASSWORD")
+    generation_id = f"etcd-{run_id}-{attempt}-{uuid.uuid4().hex[:8]}"
+    marker_key = f"/hexahive/offhost/{generation_id}".encode("ascii")
+    marker_value = b"HEXAHIVE-REAL-ETCD-SNAPSHOT\x00\xff" + secrets.token_bytes(32) + b"\x00tail"
+    app_password = secrets.token_urlsafe(32)
+    work_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    audit = BackupAuditLog(work_dir / "backup-audit.jsonl")
+    repository = _external_repository(prefix=prefix, audit=audit)
+    etcd_binary = _binary("ETCD_BINARY", "etcd")
+    etcdctl_binary = _binary("ETCDCTL", "etcdctl")
+    etcdutl_binary = _binary("ETCDUTL", "etcdutl")
+
+    with tempfile.TemporaryDirectory(prefix="hexahive-offhost-source-") as temp:
+        temp_dir = Path(temp)
+        ca, server_cert, server_key, client_cert, client_key = _create_tls(temp_dir)
+        data_dir = temp_dir / "etcd-data"
+        log_path = temp_dir / "etcd.log"
+        with log_path.open("wb") as log:
+            process = subprocess.Popen(
+                [
+                    etcd_binary,
+                    "--name=hexahive-source",
+                    f"--data-dir={data_dir}",
+                    f"--listen-client-urls={SOURCE_ENDPOINT}",
+                    f"--advertise-client-urls={SOURCE_ENDPOINT}",
+                    f"--cert-file={server_cert}",
+                    f"--key-file={server_key}",
+                    f"--trusted-ca-file={ca}",
+                    "--client-cert-auth=true",
+                    "--listen-peer-urls=http://127.0.0.1:2380",
+                    "--initial-advertise-peer-urls=http://127.0.0.1:2380",
+                    "--initial-cluster=hexahive-source=http://127.0.0.1:2380",
+                    "--initial-cluster-state=new",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env={"PATH": os.environ.get("PATH", os.defpath)},
+                close_fds=True,
+            )
+            try:
+                _wait_for_etcd(
+                    process, endpoint=SOURCE_ENDPOINT, ca=ca,
+                    cert=client_cert, key=client_key,
+                )
+                _etcdctl(
+                    "user", "add", ROOT_USER, f"--new-user-password={root_password}",
+                    endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key,
+                )
+                _etcdctl("role", "add", "root", endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
+                _etcdctl("user", "grant-role", ROOT_USER, "root", endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
+                _etcdctl(
+                    "user", "add", APP_USER, f"--new-user-password={app_password}",
+                    endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key,
+                )
+                _etcdctl("role", "add", APP_USER, endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
+                _etcdctl(
+                    "role", "grant-permission", APP_USER, "readwrite", "/hexahive/", "--prefix",
+                    endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key,
+                )
+                _etcdctl("user", "grant-role", APP_USER, APP_USER, endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
+                _etcdctl("auth", "enable", endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
+                _put_binary_marker(
+                    SOURCE_ENDPOINT, ca, client_cert, client_key,
+                    username=APP_USER, password=app_password,
+                    marker_key=marker_key, marker_value=marker_value,
+                )
+
+                local_store = BackupGenerationStore(
+                    work_dir / "source-store",
+                    BackupPolicy(
+                        interval_seconds=60,
+                        retention_generations=2,
+                        max_snapshot_bytes=5 * 1024 * 1024 * 1024,
+                    ),
+                )
+                backup = EtcdSnapshotBackup(
+                    EtcdSnapshotConfig(
+                        endpoint=SOURCE_ENDPOINT,
+                        ca_file=ca,
+                        client_cert_file=client_cert,
+                        client_key_file=client_key,
+                        etcd_version=ETCD_VERSION,
+                        environment="offhost-ci",
+                        command_timeout_seconds=90,
+                    ),
+                    lambda: SnapshotCredentials(ROOT_USER, root_password),
+                    local_store,
+                    etcdctl=etcdctl_binary,
+                    etcdutl=etcdutl_binary,
+                )
+                generation = backup.create(generation_id=generation_id)
+                manifest, verification = verify_generation(generation)
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=10)
+
+    repository.publish_generation(generation)
+    manifest_path = generation / "manifest.json"
+    manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    metadata = {
+        "schema_version": 2,
+        "generation_id": manifest.generation_id,
+        "etcd_version": manifest.etcd_version,
+        "bucket": bucket,
+        "prefix": prefix,
+        "snapshot_sha256": verification.sha256,
+        "snapshot_size_bytes": verification.size_bytes,
+        "snapshot_revision": manifest.revision,
+        "manifest_sha256": manifest_sha,
+        "marker_key_b64": base64.b64encode(marker_key).decode("ascii"),
+        "marker_value_b64": base64.b64encode(marker_value).decode("ascii"),
+        "created_at": manifest.created_at,
+        "backup_runner_fingerprint": hashlib.sha256(platform.node().encode("utf-8")).hexdigest(),
+    }
+    _write_metadata(metadata_path, metadata)
+    return {
+        "generation_id": manifest.generation_id,
+        "etcd_version": manifest.etcd_version,
+        "snapshot_size_bytes": verification.size_bytes,
+        "snapshot_revision": manifest.revision,
+        "snapshot_sha256": verification.sha256,
+    }
+
+
+def _free_port() -> int:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return int(listener.getsockname()[1])
+
+
+def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
+    metadata = _read_metadata(metadata_path)
+    bucket = _required_env("HEXAHIVE_S3_BUCKET")
+    prefix = _required_env("HEXAHIVE_S3_PREFIX").strip("/")
+    if metadata["bucket"] != bucket or metadata["prefix"] != prefix:
+        raise OffhostEtcdProbeError("metadata bucket or prefix does not match configured target")
+    backup_fingerprint = metadata.get("backup_runner_fingerprint")
+    if not isinstance(backup_fingerprint, str) or len(backup_fingerprint) != 64:
+        raise OffhostEtcdProbeError("backup runner fingerprint is invalid")
+    restore_fingerprint = hashlib.sha256(platform.node().encode("utf-8")).hexdigest()
+    if restore_fingerprint == backup_fingerprint:
+        raise OffhostEtcdProbeError("backup and restore jobs appear to use the same runner host")
+
+    root_password = _required_env("HEXAHIVE_ETCD_ROOT_PASSWORD")
+    work_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    remote_audit = BackupAuditLog(work_dir / "remote-restore-audit.jsonl")
+    repository = _external_repository(prefix=prefix, audit=remote_audit)
+    local_store = BackupGenerationStore(
+        work_dir / "fresh-local-store",
+        BackupPolicy(
+            interval_seconds=60,
+            retention_generations=2,
+            max_snapshot_bytes=5 * 1024 * 1024 * 1024,
+        ),
+    )
+    remote_started = time.monotonic()
+    generation = repository.restore_generation(metadata["generation_id"], local_store)
+    remote_restore_ms = max(0, int((time.monotonic() - remote_started) * 1000))
+    manifest, verification = verify_generation(generation, max_snapshot_bytes=5 * 1024 * 1024 * 1024)
+    if (
+        verification.sha256 != metadata["snapshot_sha256"]
+        or verification.size_bytes != metadata["snapshot_size_bytes"]
+        or manifest.revision != metadata["snapshot_revision"]
+        or manifest.etcd_version != ETCD_VERSION
+    ):
+        raise OffhostEtcdProbeError("restored remote generation does not match publish-runner metadata")
+
+    client_port, peer_port = _free_port(), _free_port()
+    while peer_port == client_port:
+        peer_port = _free_port()
+    restore_audit = BackupAuditLog(work_dir / "restore-audit.jsonl")
+    adapter = EtcdSnapshotRestore(
+        SnapshotRestoreConfig(
+            etcdutl=_binary("ETCDUTL", "etcdutl"),
+            member_name="hexahive-offhost-restore",
+            peer_url=f"http://127.0.0.1:{peer_port}",
+            command_timeout_seconds=90,
+        ),
+        audit=None,
+    )
+    supervisor = EtcdRestoreProcessSupervisor(
+        adapter,
+        RestoreProcessConfig(
+            etcd=_binary("ETCD_BINARY", "etcd"),
+            member_name="hexahive-offhost-restore",
+            client_url=f"http://127.0.0.1:{client_port}",
+            peer_url=f"http://127.0.0.1:{peer_port}",
+            startup_timeout_seconds=45,
+            health_timeout_seconds=3,
+            shutdown_timeout_seconds=10,
+            keep_successful_data=False,
+        ),
+        EtcdV3RestoreProbe(),
+        audit=restore_audit,
+        credential_provider=lambda: (ROOT_USER, root_password),
+    )
+    marker_key = base64.b64decode(metadata["marker_key_b64"], validate=True)
+    marker_value = base64.b64decode(metadata["marker_value_b64"], validate=True)
+    restore_started = time.monotonic()
+    restored_path, restored_manifest, restored_verification = supervisor.restore_and_verify(
+        generation,
+        work_dir / "restored-etcd-data",
+        marker_key=marker_key,
+        marker_value=marker_value,
+    )
+    etcd_restore_ms = max(0, int((time.monotonic() - restore_started) * 1000))
+    if restored_path.exists():
+        raise OffhostEtcdProbeError("restored etcd data directory was not cleaned up")
+    with socket.socket() as probe:
+        if probe.connect_ex(("127.0.0.1", client_port)) == 0:
+            raise OffhostEtcdProbeError("restored etcd process still accepts connections")
+    restore_events = restore_audit.read_events()
+    if [event["event_type"] for event in restore_events] != ["restore_started", "restore_completed"]:
+        raise OffhostEtcdProbeError("local etcd restore audit lifecycle is incomplete")
+    remote_events = remote_audit.read_events()
+    if [event["event_type"] for event in remote_events] != ["restore_started", "restore_completed"]:
+        raise OffhostEtcdProbeError("remote S3 restore audit lifecycle is incomplete")
+    if restored_manifest.generation_id != manifest.generation_id:
+        raise OffhostEtcdProbeError("restored etcd manifest generation changed")
+    if restored_verification.sha256 != verification.sha256:
+        raise OffhostEtcdProbeError("restored etcd snapshot digest changed")
+
+    return {
+        "generation_id": manifest.generation_id,
+        "etcd_version": manifest.etcd_version,
+        "snapshot_size_bytes": verification.size_bytes,
+        "snapshot_revision": manifest.revision,
+        "snapshot_sha256": verification.sha256,
+        "remote_download_verify_publish_ms": remote_restore_ms,
+        "etcd_process_restore_and_marker_verify_ms": etcd_restore_ms,
+        "marker_bytes_verified": True,
+        "restore_process_stopped": True,
+        "restored_data_directory_cleaned": True,
+        "backup_runner_fingerprint": backup_fingerprint,
+        "recovery_runner_fingerprint": restore_fingerprint,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=("publish", "restore"))
+    parser.add_argument("--metadata", type=Path, required=True)
+    parser.add_argument("--work-dir", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        result = (
+            publish_probe(args.metadata, args.work_dir)
+            if args.mode == "publish"
+            else restore_probe(args.metadata, args.work_dir)
+        )
+    except Exception as exc:
+        print(f"off-host real etcd recovery failed: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
