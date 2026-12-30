@@ -933,7 +933,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [~] Governance audit and proposal stores are local SQLite only; no replicated authority, independent-host recovery, or tamper resistance against a privileged database owner is proven.
 - [~] Governance proposal/approval/certificate primitives exist, but ValidatorRegistry and MembershipLedger mutation APIs are not yet in mandatory certificate-enforcement mode. Do not treat administrative mutation paths as fully protected.
 - [x] Integrate certificate verification into ValidatorRegistry register, revoke, and rotate operations, with an explicit fail-closed `require_governance(authority)` mode after trusted genesis/bootstrap registration.
-- [ ] Integrate certificate verification into MembershipLedger proposal, commit, abort, and command projection paths so direct or alternate APIs cannot bypass governance.
+- [x] Integrate certificate verification into MembershipLedger proposal, commit, abort, and command projection paths so direct or alternate APIs cannot bypass governance when governance-required mode is enabled.
 - [ ] Define and implement signed governance-policy epoch transitions, recovery, and conflicting proposal handling.
 - [ ] Integrate certificate verification into MembershipLedger proposal, commit, abort, and command projection paths so direct or alternate APIs cannot bypass governance.
 - [ ] Add end-to-end tests for unauthorized Coordinator/Guardian attempts, insufficient quorum, bypass APIs, restart during incomplete proposals, and replayed governance commands.
@@ -949,5 +949,21 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Standard CI run 52837161790 on commit 8b2dfade0dffd41077c82239756042817c4b79f5: 412 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 7.33 seconds; full workflow succeeded.
 - [~] The registry remains in local memory/SQLite; governance approval evidence and validator lifecycle events are not replicated across hosts.
 - [~] The governance-required gate is enabled explicitly after genesis/bootstrap. The default development constructor remains permissive unless the operator calls `require_governance`; production wiring must ensure this is enabled before serving mutations.
-- [ ] Add mandatory governance authorization to MembershipLedger propose/commit/abort and fenced command projection.
+- [x] Add mandatory governance authorization to MembershipLedger propose/commit/abort and fenced command projection in governance-required mode.
 - [ ] Implement signed governance-policy epoch transitions with an existing-policy approval quorum and recovery semantics.
+
+### Fail-closed governance enforcement for membership lifecycle — 2026-12-30
+
+- [x] Add an explicit governance-required mode to MembershipLedger, configurable at construction or enabled through `require_governance(authority)`.
+- [x] Require exact `MEMBERSHIP_PROPOSE` certificates for group, revision ID, coordinator epoch, active/fencing manifests, actor, and reason.
+- [x] Require exact `MEMBERSHIP_COMMIT` certificates for group, revision ID/hash, coordinator epoch, and actor in direct commit and fenced dispatcher paths.
+- [x] Require exact `MEMBERSHIP_ABORT` certificates for group, revision ID/hash, actor, and reason.
+- [x] Add lossless GovernanceCertificate dictionary serialization for fenced command-journal transport.
+- [x] Include governance certificate evidence in MEMBERSHIP_COMMIT command payloads and reverify the signed approvals during projection.
+- [x] Check certificate expiry against the authoritative command event creation timestamp during delayed projection replay, rather than invalidating a command merely because projection occurred later.
+- [x] Add tests for direct proposal/commit/abort bypass attempts, valid certificates, projection re-verification, and certificate transport through the fenced dispatcher.
+- [x] Standard CI run 52837679662 on commit 561cdbb7abc3ce3d85ca9da7774d7d55340bff34: 418 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 10.25 seconds; full workflow succeeded.
+- [~] Governance enforcement remains opt-in at construction/bootstrap; production wiring must enable it before exposing registry or membership mutation endpoints.
+- [~] Membership state and command journal remain local SQLite prototypes. No multi-host replicated governance authority or consensus-backed atomic commit is proven.
+- [ ] Implement signed governance-policy epoch transitions, including approval by the currently trusted policy, replay protection, recovery and conflicting-transition resolution.
+- [ ] Integrate governance authorization into any remaining administrative command/API surfaces and add a repository-wide bypass audit.
