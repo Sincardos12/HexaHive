@@ -195,3 +195,25 @@ genesis rows with a zero timestamp use the validator registration history as a
 conservative effective-time fallback. These are local SQLite controls; they do
 not prevent independent hosts from accepting conflicting events until a
 replicated governance event log and peer protocol are implemented.
+
+
+## Certified hash-linked governance event log
+
+The first governance event envelope is implemented with schema version 1:
+network ID, sequence, previous event hash, action, exact payload, policy hash,
+portable governance certificate, creation timestamp and event hash. Event
+hashing uses the domain separator
+`HexaHive:GovernanceEvent:v1\\x00` and canonical JSON.
+
+Each local GovernanceEventLog enforces contiguous sequence numbers, exact
+previous-hash linkage, immutable append-only storage, certificate/action/
+payload/policy binding, and idempotent retries. Independent local log
+databases can accept the same certified event and produce the same chain head.
+Conflicting events at one sequence, gaps, altered payloads, wrong policy hashes
+and tampering are rejected.
+
+This is an event-evidence and local replication foundation only. It does not
+yet transport events between network hosts, apply them to validator/membership
+state, elect a global ordering, or provide distributed consensus. A peer can
+only safely advance its state after the event processor and peer-sync protocol
+are implemented.

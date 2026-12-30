@@ -1070,3 +1070,17 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Standard CI run 52842623406 on commit 195aa336d6774a6c546a032de4e71ac44f4bbae1: 448 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 8.63 seconds; full workflow succeeded.
 - [~] Vote locks and policy state are local SQLite; independent hosts can still diverge until a replicated event log and peer protocol exist.
 - [ ] Design and implement a replicated governance event envelope/log with sequence, previous-hash, policy binding, certificate evidence, idempotent apply and peer synchronization.
+
+### Certified hash-linked governance event log — 2026-12-30
+
+- [x] Add versioned GovernanceEvent envelope binding network, sequence, previous hash, action, exact payload, policy hash, governance certificate and creation time.
+- [x] Hash canonical event bodies with domain separation `HexaHive:GovernanceEvent:v1\\x00`.
+- [x] Add append-only GovernanceEventLog storage with contiguous sequence and previous-hash checks.
+- [x] Verify event certificate/action/payload/network/policy bindings before append.
+- [x] Make exact retries idempotent and reject conflicting same-sequence events, gaps, wrong previous hashes, tampering and wrong policy.
+- [x] Add independent local-log replication tests proving identical certified events produce matching chain heads.
+- [x] Add append-only database guards and paged full-chain verification.
+- [x] Standard CI run 52843048926 on commit a3b33d591b9a19b4e623d92af73030b3d6b73867: 453 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 10.73 seconds; full workflow succeeded.
+- [~] The event log is a local evidence/replica primitive; no peer transport, state-machine applier, global ordering, or distributed consensus is implemented yet.
+- [ ] Implement idempotent GovernanceEventProcessor handlers for validator registration/revocation/rotation, policy transitions, round-policy binding and membership commit events.
+- [ ] Add authenticated peer synchronization and independent multi-host tests, including partitions, replay, divergent heads, delayed delivery and recovery.
