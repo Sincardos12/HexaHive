@@ -21,6 +21,14 @@ from hexahive.membership import MembershipLedger
 from hexahive.multi_destination import BarrierIncomplete, MultiDestinationFenceBarrier
 from hexahive.fencing import CommandConflictError, EpochConflictError, StaleEpochError
 from hexahive.coordination import CoordinationAdapter, CoordinationUnavailable
+from hexahive.backup_manifest import BackupPolicy, verify_generation
+from hexahive.backup_store import BackupGenerationStore
+from hexahive.etcd_snapshot_backup import (
+    EtcdSnapshotBackup,
+    EtcdSnapshotConfig,
+    SnapshotCaptureError,
+    SnapshotCredentials,
+)
 
 requests = pytest.importorskip("requests", reason="install requirements-etcd-pilot.txt for live etcd tests")
 etcd_auth = pytest.importorskip("hexahive.etcd_auth", reason="install requirements-etcd-pilot.txt for live etcd tests")
@@ -1392,3 +1400,76 @@ def test_snapshot_can_be_created_verified_and_restored(cluster_config):
         assert source_value == [value.encode()], (
             f"source etcd value changed or became unreadable: {source_value!r}"
         )
+
+
+
+def test_live_authenticated_snapshot_adapter_publishes_verified_generation(tmp_path, cluster_config):
+    from pathlib import Path
+
+    key = f"/hexahive/backup-adapter/{uuid.uuid4().hex}"
+    value = f"snapshot-marker-{uuid.uuid4().hex}".encode()
+    client = _client(cluster_config, root=True)
+    client.put(key, value)
+    assert client.get(key) == [value]
+
+    config = EtcdSnapshotConfig(
+        endpoint=cluster_config["endpoint"],
+        ca_file=Path(cluster_config["ca"]),
+        client_cert_file=Path(cluster_config["cert"]),
+        client_key_file=Path(cluster_config["key"]),
+        etcd_version="3.7.5",
+        environment="ci",
+        command_timeout_seconds=20,
+    )
+    store = BackupGenerationStore(
+        tmp_path / "live-backups",
+        BackupPolicy(interval_seconds=300, retention_generations=2, max_snapshot_bytes=64 * 1024 * 1024),
+    )
+    adapter = EtcdSnapshotBackup(
+        config,
+        lambda: SnapshotCredentials(
+            os.environ["ETCD_PILOT_ROOT_USER"],
+            os.environ["ETCD_PILOT_ROOT_PASSWORD"],
+        ),
+        store,
+        etcdctl=os.environ["ETCD_PILOT_ETCDCTL"],
+        etcdutl=os.environ["ETCD_PILOT_ETCDUTL"],
+    )
+
+    generation = adapter.create(generation_id="live-etcd-pilot")
+    manifest, verification = verify_generation(generation)
+
+    assert manifest.revision > 0
+    assert manifest.total_key >= 1
+    assert verification.size_bytes > 0
+    assert (generation / "snapshot.db").is_file()
+
+
+def test_live_snapshot_adapter_rejects_wrong_credentials_without_publication(tmp_path, cluster_config):
+    from pathlib import Path
+
+    config = EtcdSnapshotConfig(
+        endpoint=cluster_config["endpoint"],
+        ca_file=Path(cluster_config["ca"]),
+        client_cert_file=Path(cluster_config["cert"]),
+        client_key_file=Path(cluster_config["key"]),
+        etcd_version="3.7.5",
+        environment="ci",
+        command_timeout_seconds=10,
+    )
+    store = BackupGenerationStore(
+        tmp_path / "wrong-auth-backups",
+        BackupPolicy(interval_seconds=300, retention_generations=1, max_snapshot_bytes=64 * 1024 * 1024),
+    )
+    adapter = EtcdSnapshotBackup(
+        config,
+        lambda: SnapshotCredentials(os.environ["ETCD_PILOT_ROOT_USER"], "definitely-wrong-password"),
+        store,
+        etcdctl=os.environ["ETCD_PILOT_ETCDCTL"],
+        etcdutl=os.environ["ETCD_PILOT_ETCDUTL"],
+    )
+
+    with pytest.raises(SnapshotCaptureError, match="exit="):
+        adapter.create(generation_id="wrong-auth")
+    assert list(store.generations_dir.glob("*")) == []
+    assert list(store.staging_dir.glob("*")) == []
