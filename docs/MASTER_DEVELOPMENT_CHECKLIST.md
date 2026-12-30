@@ -566,3 +566,15 @@ authority and destination-side atomic fencing for every protected external write
 - [ ] Test interrupted snapshots, manifest writes, disk-full, missing files, wrong credentials, failed startup, and unavailable storage.
 - [ ] Measure RPO/RTO using revision-bound write markers and isolated restore timing.
 - [ ] Validate off-host/off-region copies, encryption, key custody, restore authorization, and independent failure domains.
+
+
+### Local backup retention/rotation checkpoint — 2026-12-30
+
+- [x] Add explicit `prune_verified_generations()` using the configured retention count.
+- [x] Verify every generation's manifest and SHA-256 before any deletion; fail closed if any entry is invalid or unsafe.
+- [x] Retain the newest generations by UTC timestamp and generation ID; never remove the only verified generation.
+- [x] Test corrupt-generation, symlink, mismatched directory ID, and normal rotation behavior.
+- [x] Standard CI run 52694720700: 233 passed, 2 skipped, 1 warning in 9.24 seconds.
+- [~] Pruning is explicit, not automatically triggered by publish; active-restore coordination and audit events are not implemented.
+- [ ] Integrate retention with a successful authenticated etcd snapshot backup transaction.
+- [ ] Add restore-use locking/leases and audit records for each prune decision/deletion.
