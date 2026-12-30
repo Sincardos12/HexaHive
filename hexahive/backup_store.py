@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
+from hexahive.backup_audit import BackupAuditError, BackupAuditLog
 from hexahive.backup_manifest import (
     BackupIntegrityError,
     BackupManifest,
