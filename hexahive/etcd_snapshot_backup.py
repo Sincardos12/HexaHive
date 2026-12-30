@@ -114,7 +114,7 @@ class EtcdSnapshotBackup:
                     for component in secret.split(":"):
                         if component:
                             diagnostic = diagnostic.replace(component, "[REDACTED]")
-            diagnostic = diagnostic[:400]
+            diagnostic = diagnostic[:1600]
             suffix = f"; diagnostic={diagnostic}" if diagnostic else ""
             raise SnapshotCaptureError(
                 f"etcd snapshot command failed (exit={result.returncode}){suffix}"
