@@ -87,7 +87,7 @@ class S3ObjectStore:
     def _validate_location(cls, bucket: str, key: str) -> None:
         if not isinstance(bucket, str) or not cls._BUCKET.fullmatch(bucket):
             raise ValueError("bucket name is invalid")
-        if not isinstance(key, str) or not key or key.startswith("/") or "\\x00" in key or any(part in {"", ".", ".."} for part in key.split("/")):
+        if not isinstance(key, str) or not key or key.startswith("/") or "\x00" in key or any(part in {"", ".", ".."} for part in key.split("/")):
             raise ValueError("object key is invalid")
 
     @staticmethod
