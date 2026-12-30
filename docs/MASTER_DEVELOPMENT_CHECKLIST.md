@@ -881,3 +881,18 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [ ] Define authenticated governance/authorization for creating new epochs and policy snapshots.
 - [ ] Add persistent validator identity/key lifecycle and historical revocation effective-time semantics.
 - [ ] Extend vote evidence schema to carry and cryptographically bind the policy hash/epoch, then define migration compatibility.
+
+### Cryptographically policy-bound validation votes — 2026-12-30
+
+- [x] Introduce explicit signed vote schema version 2 while preserving schema version 1 serialization and its original Ed25519 domain separator for historical evidence verification.
+- [x] Bind schema-v2 vote fields into RFC 8785 canonical signed bytes with a separate domain separator, including network ID, transaction ID, payload hash, round ID, validator key ID, decision, reason codes, state version, issued-at timestamp, epoch and policy hash.
+- [x] Require schema-v2 epoch and policy hash to match the immutable RoundPolicy in ValidationService before journal insertion or replay.
+- [x] Enforce the same epoch and policy-hash binding directly in VoteRound.submit, preventing callers from bypassing the service-level policy check.
+- [x] Keep schema-v1 signatures verifiable as historical evidence, but reject schema-v1 votes for policy-bound round admission and replay. No silent schema reinterpretation or automatic signature migration is performed.
+- [x] Add regression coverage for schema-v2 signature verification, altered signed fields, wrong epoch, wrong policy hash, wrong round, legacy-v1 refusal, invalid signatures, policy-bound journal replay after restart, local TCP delivery, duplicate delivery, message reordering and process-level submissions.
+- [x] Standard CI run 52832706551 on commit 8bbf179a1412c069f67c712dd2f4e15e02392760: 391 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 8.39 seconds; full workflow succeeded.
+- [~] Historical schema-v1 events remain readable and independently verifiable through the legacy verifier path, but an active policy-bound service fails closed when it encounters schema-v1 events for that round. A formal archival/quarantine and operator-approved migration procedure is not implemented.
+- [~] Policy snapshots and the vote journal remain local SQLite evidence; schema-v2 signatures do not establish distributed policy authorization or global consensus.
+- [ ] Define a documented archival/quarantine and migration process for pre-v2 journal events without altering their original signed bytes.
+- [ ] Implement authenticated governance authorization for new policy epochs and snapshots.
+- [ ] Implement a durable validator identity/key lifecycle with historical revocation semantics.
