@@ -40,6 +40,7 @@ from hexahive.backup_service import EtcdBackupService
 from hexahive.backup_restore import EtcdSnapshotRestore, SnapshotRestoreConfig
 from hexahive.restore_supervisor import EtcdRestoreProcessSupervisor, EtcdV3RestoreProbe, RestoreProcessConfig, RestoreSupervisorError
 from hexahive.recovery_metrics import RecoveryMarker, measure_recovery
+from hexahive.object_storage import RemoteBackupRepository, S3ObjectStore
 
 requests = pytest.importorskip("requests", reason="install requirements-etcd-pilot.txt for live etcd tests")
 etcd_auth = pytest.importorskip("hexahive.etcd_auth", reason="install requirements-etcd-pilot.txt for live etcd tests")
@@ -1371,6 +1372,60 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config,
         BackupPolicy(interval_seconds=300, retention_generations=2, max_snapshot_bytes=64 * 1024 * 1024),
     )
     generation = backup_store.publish(host_snapshot, manifest)
+
+    # Exercise the actual etcd snapshot through remote S3-compatible storage
+    # before the process supervisor restores it into its isolated data dir.
+    if os.environ.get("HEXAHIVE_S3_ENDPOINT"):
+        import boto3
+
+        s3_endpoint = os.environ["HEXAHIVE_S3_ENDPOINT"]
+        s3_access_key = os.environ["HEXAHIVE_S3_ACCESS_KEY"]
+        s3_secret_key = os.environ["HEXAHIVE_S3_SECRET_KEY"]
+        s3_bucket = os.environ.get("HEXAHIVE_S3_BUCKET", "hexahive-etcd-pilot")
+        s3_client = boto3.client(
+            "s3",
+            endpoint_url=s3_endpoint,
+            region_name="us-east-1",
+            aws_access_key_id=s3_access_key,
+            aws_secret_access_key=s3_secret_key,
+        )
+        try:
+            s3_client.create_bucket(Bucket=s3_bucket)
+        except s3_client.exceptions.BucketAlreadyOwnedByYou:
+            pass
+        remote_audit = BackupAuditLog(tmp_path / "remote-backup-audit.jsonl")
+        remote_store = S3ObjectStore.from_credentials(
+            endpoint_url=s3_endpoint,
+            region_name="us-east-1",
+            credential_provider=lambda: {
+                "aws_access_key_id": s3_access_key,
+                "aws_secret_access_key": s3_secret_key,
+            },
+        )
+        remote_repository = RemoteBackupRepository(
+            remote_store,
+            bucket=s3_bucket,
+            prefix="hexahive-etcd-pilot",
+            max_snapshot_bytes=64 * 1024 * 1024,
+            audit=remote_audit,
+        )
+        assert remote_repository.publish_generation(generation) == generation_id
+        remote_restore_store = BackupGenerationStore(
+            tmp_path / "remote-restored-backup-store",
+            BackupPolicy(
+                interval_seconds=300,
+                retention_generations=2,
+                max_snapshot_bytes=64 * 1024 * 1024,
+            ),
+        )
+        generation = remote_repository.restore_generation(
+            generation_id, remote_restore_store
+        )
+        assert (generation / "snapshot.db").read_bytes() == snapshot_bytes
+        assert [event["event_type"] for event in remote_audit.read_events()] == [
+            "backup_started", "backup_completed", "restore_started", "restore_completed"
+        ]
+
     host_restore_dir = tmp_path / "isolated-restored-data"
     client_reservation = socket.socket()
     peer_reservation = socket.socket()
