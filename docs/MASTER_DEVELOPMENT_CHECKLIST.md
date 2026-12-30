@@ -594,3 +594,23 @@ authority and destination-side atomic fencing for every protected external write
 - [ ] Review etcdctl/etcdutl version compatibility and least-privilege snapshot permissions.
 - [ ] Implement audit events, configurable one-shot scheduling, isolated restore, and cleanup.
 - [ ] Measure RPO/RTO and test backup/restore across independent hosts and failure domains.
+
+
+### Live authenticated snapshot adapter checkpoint — 2026-12-30
+
+- [x] Add a direct TLS gRPC listener to the disposable etcd pilot without removing the HTTP gateway used by existing integration tests.
+- [x] Use the exact etcd 3.7.5 `etcdctl` and `etcdutl` binaries from the cluster image.
+- [x] Exercise the real adapter with JWT authentication and TLS server verification.
+- [x] Verify snapshot metadata using the real `etcdutl snapshot status` command.
+- [x] Publish a completed generation and verify its manifest and SHA-256 digest.
+- [x] Verify invalid JWT credentials do not publish a completed generation or leave staging files.
+- [x] Live pilot run 52700148305: 28 passed in 55.85 seconds.
+- [x] Standard CI run 52700148298: 241 passed, 2 skipped, 1 warning in 8.60 seconds.
+- [~] This pilot listener uses TLS server authentication plus JWT; mutual TLS client-certificate enforcement is not enabled. Enabling etcd's global client-cert-auth setting broke the existing HTTP gateway tests and was removed.
+- [~] Child process receives only PATH and ETCDCTL_USER. This is not a production secret-isolation guarantee.
+- [ ] Live tests for expired credentials/rotation, unavailable endpoint, interrupted snapshot, missing/partial snapshot, and disk-full.
+- [ ] Implement backup audit journal and configurable one-shot scheduling.
+- [ ] Implement isolated restore and verify exact application key/value read-back.
+- [ ] Measure RPO/RTO from repeatable write markers and restore timing.
+- [ ] Review mTLS separation, secret provider/key custody, and production credential isolation.
+- [ ] Validate off-host/off-region backup and independent failure-domain recovery.
