@@ -842,5 +842,10 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [ ] Execute the real etcd workflow against an explicitly approved external HTTPS S3 test bucket on two distinct hosted runners; inspect full publish and restore logs and record both runner fingerprints.
 - [ ] Verify on the second runner that the downloaded manifest/snapshot match the published SHA-256, the pre-snapshot marker is present, the post-snapshot marker is absent, JWT authentication succeeds, and etcd process/data cleanup completes.
 - [ ] Record measured cross-runner RPO/RTO and confirm the remote generation remains unchanged after recovery.
-- [ ] Add/verify provider-level S3 Object Lock/versioning, least-privilege IAM, external audit replication, and key rotation before any production recovery claim.
+- [x] Correct the source probe transport topology: run etcd on loopback HTTP, terminate mTLS at Nginx, expose the JSON gateway on 2379 and native gRPC on 2378, and route etcdctl snapshot/control calls through native gRPC.
+- [x] Add conservative RPO capture bounds to metadata schema v3: timestamp immediately before snapshot capture, timestamp after the post-snapshot marker commit, and round elapsed milliseconds upward.
+- [x] Add a real same-host end-to-end integration workflow using etcd 3.7.5, Nginx mTLS and disposable MinIO. Run `52814165860`: 1 passed; the complete publish and restore probes ran, including remote S3 publication/read-back, fresh-store restore, exact marker validation, post-snapshot marker absence, process/data cleanup and unchanged remote generation.
+- [x] Re-run standard CI after the integration test was given a unique module name. Run `52814165785`: 370 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning.
+- [~] The same-host integration test varies the runner fingerprint only to exercise the restore guard; it does not demonstrate separate physical runners or an independent failure domain.
+- [ ] Execute the real etcd workflow against an explicitly approved external HTTPS S3 test bucket on two distinct hosted runners; inspect full publish and restore logs and record both runner fingerprints.
 
