@@ -364,3 +364,19 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - End-to-end RTO starts at the remote restore audit event and ends after the separate etcd process passes authenticated exact-byte marker read-back. The measurements include remote download/verification/local publication and supervised etcd startup/read-back. Two same-host observations per payload are only an initial sample, not a statistically valid performance curve or production objective; the base snapshot bytes also differ between runs.
 - No production credentials, paid cloud storage, cloud account, or production bucket were used.
 - Remaining work: inject a real mid-stream partial upload interruption against MinIO; add multipart upload above 5 GiB; design S3 Object Lock/versioning and least-privilege IAM; test separate-host recovery and remote audit; add interrupted restore/backup and key-management tests.
+
+
+## 14. Independent-runner external S3 recovery probe — 2026-12-30
+
+- [x] Add `hexahive/offhost_probe.py` to publish an immutable, uniquely named probe generation to a configured external S3 endpoint and verify a fresh local restore on another runner.
+- [x] Recovery metadata contains only generation ID, bucket/prefix, snapshot digest/size/revision, timestamp, and base64 marker key/value. Snapshot bytes and credentials are never uploaded as GitHub artifacts.
+- [x] Require HTTPS for the external S3 endpoint; reject embedded endpoint credentials and malformed metadata. Credentials are injected through GitHub secrets into the SDK credential provider.
+- [x] Add `.github/workflows/offhost-recovery-pilot.yml` with two sequential `ubuntu-24.04` jobs. The restore job uses its own runner and can retrieve snapshot/manifest only from external S3; only the non-secret metadata artifact crosses the job boundary.
+- [x] Require explicit workflow_dispatch confirmation and a pre-provisioned disposable test bucket. No bucket creation, paid infrastructure provisioning, or remote object deletion is performed.
+- [x] Unit tests cover publish/restore through an in-memory object-store contract, exact marker bytes, immutable remote objects, metadata tampering, malformed metadata, credential omission and plaintext HTTP rejection.
+- [x] Standard CI run 52771960756: **351 passed, 3 skipped, 1 warning in 12.53 seconds**. Run 52772062635 after workflow addition: **351 passed, 3 skipped, 1 warning in 7.88 seconds**.
+- [~] The workflow has not been dispatched against an external S3 endpoint because no endpoint/bucket/credentials are configured in this repository session.
+- [~] The first cross-runner probe payload is an integrity marker stored as a synthetic backup generation, not an actual etcd snapshot. This isolates and tests the cross-runner object transfer contract; it does not yet prove independent-runner etcd process recovery.
+- [ ] Configure a disposable external HTTPS S3-compatible endpoint, bucket, and least-privilege credentials; run the workflow and retain the actual run IDs and job runner identities.
+- [ ] Extend the two-runner workflow from the synthetic marker payload to an authenticated etcd 3.7.5 snapshot, restore supervisor, JWT-authenticated endpoint and byte-exact etcd KV read-back.
+- [ ] Add independent-runner RPO/RTO measurements and confirm the remote generation remains unchanged after recovery.
