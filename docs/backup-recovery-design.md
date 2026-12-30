@@ -229,4 +229,16 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - Added `hexahive/backup_runner.py`: one-shot callback runner with a non-blocking process lock, explicit overlap skip, generation verification before success audit, and sanitized exception-class failure codes. It does not yet invoke the etcd adapter automatically; the caller supplies the operation.
 - Added `tests/test_backup_schedule_audit.py` for schedule boundaries, missed-run behavior, invalid timestamps/intervals, concurrent audit append, symlink rejection, successful verified run, failure auditing without exception-text leakage, overlap exclusion, and rejection of unverified output.
 - Standard CI for commit `815093b7866fd424b74eb1aa83b75c93e5f27d24`: **252 passed, 2 skipped, 1 warning in 6.59 seconds** (run 52700862574).
-- Limitations: JSONL is local operational audit, not tamper-evident or remote. The scheduler is one-shot policy only and requires an external scheduler to invoke it. No daemon, automatic retention invocation, live scheduled backup, restore, RPO/RTO, or off-host durability is implemented.
+- Limitations: JSONL is local operational audit, not tamper-evident or remote. The scheduler is one-shot policy only and requires an external scheduler to invoke it. No daemon or recurring scheduler, automatic retention invocation, restore, RPO/RTO, or off-host durability is implemented. A single live one-shot service invocation is verified separately below.
+
+
+### End-to-end one-shot live backup service — 2026-12-30
+
+- Added `hexahive/backup_service.py` to combine the interval policy, audit-backed last-success state, one-shot run coordinator, and snapshot adapter interface.
+- The service reads the latest successful `backup_completed` audit event to determine whether the interval is due. It invokes one backup at most when called; missed intervals do not trigger a burst. The external scheduler/daemon is intentionally not implemented.
+- Extended the live etcd pilot to invoke `EtcdBackupService` with the real `EtcdSnapshotBackup`, real etcd 3.7.5 tools, TLS endpoint, JWT credentials, local generation store, and local audit log.
+- The live test verifies the published generation's manifest/digest and confirms `backup_started` then `backup_completed` audit events include the generation ID, revision, and SHA-256 digest.
+- Live etcd pilot run 52701415333: **28 passed in 51.14 seconds**.
+- Standard CI run 52701415369: **254 passed, 2 skipped, 1 warning in 5.58 seconds**.
+- Unit tests for interval due/not-due and single catch-up behavior are in `tests/test_backup_service.py`; standard CI on commit `1f459d3fca8fc2dc259804a868784dd1b7e1cbd6` passed **254 tests, 2 skipped, 1 warning in 7.63 seconds** (run 52701259948).
+- Limitations: this is a one-shot, same-host test. It does not persist scheduler state outside the local audit log, start a daemon, run on a recurring timer, invoke retention automatically, restore snapshots, or establish production RPO/RTO.
