@@ -39,6 +39,7 @@ from hexahive.backup_schedule import BackupSchedule
 from hexahive.backup_service import EtcdBackupService
 from hexahive.backup_restore import EtcdSnapshotRestore, SnapshotRestoreConfig
 from hexahive.restore_supervisor import EtcdRestoreProcessSupervisor, EtcdV3RestoreProbe, RestoreProcessConfig
+from hexahive.recovery_metrics import RecoveryMarker, measure_recovery
 
 requests = pytest.importorskip("requests", reason="install requirements-etcd-pilot.txt for live etcd tests")
 etcd_auth = pytest.importorskip("hexahive.etcd_auth", reason="install requirements-etcd-pilot.txt for live etcd tests")
@@ -1290,8 +1291,32 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
     restore_dir = f"/tmp/hexahive-restore-{uuid.uuid4().hex}"
     key = f"/hexahive/backup-restore/{uuid.uuid4().hex}"
     value = f"snapshot-value-{uuid.uuid4().hex}"
+    post_snapshot_key = f"/hexahive/backup-restore-after/{uuid.uuid4().hex}"
+    post_snapshot_value = f"post-snapshot-value-{uuid.uuid4().hex}".encode()
+    source_client = _client(cluster_config, root=True)
+    source_client.put(key.encode(), value.encode())
+    marker_one_acknowledged_at = datetime.now(timezone.utc)
 
-    _wait_for_app_write(cluster_config, key.encode(), value.encode())
+    def source_marker_revision(marker_key):
+        response = requests.post(
+            cluster_config["endpoint"] + "/v3/kv/range",
+            json={"key": base64.b64encode(marker_key).decode()},
+            headers={"Authorization": cluster_config["root_token"]},
+            verify=cluster_config["ca"],
+            cert=(cluster_config["cert"], cluster_config["key"]),
+            timeout=5,
+        )
+        response.raise_for_status()
+        kvs = response.json().get("kvs", [])
+        assert kvs, f"source marker missing after acknowledged write: {marker_key!r}"
+        return int(kvs[0]["mod_revision"])
+
+    marker_one = RecoveryMarker(
+        marker_id="marker-before-snapshot", sequence=1,
+        key=key.encode(), value=value.encode(),
+        acknowledged_at=marker_one_acknowledged_at,
+        revision=source_marker_revision(key.encode()),
+    )
 
     # Snapshot is taken through the authenticated etcd endpoint from inside
     # the disposable member container, then verified with etcdutl.
@@ -1315,6 +1340,16 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
     _docker("cp", f"{source_container}:{snapshot_path}", str(host_snapshot))
     snapshot_status = json.loads(status)
     snapshot_bytes = host_snapshot.read_bytes()
+
+    source_client.put(post_snapshot_key.encode(), post_snapshot_value)
+    marker_two = RecoveryMarker(
+        marker_id="marker-after-snapshot", sequence=2,
+        key=post_snapshot_key.encode(), value=post_snapshot_value,
+        acknowledged_at=datetime.now(timezone.utc),
+        revision=source_marker_revision(post_snapshot_key.encode()),
+    )
+    assert marker_one.revision <= snapshot_status["revision"]
+    assert marker_two.revision > snapshot_status["revision"]
     generation_id = f"restore-pilot-{uuid.uuid4().hex}"
     manifest = BackupManifest(
         schema_version=1,
@@ -1445,6 +1480,55 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
         managed_processes.append(process)
         return process
 
+    class RecoveryMetricsProbe:
+        def __init__(self):
+            self.base = EtcdV3RestoreProbe()
+            self.restored_marker = None
+
+        def verify(self, endpoint, *, username, password, marker_key, marker_value, timeout):
+            if not self.base.verify(
+                endpoint, username=username, password=password,
+                marker_key=marker_key, marker_value=marker_value, timeout=timeout,
+            ):
+                return False
+            try:
+                auth = requests.post(
+                    endpoint + "/v3/auth/authenticate",
+                    json={"name": username, "password": password},
+                    timeout=timeout,
+                )
+                auth.raise_for_status()
+                token = auth.json()["token"]
+                headers = {"Authorization": token}
+                def read_marker(read_key):
+                    result = requests.post(
+                        endpoint + "/v3/kv/range",
+                        json={"key": base64.b64encode(read_key).decode()},
+                        headers=headers, timeout=timeout,
+                    )
+                    result.raise_for_status()
+                    values = result.json().get("kvs", [])
+                    return values[0] if values else None
+
+                restored = read_marker(marker_key)
+                if restored is None or read_marker(post_snapshot_key.encode()) is not None:
+                    return False
+                restored_value = base64.b64decode(restored["value"], validate=True)
+                if restored_value != marker_value:
+                    return False
+                self.restored_marker = RecoveryMarker(
+                    marker_id=marker_one.marker_id,
+                    sequence=marker_one.sequence,
+                    key=marker_key,
+                    value=restored_value,
+                    acknowledged_at=marker_one.acknowledged_at,
+                    revision=int(restored["mod_revision"]),
+                )
+                return True
+            except (requests.RequestException, ValueError, KeyError, TypeError):
+                return False
+
+    recovery_probe = RecoveryMetricsProbe()
     supervisor = EtcdRestoreProcessSupervisor(
         restore_adapter,
         RestoreProcessConfig(
@@ -1460,7 +1544,7 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
                 "pub-key=/certs/auth-public.pem,sign-method=RS256,ttl=10m",
             ),
         ),
-        EtcdV3RestoreProbe(),
+        recovery_probe,
         audit=restore_audit,
         process_factory=start_docker_etcd,
         credential_provider=lambda: (
@@ -1486,6 +1570,33 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
     assert restore_events[-1]["snapshot_revision"] == manifest.revision
     assert restore_events[-1]["snapshot_sha256"] == manifest.snapshot_sha256
     assert restore_events[-1]["elapsed_ms"] >= 0
+    assert recovery_probe.restored_marker is not None
+    restore_started_at = datetime.fromisoformat(restore_events[0]["timestamp"].replace("Z", "+00:00"))
+    restore_completed_at = datetime.fromisoformat(restore_events[1]["timestamp"].replace("Z", "+00:00"))
+    report = measure_recovery(
+        [marker_one, marker_two],
+        [recovery_probe.restored_marker],
+        snapshot_revision=snapshot_status["revision"],
+        restore_started_at=restore_started_at,
+        restore_completed_at=restore_completed_at,
+    )
+    measured_event = restore_audit.record(
+        "recovery_measured",
+        operation_id=f"recovery-{generation_id}",
+        result="measured",
+        generation_id=generation_id,
+        **report.to_audit_fields(),
+    )
+    assert report.rpo_ms > 0
+    assert report.rto_ms > 0
+    assert measured_event["source_latest_revision"] == marker_two.revision
+    assert measured_event["restored_latest_revision"] == marker_one.revision
+    print(
+        f"RECOVERY_METRICS rpo_ms={report.rpo_ms} rto_ms={report.rto_ms} "
+        f"snapshot_revision={report.snapshot_revision} "
+        f"source_latest_revision={report.source_latest_revision} "
+        f"restored_latest_revision={report.restored_latest_revision}"
+    )
     assert (generation / "snapshot.db").read_bytes() == snapshot_bytes
 
     # A truncated copy must be rejected by both snapshot inspection and
