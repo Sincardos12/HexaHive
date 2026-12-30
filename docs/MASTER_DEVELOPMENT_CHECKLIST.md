@@ -1044,3 +1044,14 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [~] Future administrative command consumers must add action-specific certificate enforcement before applying state; generic command append alone is not authorization.
 - [~] No production server currently wires GovernanceRuntime because the API has no administrative endpoints. Any future network/admin service must activate it before serving mutations.
 - [~] Audit is a source-level review; it does not prove distributed or multi-host authorization.
+
+### Local multi-process governance contention — 2026-12-30
+
+- [x] Add separate-process concurrent approval submission against a shared SQLite governance database.
+- [x] Verify only one process can record an approval for a validator identity; the competing process is rejected and the resulting certificate remains verifiable.
+- [x] Add separate-process concurrent binding of two different RoundPolicy snapshots for the same network/round.
+- [x] Verify exactly one policy wins the immutable journal binding and the competing policy is rejected.
+- [x] Standard CI run 52840984107 on commit bfb5ca673fa4bb46496b5f9bc81154db6da508a0: 444 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 13.44 seconds; full workflow succeeded.
+- [~] These are same-host, shared-SQLite multi-process tests. They do not prove independent-host, network-partition, replication, or distributed consensus behavior.
+- [ ] Build independent HexaUnit multi-host governance/command-journal test environment.
+- [ ] Test cross-host partitions, delayed/lost messages, process crashes, stale leadership, certificate replay, concurrent epoch transitions, and recovery.

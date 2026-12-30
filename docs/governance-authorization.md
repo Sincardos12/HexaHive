@@ -160,3 +160,15 @@ and dispatcher.
 This audit is a code-surface review, not proof of multi-host authorization or
 distributed consensus. Coordinator leases, command journals and fencing stores
 remain local/adapter prototypes pending independent multi-host testing.
+
+
+## Local multi-process governance contention tests
+
+Two separate OS processes now race against the same local SQLite governance
+store. The tests prove that one validator identity cannot have the same
+approval counted twice under concurrent approval submission, and that two
+different immutable policies cannot both bind to the same round. The tests use
+separate process-local registry/authority/journal instances and shared database
+files on one host. They are local multi-process evidence only; they do not
+establish independent-host behavior, network partition safety, replication, or
+distributed consensus.
