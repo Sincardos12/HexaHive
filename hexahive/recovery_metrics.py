@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import re
 from typing import Iterable
 
 
@@ -31,8 +32,8 @@ class RecoveryMarker:
     revision: int
 
     def __post_init__(self) -> None:
-        if not isinstance(self.marker_id, str) or not self.marker_id.strip():
-            raise RecoveryMeasurementError("marker_id is required")
+        if not isinstance(self.marker_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", self.marker_id):
+            raise RecoveryMeasurementError("marker_id is invalid")
         if isinstance(self.sequence, bool) or not isinstance(self.sequence, int) or self.sequence < 1:
             raise RecoveryMeasurementError("marker sequence must be a positive integer")
         if not isinstance(self.key, bytes) or not self.key:
