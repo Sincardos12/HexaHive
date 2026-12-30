@@ -305,17 +305,17 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - RPO is calculated as the acknowledgement-time difference between the latest source marker and the latest marker actually present in the restored snapshot. RTO is calculated from the supervisor's audited `restore_started` timestamp through its successful `restore_completed` timestamp.
 - Added `recovery_measured` to `BackupAuditLog`, with allow-listed RPO/RTO milliseconds, marker counts, marker IDs, snapshot revision, and source/restored marker revisions. No marker payload bytes or credentials are written to the audit event.
 - Extended the live etcd 3.7.5 pilot with a marker written before snapshot capture and another acknowledged after capture. The restored instance proves the pre-snapshot marker is present byte-for-byte and the post-snapshot marker is absent; the test then records the measured report in the audit log.
-- Standard CI run 52715531380: **312 passed, 2 skipped, 1 warning in 8.76 seconds**; current expanded standard CI run 52718964785: **320 passed, 2 skipped, 1 warning in 8.42 seconds**.
-- Three live etcd 3.7.5 pilot runs: 52715663898 (**30 passed, 56.03s**), 52717335749 (**30 passed, 54.11s**), and 52718273591 (**30 passed, 70.11s**). Each run restores three marker payload sizes:
+- Standard CI run 52715531380: **312 passed, 2 skipped, 1 warning in 8.76 seconds**; current expanded standard CI run 52719640933: **321 passed, 2 skipped, 1 warning in 8.20 seconds**.
+- Four live etcd 3.7.5 pilot runs: 52715663898 (**30 passed, 56.03s**), 52717335749 (**30 passed, 54.11s**), 52718273591 (**30 passed, 70.11s**), and 52719521762 (**30 passed, 58.26s**). Each run restores three marker payload sizes:
 
 | Marker payload | Snapshot bytes | RPO trials | RTO trials |
 |---:|---:|---:|---:|
-| 16 KiB | 90,144 | 302 / 304 / 302 ms | 899 / 507 / 1,299 ms |
-| 128 KiB | 262,176 | 307 / 315 / 312 ms | 896 / 620 / 1,395 ms |
-| 512 KiB | 1,073,184 | 315 / 327 / 326 ms | 1,416 / 821 / 827 ms |
+| 16 KiB | 90,144 | 302 / 304 / 302 / 280 ms | 899 / 507 / 1,299 / 459 ms |
+| 128 KiB | 262,176 | 307 / 315 / 312 / 270 ms | 896 / 620 / 1,395 / 653 ms |
+| 512 KiB | 1,073,184 | 315 / 327 / 326 / 274 ms | 1,416 / 821 / 827 / 1,362 ms |
 
 - Each cycle verifies that the pre-snapshot marker is restored byte-for-byte, the post-snapshot marker is absent, the source snapshot is unchanged, and the original source cluster remains readable. A `recovery_measured` audit event records snapshot size, RPO/RTO, marker counts/IDs, and revisions.
-- Three trials per size are still a small same-host CI sample, not statistical guarantees or production SLOs. RTO variation is material, so no scaling curve or target is inferred. Clock skew, writes throughout capture, interrupted operations, off-host recovery and independent failure domains remain open.
+- Four trials per size remain a small same-host CI sample, not statistical guarantees or production SLOs. Observed RPO ranges are 280–304 ms, 270–315 ms and 274–327 ms; observed RTO ranges are 459–1,299 ms, 620–1,395 ms and 821–1,416 ms. RTO variation is material, so no scaling curve or target is inferred. Clock skew, writes throughout capture, interrupted operations, off-host recovery and independent failure domains remain open.
 - Next: increase trial count and snapshot sizes within gateway limits, inject writes throughout snapshot capture, retain raw audit evidence, and evaluate variance before proposing any RPO/RTO target.
 
 ### Automatic audited backup retention — 2026-12-30
@@ -324,8 +324,8 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - `EtcdBackupService` automatically discovers the `BackupGenerationStore` exposed by its adapter (or accepts an explicit retention store) and invokes retention only after `BackupRunCoordinator` has verified the newly published generation and recorded `backup_completed`.
 - If any generation is corrupt, unsafe, or cannot be verified, pruning aborts without deleting any generation. The service records `generation_prune_aborted` and raises a retention-specific service error; the new backup remains published and its `backup_completed` event remains accurate.
 - Unit tests cover audit-before-delete, successful deletion audit, audit-start failure, deletion failure, automatic retention after successive verified backups, and fail-closed behavior when an older generation is corrupt.
-- Standard CI run 52716556165: **317 passed, 2 skipped, 1 warning in 8.54 seconds**; after the additional completion-audit and overlap tests, standard CI run 52718964785 reports **320 passed, 2 skipped, 1 warning in 8.42 seconds**.
-- Live etcd pilot run 52716556216: **30 passed in 56.85 seconds**; the three-size snapshot/restore matrix remains green. A later live pilot run 52717335749 also passed 30 tests in 54.11 seconds.
+- Standard CI run 52716556165: **317 passed, 2 skipped, 1 warning in 8.54 seconds**; after the additional completion-audit and overlap tests, standard CI run 52719640933 reports **321 passed, 2 skipped, 1 warning in 8.20 seconds**.
+- Live etcd pilot run 52716556216: **30 passed in 56.85 seconds**; the three-size snapshot/restore matrix remains green. A later live pilot run 52719521762 also passed 30 tests in 58.26 seconds.
 - Scope: retention is local to the configured backup store and shares its filesystem lock with publication/pruning. Audit is still local JSONL and not tamper-proof or off-host. If deletion succeeds but completion-audit persistence fails, the pre-delete event remains as evidence of an attempted deletion and the service reports retention failure; deletion cannot be rolled back.
 
 
