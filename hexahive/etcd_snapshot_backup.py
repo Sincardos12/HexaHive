@@ -106,9 +106,16 @@ class EtcdSnapshotBackup:
         except OSError as exc:
             raise SnapshotCaptureError("etcd snapshot tool could not be started") from exc
         if result.returncode != 0:
-            # Never include stderr/stdout: tools or wrappers may echo credentials.
+            # Include only bounded, sanitized stderr to aid diagnosis. Never log
+            # stdout, command arguments, or credential material.
+            diagnostic = (result.stderr or "").strip()
+            for secret in env.values():
+                if secret:
+                    diagnostic = diagnostic.replace(secret, "[REDACTED]")
+            diagnostic = diagnostic[:400]
+            suffix = f"; diagnostic={diagnostic}" if diagnostic else ""
             raise SnapshotCaptureError(
-                f"etcd snapshot command failed (exit={result.returncode})"
+                f"etcd snapshot command failed (exit={result.returncode}){suffix}"
             )
         return result.stdout
 
