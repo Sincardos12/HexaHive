@@ -774,7 +774,7 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Unit tests cover credentials, conditional conflicts, publication order, failed snapshot/manifest upload, partial-object cleanup, corrupted read-back, corrupted remote snapshot, corrupted manifest, generation mismatch, local restore and SSE metadata.
 - [x] Add MinIO S3-compatible integration workflow using a pinned GHCR mirror image; the original Docker Hub and Quay references failed to pull during CI.
 - [x] Live MinIO run 52723679987: 1 integration test passed in 0.48 seconds; upload, remote read-back, immutable conflict, restore to new local store, real invalid-credential rejection and unreachable-endpoint failure all passed.
-- [x] Standard CI run 52723610266: 335 passed, 3 skipped, 1 warning in 9.25 seconds.
+- [x] Standard CI run 52723827262: 335 passed, 3 skipped, 1 warning in 7.53 seconds.
 - [~] MinIO runs on the same GitHub Actions host as the test. This proves S3 API compatibility, not independent-host/off-site recovery or a separate failure domain.
 - [~] Conditional create-only writes prevent accidental overwrite, but do not provide WORM protection against a principal allowed to delete and recreate objects. S3 Object Lock/versioning and least-privilege IAM remain unimplemented.
 - [~] Single-request PutObject is deliberately capped at 5 GiB. Multipart conditional publication is not implemented.
