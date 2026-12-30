@@ -813,3 +813,31 @@ authority and destination-side atomic fencing for every protected external write
 - [ ] Execute against external S3 from two distinct hosted runners and record runner identities/run IDs.
 - [ ] Replace synthetic probe payload with real authenticated etcd 3.7.5 snapshot and run EtcdRestoreProcessSupervisor on the second runner.
 - [ ] Measure cross-runner RPO/RTO and verify remote snapshot and manifest remain unchanged.
+
+## Real etcd snapshot + S3 read-back + off-host workflow hardening — 2026-12-30
+
+This checkpoint supersedes the earlier synthetic-payload status in the preceding
+independent-runner section. It does **not** claim independent-host recovery.
+
+- [x] Correct the native etcd snapshot path: `etcdctl snapshot save` uses the native gRPC Snapshot service through a dedicated loopback mTLS Nginx endpoint; the HTTP JSON gateway remains separate.
+- [x] Diagnose the live `PermissionDenied` response: etcd's Maintenance.Snapshot operation requires the root role. Keep normal marker writes under the least-privilege `hexahive` role and use a separate disposable root identity only for snapshot capture.
+- [x] Local authenticated etcd 3.7.5 capture/restore: run `52806201299`, 5 integration tests passed. The run verifies a real snapshot, manifest/SHA-256, restore into a fresh directory, JWT authentication, exact binary marker bytes, process cleanup, and audit lifecycle.
+- [x] Standard CI at the same local-recovery checkpoint: run `52806201700`, 353 passed, 4 skipped, 1 existing Starlette/httpx deprecation warning.
+- [x] Real etcd snapshot through S3-compatible MinIO: the three-member pilot publishes the actual etcd 3.7.5 snapshot, reads it back into a fresh local store, and restores a separate etcd process. Run `52805952258`: 30 passed.
+- [x] Repeat the real etcd + MinIO recovery matrix after adding expired-token and interrupted-download adapter tests. Run `52808520463`: 30 passed.
+- [x] Repeat the MinIO S3 API integration. Run `52808520568`: 1 passed. This separate adapter integration fixture is not itself an etcd snapshot.
+- [x] Latest standard CI after the failure-injection additions: run `52808520509`, 360 passed, 4 skipped, 1 existing Starlette/httpx deprecation warning.
+- [x] Record the 13 failure-injection categories and distinguish mocked/adapter-level injections from live etcd/MinIO checks in `docs/offhost-recovery-failure-injection-matrix.md`.
+- [x] Add deterministic S3 `ExpiredToken` and interrupted-download tests. The interrupted stream is closed, partial downloads are removed, and no local generation is published.
+- [x] Retire the synthetic JSON off-host probe. `hexahive/offhost_probe.py` is now a compatibility alias to the real etcd probe; it cannot produce a synthetic snapshot.
+- [x] Add `hexahive/offhost_etcd_probe.py`: create a temporary authenticated etcd 3.7.5 source with mTLS, capture through `EtcdSnapshotBackup`, publish via `RemoteBackupRepository`, and write only non-secret metadata to the workflow artifact.
+- [x] Add snapshot-boundary evidence: write a binary marker before snapshot, write a second marker after snapshot, and require the second marker to be absent after restore. Record snapshot/source revisions and measured RPO/RTO.
+- [x] Rework `.github/workflows/offhost-recovery-pilot.yml` into separate `publish-backup` and `restore-on-independent-runner` jobs on separate `ubuntu-24.04` hosted runners. Both install checksum-verified etcd 3.7.5 binaries; the restore job fetches the snapshot and manifest only from external S3.
+- [x] Require explicit workflow dispatch confirmation, HTTPS external S3 configuration, and a dedicated CI-only `HEXAHIVE_ETCD_ROOT_PASSWORD` secret. Do not use production credentials.
+- [~] Local real etcd recovery and same-host MinIO publication/read-back are proven. The MinIO service and etcd cluster share one GitHub Actions host; this is not an independent failure-domain recovery result.
+- [~] The independent-runner workflow has **not** been dispatched. No external S3 endpoint, disposable bucket, S3 credentials, or CI-only etcd root-password secret are configured in this session.
+- [ ] Execute the real etcd workflow against an explicitly approved external HTTPS S3 test bucket on two distinct hosted runners; inspect full publish and restore logs and record both runner fingerprints.
+- [ ] Verify on the second runner that the downloaded manifest/snapshot match the published SHA-256, the pre-snapshot marker is present, the post-snapshot marker is absent, JWT authentication succeeds, and etcd process/data cleanup completes.
+- [ ] Record measured cross-runner RPO/RTO and confirm the remote generation remains unchanged after recovery.
+- [ ] Add/verify provider-level S3 Object Lock/versioning, least-privilege IAM, external audit replication, and key rotation before any production recovery claim.
+
