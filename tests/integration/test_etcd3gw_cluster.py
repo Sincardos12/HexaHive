@@ -1304,8 +1304,5 @@ def test_snapshot_can_be_created_verified_and_restored(cluster_config):
         restored_db = f"{restore_dir}/member/snap/db"
         listing = _docker("exec", source_container, "test", "-s", restored_db)
         assert listing == ""
-    finally:
-        _docker(
-            "exec", source_container, "rm", "-rf",
-            snapshot_path, restore_dir,
-        )
+    # The etcd image is distroless and has no rm binary. The entire
+    # container is disposable and removed by the pilot fixture after the module.
