@@ -33,8 +33,8 @@ class SnapshotCredentials:
     password: str
 
     def __post_init__(self) -> None:
-        if not self.username or not self.username.strip() or not self.password:
-            raise ValueError("snapshot credentials must be non-empty")
+        if not self.username or not self.username.strip() or ":" in self.username or not self.password:
+            raise ValueError("snapshot credentials must contain a username without ':' and a non-empty password")
 
 
 class CredentialProvider(Protocol):
@@ -56,7 +56,11 @@ class EtcdSnapshotConfig:
             raise ValueError("snapshot endpoint must use HTTPS")
         if not self.etcd_version.strip() or not self.environment.strip():
             raise ValueError("etcd_version and environment are required")
-        if isinstance(self.command_timeout_seconds, bool) or self.command_timeout_seconds < 1:
+        if (
+            isinstance(self.command_timeout_seconds, bool)
+            or not isinstance(self.command_timeout_seconds, int)
+            or self.command_timeout_seconds < 1
+        ):
             raise ValueError("command_timeout_seconds must be a positive integer")
         for name, path in (("CA", self.ca_file), ("client certificate", self.client_cert_file),
                            ("client key", self.client_key_file)):
@@ -119,8 +123,12 @@ class EtcdSnapshotBackup:
         if not isinstance(credentials, SnapshotCredentials):
             raise SnapshotCaptureError("credential provider returned an invalid credential object")
 
-        env = os.environ.copy()
-        env["ETCDCTL_USER"] = f"{credentials.username}:{credentials.password}"
+        # Pass only the executable search path and the credential etcdctl needs.
+        # Avoid forwarding unrelated CI/service secrets into the child process.
+        env = {
+            "PATH": os.environ.get("PATH", os.defpath),
+            "ETCDCTL_USER": f"{credentials.username}:{credentials.password}",
+        }
         common = [
             f"--endpoints={self.config.endpoint}",
             f"--cacert={self.config.ca_file}",
