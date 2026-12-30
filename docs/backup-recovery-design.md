@@ -177,3 +177,12 @@ The implementation status table is updated as follows:
 | 6 — Audit events and one-shot interval scheduler | Not implemented |
 | 7 — RPO/RTO measurement | Not implemented |
 | 8 — Off-host copy, encryption, key custody, independent failure domains | Not implemented |
+
+
+### Verified-generation retention prototype — 2026-12-30
+
+`BackupGenerationStore.prune_verified_generations()` now applies the configured retention count to completed local generations. It verifies every generation's manifest and snapshot digest before deleting anything, orders generations by UTC creation timestamp and generation ID, and retains the newest configured count. It aborts without pruning if any generation is corrupt, malformed, symlinked, unexpectedly named, or otherwise unsafe. The configured count is always at least one, so the only verified generation is never removed. Pruning is an explicit operation and is not automatically invoked by `publish()`; orchestration will call it only after a new backup is verified.
+
+Tests cover newest-generation retention, preserving the only verified generation, fail-closed behavior on a corrupt generation or symlink entry, and directory/manifest ID mismatch. Standard CI passed **233 tests, 2 skipped, 1 warning in 9.24 seconds** (run 52694720700).
+
+This remains local Linux filesystem retention. It does not yet coordinate with an active restore operation, write audit events for deletion, or apply object-store lifecycle/remote replication policies. The eventual restore runner must hold the same store lock or an explicit per-generation lease while a generation is in use.
