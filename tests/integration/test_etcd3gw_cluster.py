@@ -37,6 +37,7 @@ from hexahive.backup_runner import BackupRunCoordinator
 from hexahive.backup_schedule import BackupSchedule
 from hexahive.backup_service import EtcdBackupService
 from hexahive.backup_restore import EtcdSnapshotRestore, SnapshotRestoreConfig
+from hexahive.restore_supervisor import EtcdRestoreProcessSupervisor, RestoreProcessConfig
 
 requests = pytest.importorskip("requests", reason="install requirements-etcd-pilot.txt for live etcd tests")
 etcd_auth = pytest.importorskip("hexahive.etcd_auth", reason="install requirements-etcd-pilot.txt for live etcd tests")
