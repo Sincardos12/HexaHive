@@ -119,3 +119,17 @@ def test_metadata_validation_rejects_unsafe_or_malformed_fields(tmp_path, change
 
     with pytest.raises(offhost_probe.OffhostProbeError):
         offhost_probe._read_metadata(path)
+
+
+
+def test_s3_repository_rejects_plain_http_endpoint_before_client_creation(monkeypatch, tmp_path):
+    monkeypatch.setenv("HEXAHIVE_S3_ENDPOINT", "http://objects.example.invalid")
+    monkeypatch.setenv("HEXAHIVE_S3_BUCKET", "hexahive-test-bucket")
+    monkeypatch.setenv("HEXAHIVE_S3_ACCESS_KEY", "access")
+    monkeypatch.setenv("HEXAHIVE_S3_SECRET_KEY", "secret")
+
+    with pytest.raises(offhost_probe.OffhostProbeError, match="HTTPS"):
+        offhost_probe._repository(
+            prefix="hexahive-tests/run-1",
+            audit=BackupAuditLog(tmp_path / "audit.jsonl"),
+        )
