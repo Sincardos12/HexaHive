@@ -156,5 +156,13 @@ export ETCD_PILOT_NODE_PORTS="12379,12389,12399"
 export ETCD_PILOT_CONTAINERS="${NODES[0]},${NODES[1]},${NODES[2]}"
 export ETCD_PILOT_NETWORK="$NETWORK"
 
+# Reuse the exact etcd 3.7.5 client tools from the pilot image on the host,
+# so the Python adapter is exercised with real binaries and the live mTLS/JWT endpoint.
+docker cp "${NODES[0]}:/usr/local/bin/etcdctl" "$CERT_DIR/etcdctl"
+docker cp "${NODES[0]}:/usr/local/bin/etcdutl" "$CERT_DIR/etcdutl"
+chmod 700 "$CERT_DIR/etcdctl" "$CERT_DIR/etcdutl"
+export ETCD_PILOT_ETCDCTL="$CERT_DIR/etcdctl"
+export ETCD_PILOT_ETCDUTL="$CERT_DIR/etcdutl"
+
 cd "$ROOT_DIR"
 pytest -q tests/integration/test_etcd3gw_compatibility.py tests/integration/test_etcd3gw_cluster.py
