@@ -26,6 +26,7 @@ cloud provider or a second runner has been exercised.
 ## Verified execution evidence
 
 - Standard CI run `52808520509`, commit `7618b2bbcad5a4aaf881d74fe3c63f575f025583`: **360 passed, 4 skipped, 1 warning**.
+- Latest standard CI run `52810088226`, commit `57e062707e4179ec481c81832d64c206843675d1`: **363 passed, 4 skipped, 1 warning**; includes explicit tests that the post-snapshot marker must be absent on restore.
 - Disposable MinIO API integration run `52808520568`, same commit: **1 passed**.
 - Three-member etcd 3.7.5 + MinIO recovery run `52808520463`, same commit: **30 passed**. It captured real etcd snapshots, uploaded and read them back through MinIO, restored them, and emitted recovery metrics for three payload sizes.
 - Local authenticated etcd snapshot/restore pilot run `52806201299`: **5 passed**.
