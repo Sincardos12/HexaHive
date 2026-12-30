@@ -53,18 +53,21 @@ openssl pkey -in "$CERT_DIR/auth-private.pem" -pubout \
 
 for index in 0 1 2; do
   case "$index" in
-    0) client_port=12379; peer_port=12380 ;;
-    1) client_port=12389; peer_port=12390 ;;
-    2) client_port=12399; peer_port=12400 ;;
+    0) client_port=12379; peer_port=12380; tls_client_port=12381 ;;
+    1) client_port=12389; peer_port=12390; tls_client_port=12391 ;;
+    2) client_port=12399; peer_port=12400; tls_client_port=12401 ;;
   esac
   docker run -d --name "${NODES[$index]}" --network "$NETWORK" --add-host="etcd0:172.29.240.10" --add-host="etcd1:172.29.240.11" --add-host="etcd2:172.29.240.12" --ip "172.29.240.$((10 + index))" \
     -p "127.0.0.1:$client_port:2379" \
+    -p "127.0.0.1:$tls_client_port:2381" \
     -v "$CERT_DIR:/certs:ro" "$ETCD_IMAGE" \
     etcd \
     --name="etcd$index" \
     --data-dir="/tmp/etcd-data-$index" \
-    --listen-client-urls="http://0.0.0.0:2379" \
-    --advertise-client-urls="http://etcd$index:2379" \
+    --listen-client-urls="http://0.0.0.0:2379,https://0.0.0.0:2381" \
+    --advertise-client-urls="http://etcd$index:2379,https://etcd$index:2381" \
+    --cert-file=/certs/server.crt --key-file=/certs/server.key \
+    --trusted-ca-file=/certs/ca.crt --client-cert-auth=true \
     --listen-peer-urls="https://0.0.0.0:2380" \
     --initial-advertise-peer-urls="https://etcd$index:2380" \
     --initial-cluster="$INITIAL_CLUSTER" \
@@ -145,6 +148,7 @@ etcdctl_pilot user grant-role hexahive hexahive
 etcdctl_pilot auth enable
 
 export ETCD_PILOT_ENDPOINT="$ETCD_ENDPOINT"
+export ETCD_PILOT_SNAPSHOT_ENDPOINT="https://127.0.0.1:12381"
 export ETCD_PILOT_CA="$CERT_DIR/ca.crt"
 export ETCD_PILOT_CLIENT_CERT="$CERT_DIR/client.crt"
 export ETCD_PILOT_CLIENT_KEY="$CERT_DIR/client.key"
