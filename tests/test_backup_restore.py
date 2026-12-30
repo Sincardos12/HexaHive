@@ -51,7 +51,7 @@ def test_restore_verifies_generation_and_invokes_etcdutl_in_new_directory(tmp_pa
     def runner(command, **kwargs):
         captured["command"] = command
         captured["kwargs"] = kwargs
-        data_dir = Path(command[3].split("=", 1)[1])
+        data_dir = Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--data-dir=")))
         (data_dir / "member").mkdir()
         return subprocess.CompletedProcess(command, 0, "", "")
 
@@ -152,9 +152,12 @@ def test_restore_cleans_up_after_timeout_and_missing_executable(tmp_path):
     assert not destination.exists()
 
 
-def test_restore_rejects_invalid_cluster_and_config():
+def test_restore_rejects_invalid_cluster_and_config(tmp_path):
     with pytest.raises(ValueError, match="loopback"):
         SnapshotRestoreConfig(peer_url="http://0.0.0.0:2380")
-    restore = EtcdSnapshotRestore()
+    generation = publish_generation(tmp_path)
+    destination = tmp_path / "restore-invalid-cluster"
+    restore = EtcdSnapshotRestore(runner=lambda *args, **kwargs: pytest.fail("must not run"))
     with pytest.raises(SnapshotRestoreError, match="initial_cluster"):
-        restore.restore("/missing", "/tmp/restore-x", initial_cluster=",")
+        restore.restore(generation, destination, initial_cluster=",")
+    assert not destination.exists()
