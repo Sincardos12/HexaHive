@@ -341,3 +341,31 @@ def test_retention_reports_deletion_failure_without_claiming_success(tmp_path, m
     ]
     assert events[-1]["error_code"] == "OSError"
     assert len(list(store.generations_dir.iterdir())) == 2
+
+
+
+def test_retention_surfaces_completion_audit_failure_after_irreversible_delete(tmp_path):
+    source = tmp_path / "source.db"
+    source.write_bytes(PAYLOAD)
+    store = make_store(tmp_path, retention_generations=1)
+    for index in range(2):
+        store.publish(
+            source,
+            make_manifest(
+                generation_id=f"generation-{index}",
+                created_at=f"2026-12-30T06:1{index}:00Z",
+            ),
+        )
+    attempted = []
+    class CompletionAuditFailure:
+        def record(self, event_type, **kwargs):
+            attempted.append(event_type)
+            if event_type == "generation_pruned":
+                raise BackupAuditError("completion audit unavailable")
+
+    with pytest.raises(BackupStoreError, match="completion audit failed"):
+        store.prune_verified_generations(
+            audit=CompletionAuditFailure(), operation_id="retention-audit-completion-fail"
+        )
+    assert attempted == ["generation_prune_started", "generation_pruned"]
+    assert {path.name for path in store.generations_dir.iterdir()} == {"generation-1"}
