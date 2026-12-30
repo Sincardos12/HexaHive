@@ -168,4 +168,4 @@ export ETCD_PILOT_ETCDCTL="$CERT_DIR/etcdctl"
 export ETCD_PILOT_ETCDUTL="$CERT_DIR/etcdutl"
 
 cd "$ROOT_DIR"
-pytest -q tests/integration/test_etcd3gw_compatibility.py tests/integration/test_etcd3gw_cluster.py
+pytest -q -s tests/integration/test_etcd3gw_compatibility.py tests/integration/test_etcd3gw_cluster.py
