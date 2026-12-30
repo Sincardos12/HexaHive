@@ -712,8 +712,8 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Live etcd 3.7.5 pilot run 52712829909: 28 passed in 52.91 seconds; actual restored process/container started, authenticated marker bytes read back, stopped and waited, container removed, and temporary restore directory cleaned.
 - [x] The live pilot verifies `restore_started`/`restore_completed` audit order, generation/revision/digest/elapsed metadata, unchanged source snapshot bytes, and continued source-cluster readability.
 - [~] Failure-injection cases for invalid/expired credentials, endpoint/marker failures, process launch/crash, terminate/kill/wait, cleanup and audit failures still use fake process/probe adapters; the live pilot currently verifies the successful path.
-- [~] Concurrency exclusion is currently per supervisor instance only; cross-process/cross-instance restore locking and backup snapshot-capture coordination are not implemented.
-- [ ] Add real-process failure injection for wrong/expired credentials, unavailable endpoint, missing/wrong marker, unexpected process exit, completion-audit failure, and backup/restore overlap.
+- [x] Add optional `coordination_lock_path` shared with `BackupRunCoordinator`; same-host backup and restore invocations now exclude one another for the full operation.
+- [~] Real-process failure injection for wrong/expired credentials, unavailable endpoint, missing/wrong marker, unexpected process exit and completion-audit failure remains open; current negative-path tests use fake process/probe adapters.
 - [ ] Measure RPO/RTO from timestamped transaction markers and successful byte-exact read-back.
 - [ ] Add repeatable restore tests across snapshot sizes and interrupted backup/restore process tests.
 - [ ] Integrate retention only after successful supervised verification; audit every prune decision/deletion.
@@ -727,14 +727,14 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Enforce snapshot revision boundary: every source marker at/below the snapshot revision must be present in restored evidence; newer markers must be absent.
 - [x] Add `recovery_measured` audit event with RPO/RTO milliseconds, marker counts/IDs, snapshot revision and source/restored revisions.
 - [x] Extend live etcd 3.7.5 pilot with pre-snapshot and post-snapshot transaction markers; authenticate and compare restored marker bytes; prove post-snapshot marker is absent.
-- [x] Standard CI run 52715531380: 312 passed, 2 skipped, 1 warning in 8.76 seconds.
-- [x] Live etcd 3.7.5 pilot run 52715663898: 30 passed in 56.03 seconds; three snapshot-size cycles measured:
-- [x] 16 KiB marker payload: 90,144 snapshot bytes, RPO 302 ms, RTO 899 ms.
-- [x] 128 KiB marker payload: 262,176 snapshot bytes, RPO 307 ms, RTO 896 ms.
-- [x] 512 KiB marker payload: 1,073,184 snapshot bytes, RPO 315 ms, RTO 1,416 ms.
+- [x] Standard CI run 52715531380: 312 passed, 2 skipped, 1 warning in 8.76 seconds; later expanded to 320 passed, 2 skipped, 1 warning in 8.16 seconds (run 52717538234).
+- [x] Live etcd 3.7.5 pilot run 52715663898: 30 passed in 56.03 seconds; second trial 52717335749: 30 passed in 54.11 seconds.
+- [x] 16 KiB marker payload, 90,144 snapshot bytes: RPO 302/304 ms; RTO 899/507 ms across two trials.
+- [x] 128 KiB marker payload, 262,176 snapshot bytes: RPO 307/315 ms; RTO 896/620 ms across two trials.
+- [x] 512 KiB marker payload, 1,073,184 snapshot bytes: RPO 315/327 ms; RTO 1,416/821 ms across two trials.
 - [x] Each cycle verifies byte-exact restored marker, absence of the post-snapshot marker, audit record, unchanged source snapshot and continued source-cluster readability.
-- [~] One observation per size on one CI host; these are not statistical trials or production guarantees.
-- [ ] Repeat each size multiple times, add larger snapshots within the tested gateway limits, and record variance.
+- [~] Two observations per size on one CI host; these are not statistical trials sufficient for production guarantees.
+- [ ] Add more trials and larger snapshots within the tested gateway limits; record variance.
 - [ ] Exercise writes during snapshot capture, clock skew and delayed marker acknowledgements.
 - [ ] Add failure injection for interrupted snapshot/restore, endpoint outages, and post-restore marker mismatches.
 - [ ] Add cross-instance backup/restore coordination and off-host independent recovery before considering production objectives.
@@ -746,9 +746,17 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Audit each deletion with `generation_prune_started` before removal and `generation_pruned` after removal/fsync.
 - [x] Audit deletion errors as `generation_prune_failed`; audit fail-closed retention aborts as `generation_prune_aborted`.
 - [x] Unit tests prove successful pruning, audit-start failure prevents deletion, deletion failure does not claim success, automatic retention after successive backups, and corrupt generations block all pruning.
-- [x] Standard CI run 52716556165: 317 passed, 2 skipped, 1 warning in 8.54 seconds.
-- [x] Live etcd pilot run 52716556216: 30 passed in 56.85 seconds; three-size restore matrix remains successful.
+- [x] Standard CI run 52717538234: 320 passed, 2 skipped, 1 warning in 8.16 seconds.
+- [x] Live etcd pilot run 52717335749: 30 passed in 54.11 seconds; three-size restore matrix remains successful.
 - [~] Retention is local to one configured filesystem store. Audit remains local JSONL and is not tamper-proof/off-host.
-- [ ] Test overlapping backup and restore activity against shared store locks and in-progress restore references.
+- [x] Test same-host backup/restore overlap in both directions using the shared `BackupRunCoordinator.lock_path`.
+- [~] Direct snapshot-adapter calls that bypass `BackupRunCoordinator` are not coordinated; multi-host coordination remains open.
 - [ ] Test crash interruption between prune-start audit, deletion, directory fsync, and completion audit.
 - [ ] Implement and validate off-host copies, independent recovery environments, secret isolation and key custody.
+
+### Shared backup/restore exclusion lock — 2026-12-30
+
+- [x] Add optional `RestoreProcessConfig.coordination_lock_path` and acquire the same OS file lock used by `BackupRunCoordinator` for the full restore lifecycle.
+- [x] Prove backup calls are skipped/audited when restore owns the lock and restore fails closed before creating data when backup owns it.
+- [x] Standard CI run 52717335742: 319 passed, 2 skipped, 1 warning in 8.62 seconds; current expanded suite 52717538234: 320 passed, 2 skipped, 1 warning in 8.16 seconds.
+- [~] Same-host filesystem lock only; every caller must use the same path. Not a distributed lock for independent hosts or regions.
