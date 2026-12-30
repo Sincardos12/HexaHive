@@ -497,3 +497,16 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Standard CI: 189 passed, 2 skipped.
 - [~] This remains a same-cluster etcd integration proof; destination data is not on independent production storage hosts.
 - [ ] Repeat concurrent destination takeover under independent-host network partitions and storage outages.
+
+
+### Stopped follower catch-up after restart checkpoint — 2026-12-30
+
+- [x] Stop one etcd follower while the other two members retain quorum.
+- [x] Commit five distinct writes while the follower is stopped.
+- [x] Restart the follower and verify all three members converge on one leader.
+- [x] Read every committed value directly from the restarted follower endpoint.
+- [x] Live etcd v3.7.5 pilot: 25 integration tests passed in 49.39 seconds.
+- [x] Standard CI: 189 passed, 2 skipped, 1 warning.
+- [~] This is a same-host three-container recovery test; it does not establish independent-host or cross-region recovery.
+- [ ] Add disk corruption, backup/restore, retention and compaction recovery tests.
+- [ ] Repeat catch-up with independent destination storage and network infrastructure.
