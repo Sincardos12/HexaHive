@@ -65,6 +65,7 @@ def _etcdctl(*args: str, user: str | None = None) -> bytes:
 
 def test_real_etcd_snapshot_restore_round_trip(tmp_path: Path) -> None:
     endpoint = _required("ETCD_PILOT_ENDPOINT")
+    grpc_endpoint = _required("ETCD_PILOT_GRPC_ENDPOINT")
     ca = Path(_required("ETCD_PILOT_CA"))
     cert = Path(_required("ETCD_PILOT_CLIENT_CERT"))
     key = Path(_required("ETCD_PILOT_CLIENT_KEY"))
@@ -110,7 +111,7 @@ def test_real_etcd_snapshot_restore_round_trip(tmp_path: Path) -> None:
     source_store = BackupGenerationStore(tmp_path / "source-store", policy)
     backup = EtcdSnapshotBackup(
         EtcdSnapshotConfig(
-            endpoint=endpoint, ca_file=ca, client_cert_file=cert, client_key_file=key,
+            endpoint=grpc_endpoint, ca_file=ca, client_cert_file=cert, client_key_file=key,
             etcd_version="3.7.5", environment="local-integration",
         ),
         lambda: SnapshotCredentials(username, password),
