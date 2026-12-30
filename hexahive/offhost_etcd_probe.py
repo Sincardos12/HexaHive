@@ -616,12 +616,38 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
     if [event["event_type"] for event in restore_events] != ["restore_started", "restore_completed"]:
         raise OffhostEtcdProbeError("local etcd restore audit lifecycle is incomplete")
     remote_events = remote_audit.read_events()
-    if [event["event_type"] for event in remote_events] != ["restore_started", "restore_completed"]:
-        raise OffhostEtcdProbeError("remote S3 restore audit lifecycle is incomplete")
+    if [event["event_type"] for event in remote_events] != [
+        "restore_started", "restore_completed", "restore_started", "restore_completed"
+    ]:
+        raise OffhostEtcdProbeError("remote S3 restore/read-back audit lifecycle is incomplete")
     if restored_manifest.generation_id != manifest.generation_id:
         raise OffhostEtcdProbeError("restored etcd manifest generation changed")
     if restored_verification.sha256 != verification.sha256:
         raise OffhostEtcdProbeError("restored etcd snapshot digest changed")
+
+    post_recovery_store = BackupGenerationStore(
+        work_dir / "post-recovery-verification-store",
+        BackupPolicy(
+            interval_seconds=60,
+            retention_generations=2,
+            max_snapshot_bytes=5 * 1024 * 1024 * 1024,
+        ),
+    )
+    post_recovery_generation = repository.restore_generation(
+        metadata["generation_id"], post_recovery_store
+    )
+    post_recovery_manifest, post_recovery_verification = verify_generation(
+        post_recovery_generation, max_snapshot_bytes=5 * 1024 * 1024 * 1024
+    )
+    post_recovery_manifest_sha = hashlib.sha256(
+        (post_recovery_generation / "manifest.json").read_bytes()
+    ).hexdigest()
+    if (
+        post_recovery_manifest_sha != metadata["manifest_sha256"]
+        or post_recovery_manifest.to_json() != manifest.to_json()
+        or post_recovery_verification.sha256 != verification.sha256
+    ):
+        raise OffhostEtcdProbeError("remote S3 generation changed during restore")
 
     return {
         "generation_id": manifest.generation_id,
@@ -638,6 +664,7 @@ def restore_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
         "marker_bytes_verified": True,
         "restore_process_stopped": True,
         "restored_data_directory_cleaned": True,
+        "remote_generation_unchanged": True,
         "backup_runner_fingerprint": backup_fingerprint,
         "recovery_runner_fingerprint": restore_fingerprint,
     }
