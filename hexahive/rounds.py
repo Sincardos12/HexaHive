@@ -42,10 +42,11 @@ class VoteRound:
     registry: ValidatorRegistry
     _votes: dict[str, dict[str, Any]] = field(default_factory=dict)
     _equivocated: set[str] = field(default_factory=set)
+    _transaction_binding: tuple[str, str, str] | None = None
 
     def submit(self, vote: dict[str, Any]) -> str:
         """Store one verified vote. Exact retry is idempotent; conflicting retry is equivocation."""
-        identity = verify_vote(
+        verify_vote(
             vote, self.registry, expected_network_id=self.policy.network_id
         )
         key_id = vote["validator_key_id"]
@@ -54,9 +55,19 @@ class VoteRound:
         if vote["round_id"] != self.policy.round_id:
             raise VoteError("Vote belongs to a different round")
 
+        binding = (
+            vote["transaction_id"],
+            vote["payload_hash"],
+            vote["state_version"],
+        )
+        if self._transaction_binding is not None and binding != self._transaction_binding:
+            raise VoteError("Vote conflicts with the transaction binding for this round")
+
         previous = self._votes.get(key_id)
         if previous is None:
             self._votes[key_id] = dict(vote)
+            if self._transaction_binding is None:
+                self._transaction_binding = binding
             return "RECORDED"
         if previous == vote:
             return "DUPLICATE"

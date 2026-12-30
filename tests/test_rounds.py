@@ -11,10 +11,11 @@ def member(registry, number):
     return private, key_id
 
 
-def vote(private, key_id, decision="ACCEPT", round_id="round-1"):
-    return sign_vote(private, network_id="testnet", transaction_id="tx-1",
-        payload_hash="a" * 64, round_id=round_id, validator_key_id=key_id,
-        decision=decision, reason_codes=[], state_version="state-1", issued_at=100)
+def vote(private, key_id, decision="ACCEPT", round_id="round-1",
+         transaction_id="tx-1", payload_hash="a" * 64, state_version="state-1"):
+    return sign_vote(private, network_id="testnet", transaction_id=transaction_id,
+        payload_hash=payload_hash, round_id=round_id, validator_key_id=key_id,
+        decision=decision, reason_codes=[], state_version=state_version, issued_at=100)
 
 
 def test_quorum_accept_is_not_finality():
@@ -49,6 +50,40 @@ def test_conflicting_vote_is_equivocation_and_excluded():
     assert result.status == "CONFLICT"
     assert result.accepted == result.rejected == 0
     assert result.equivocated == (key,)
+
+
+def test_round_rejects_votes_for_a_different_transaction_binding():
+    registry = ValidatorRegistry()
+    members = [member(registry, i) for i in range(2)]
+    round_ = VoteRound(
+        RoundPolicy("testnet", "round-1", frozenset(k for _, k in members), 2),
+        registry,
+    )
+    assert round_.submit(vote(*members[0])) == "RECORDED"
+    with pytest.raises(VoteError, match="transaction binding"):
+        round_.submit(vote(*members[1], transaction_id="tx-other"))
+    result = round_.result()
+    assert result.status == "PENDING"
+    assert result.accepted == 1
+    assert result.missing == 1
+
+
+@pytest.mark.parametrize("field,value", [
+    ("transaction_id", "tx-other"),
+    ("payload_hash", "b" * 64),
+    ("state_version", "state-other"),
+])
+def test_round_binds_all_votes_to_transaction_payload_and_state(field, value):
+    registry = ValidatorRegistry()
+    members = [member(registry, i) for i in range(2)]
+    round_ = VoteRound(
+        RoundPolicy("testnet", "round-1", frozenset(k for _, k in members), 2),
+        registry,
+    )
+    assert round_.submit(vote(*members[0])) == "RECORDED"
+    kwargs = {field: value}
+    with pytest.raises(VoteError, match="transaction binding"):
+        round_.submit(vote(*members[1], **kwargs))
 
 
 def test_non_member_is_rejected():
