@@ -1348,22 +1348,21 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
     class DockerContainerProcess:
         def __init__(self, name):
             self.name = name
-            self.removed = False
+            self.exit_code = None
+            self.diagnostic = ""
 
         def poll(self):
             result = subprocess.run(
-                ["docker", "inspect", "--format={{.State.Running}}", self.name],
+                ["docker", "inspect", "--format={{.State.Running}} {{.State.ExitCode}}", self.name],
                 capture_output=True, text=True, timeout=5,
             )
-            if result.returncode != 0 or result.stdout.strip().lower() != "true":
-                if not self.removed:
-                    subprocess.run(
-                        ["docker", "rm", "-f", self.name],
-                        check=False, capture_output=True, text=True, timeout=5,
-                    )
-                    self.removed = True
-                return 0
-            return None
+            if result.returncode != 0:
+                return self.exit_code if self.exit_code is not None else 0
+            running, code = result.stdout.strip().split(maxsplit=1)
+            if running.lower() == "true":
+                return None
+            self.exit_code = int(code)
+            return self.exit_code
 
         def terminate(self):
             result = subprocess.run(
@@ -1385,7 +1384,16 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 if self.poll() is not None:
-                    return 0
+                    logs = subprocess.run(
+                        ["docker", "logs", self.name],
+                        check=False, capture_output=True, text=True, timeout=5,
+                    )
+                    self.diagnostic = (logs.stdout + logs.stderr)[-4000:]
+                    subprocess.run(
+                        ["docker", "rm", "-f", self.name],
+                        check=False, capture_output=True, text=True, timeout=5,
+                    )
+                    return self.exit_code or 0
                 time.sleep(0.1)
             raise subprocess.TimeoutExpired("docker-managed-etcd", timeout)
 
