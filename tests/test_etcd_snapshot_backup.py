@@ -105,7 +105,11 @@ def test_invalid_snapshot_status_is_rejected(tmp_path):
         if command[0] == "etcdctl":
             Path(command[-1]).write_bytes(b"snapshot")
             return subprocess.CompletedProcess(command, 0, "", "")
-        return subprocess.CompletedProcess(command, 0, '{"revision": "bad"}', "")
+        return subprocess.CompletedProcess(
+            command, 0,
+            json.dumps({"revision": "bad", "totalKey": 1, "totalSize": 8}),
+            "",
+        )
 
     adapter, store = setup_backup(tmp_path, runner)
     with pytest.raises(SnapshotCaptureError, match="invalid revision"):
