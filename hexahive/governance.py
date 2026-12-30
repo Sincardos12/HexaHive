@@ -484,7 +484,7 @@ class GovernanceAuthority:
                 )
             """)
             legacy_transition_votes = conn.execute("""
-                SELECT p.proposal_id,p.payload_json,p.expires_at,a.approver_key_id,r.accepted_at
+                SELECT p.proposal_id,p.proposal_json,p.expires_at,a.approver_key_id,r.accepted_at
                 FROM governance_proposals p
                 JOIN governance_approvals a ON a.proposal_id=p.proposal_id
                 JOIN governance_approval_receipts r
@@ -492,7 +492,8 @@ class GovernanceAuthority:
                 WHERE p.action='GOVERNANCE_POLICY_TRANSITION'
             """).fetchall()
             for legacy_vote in legacy_transition_votes:
-                payload = json.loads(legacy_vote["payload_json"])
+                proposal_data = json.loads(legacy_vote["proposal_json"])
+                payload = proposal_data.get("payload", {})
                 scope = payload.get("previous_policy_hash")
                 identity = registry.resolve(
                     legacy_vote["approver_key_id"], at_time=legacy_vote["accepted_at"]
@@ -501,18 +502,34 @@ class GovernanceAuthority:
                     isinstance(scope, str) and len(scope) == 64
                     and identity is not None and identity.active
                 ):
-                    try:
-                        conn.execute(
-                            "INSERT INTO governance_approval_locks VALUES(?,?,?,?,?)",
-                            (
-                                scope, identity.validator_id, legacy_vote["proposal_id"],
-                                legacy_vote["accepted_at"], legacy_vote["expires_at"],
-                            ),
-                        )
-                    except sqlite3.IntegrityError as exc:
+                    existing_lock = conn.execute(
+                        """
+                        SELECT proposal_id FROM governance_approval_locks
+                        WHERE policy_hash=? AND validator_id=? AND proposal_id=?
+                        """,
+                        (scope, identity.validator_id, legacy_vote["proposal_id"]),
+                    ).fetchone()
+                    if existing_lock is not None:
+                        continue
+                    conflicting_lock = conn.execute("""
+                        SELECT l.proposal_id
+                        FROM governance_approval_locks l
+                        JOIN governance_proposals p ON p.proposal_id=l.proposal_id
+                        WHERE l.policy_hash=? AND l.validator_id=?
+                          AND p.status IN ('OPEN','CERTIFIED') AND p.expires_at>?
+                        LIMIT 1
+                    """, (scope, identity.validator_id, legacy_vote["accepted_at"])).fetchone()
+                    if conflicting_lock is not None:
                         raise GovernanceError(
                             "legacy governance approvals contain conflicting policy-transition votes"
-                        ) from exc
+                        )
+                    conn.execute(
+                        "INSERT INTO governance_approval_locks VALUES(?,?,?,?,?)",
+                        (
+                            scope, identity.validator_id, legacy_vote["proposal_id"],
+                            legacy_vote["accepted_at"], legacy_vote["expires_at"],
+                        ),
+                    )
             conn.execute("""
                 CREATE TRIGGER IF NOT EXISTS governance_approval_locks_no_update
                 BEFORE UPDATE ON governance_approval_locks
@@ -843,6 +860,8 @@ class GovernanceAuthority:
             raise GovernanceError("now must be a non-negative UTC Unix millisecond timestamp")
         with sqlite3.connect(self.database_path) as conn:
             proposal, payload_hash, status = self._load_proposal(conn, proposal_id)
+            if status == "REJECTED":
+                raise GovernanceError("a recorded rejection vetoes certification")
             if status != "OPEN" or timestamp >= proposal.expires_at:
                 raise GovernanceError("proposal is not open or has expired")
             rows = conn.execute(
