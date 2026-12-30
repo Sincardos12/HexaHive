@@ -762,7 +762,7 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Current standard CI run 52718273482: 320 passed, 2 skipped, 1 warning in 7.57 seconds.
 - [~] Same-host filesystem lock only; every caller must use the same path. Not a distributed lock for independent hosts or regions.
 
-## S3-compatible off-host backup prototype — 2026-12-30
+## S3-compatible remote object-storage prototype — 2026-12-30
 
 - [x] Add provider-neutral `ObjectStore` protocol and S3-compatible `S3ObjectStore` adapter in `hexahive/object_storage.py`.
 - [x] Inject SDK credentials through a provider callable; reject unknown credential fields and keep credentials out of manifests, metadata and audit events.
