@@ -104,3 +104,16 @@ On upgrade, missing receipts are recovered from matching append-only approval
 audit events where possible. If no trustworthy acceptance evidence exists, the
 legacy approval cannot be used to form a certificate. This is local SQLite
 evidence and not an independent trusted timestamping service.
+
+
+## Membership command and fencing bypass controls
+
+In governance-required mode, direct `mark_ready` and direct `commit` calls
+are rejected. READY can only be reached through the configured trusted
+destination barrier. A final membership commit must pass through the pinned
+fenced dispatcher, which must read back the exact appended command, or through
+projection of an event read back from the trusted command journal. The
+projection consumer pins its journal source and rejects caller-supplied event
+objects that do not exactly match the journal record. These controls keep
+certificate approval, fencing readiness, and journal ordering as separate
+checks; they do not imply that the SQLite command journal is distributed.

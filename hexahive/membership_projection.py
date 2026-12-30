@@ -28,6 +28,7 @@ class MembershipProjectionConsumer:
         if ledger.group_id != group_id:
             raise ValueError("consumer group must match membership ledger")
         self.ledger = ledger
+        self.ledger.set_command_source(command_store)
         self.consumer = CommandConsumer(
             command_store, consumer_id, self._handle,
             group_id=group_id, batch_size=batch_size,

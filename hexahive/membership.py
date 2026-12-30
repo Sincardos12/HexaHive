@@ -49,6 +49,9 @@ class MembershipLedger:
         self.group_id = group_id
         self._governance_authority = governance_authority
         self._governance_required = governance_required
+        self._command_source: object | None = None
+        self._trusted_barrier: object | None = None
+        self._trusted_dispatcher: object | None = None
         Path(database_path).parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn:
             conn.executescript("""
@@ -97,6 +100,36 @@ class MembershipLedger:
             raise TypeError("authority must verify governance certificates")
         self._governance_authority = authority
         self._governance_required = True
+
+    def set_dispatcher(self, dispatcher: object) -> None:
+        """Pin the fenced dispatcher allowed to append governance-protected commits."""
+        if not callable(getattr(dispatcher, "dispatch", None)) or not callable(
+            getattr(dispatcher, "read_commands", None)
+        ):
+            raise TypeError("dispatcher must expose dispatch and read_commands")
+        if self._trusted_dispatcher is not None and self._trusted_dispatcher is not dispatcher:
+            raise MembershipError("a different fenced dispatcher is already configured")
+        self._trusted_dispatcher = dispatcher
+
+    def set_fencing_barrier(self, barrier: object) -> None:
+        """Pin the destination barrier instance trusted by governance-required operations."""
+        if not callable(getattr(barrier, "status", None)) or not callable(
+            getattr(barrier, "is_ready", None)
+        ):
+            raise TypeError("barrier must expose status(epoch) and is_ready(leader)")
+        if self._trusted_barrier is not None and self._trusted_barrier is not barrier:
+            raise MembershipError("a different fencing barrier is already configured")
+        self._trusted_barrier = barrier
+
+    def set_command_source(self, command_source: object) -> None:
+        """Bind the trusted fenced journal used to verify projection events."""
+        if not callable(getattr(command_source, "commands", None)) and not callable(
+            getattr(command_source, "read_commands", None)
+        ):
+            raise TypeError("command_source must expose commands or read_commands")
+        if self._command_source is not None and self._command_source is not command_source:
+            raise MembershipError("a different command source is already configured")
+        self._command_source = command_source
 
     def _authorize_governance(
         self, action: str, payload: dict[str, Any],
@@ -247,6 +280,13 @@ class MembershipLedger:
         return self.get_revision(revision)
 
     def mark_ready(self, revision_id: str, *, installed_fencing_destinations: Iterable[str]) -> dict[str, object]:
+        if self._governance_required:
+            raise MembershipError("direct READY transitions are disabled; use mark_ready_from_barrier")
+        return self._mark_ready(
+            revision_id, installed_fencing_destinations=installed_fencing_destinations
+        )
+
+    def _mark_ready(self, revision_id: str, *, installed_fencing_destinations: Iterable[str]) -> dict[str, object]:
         installed = self._ids(installed_fencing_destinations, "installed_fencing_destinations")
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -294,6 +334,8 @@ class MembershipLedger:
             getattr(barrier, "is_ready", None)
         ):
             raise ValueError("barrier must expose status(epoch) and is_ready(leader)")
+        if self._governance_required and barrier is not self._trusted_barrier:
+            raise MembershipError("barrier is not the trusted configured destination barrier")
         revision = self.get_revision_by_id(revision_id)
         if revision["coordinator_epoch"] != leader.epoch:
             raise MembershipError("leader epoch does not match membership revision")
@@ -312,7 +354,7 @@ class MembershipLedger:
         installed = tuple(sorted(
             item["id"] for item in status["destinations"] if item.get("status") == "INSTALLED"
         ))
-        return self.mark_ready(revision_id, installed_fencing_destinations=installed)
+        return self._mark_ready(revision_id, installed_fencing_destinations=installed)
 
     def get_revision_by_id(self, revision_id: str) -> dict[str, object]:
         with closing(self._connect()) as conn:
@@ -343,6 +385,10 @@ class MembershipLedger:
             raise MembershipError("leader must be a LeaderRecord")
         if getattr(dispatcher, "group_id", None) != self.group_id:
             raise MembershipError("dispatcher group does not match membership ledger")
+        if self._governance_required and barrier is not self._trusted_barrier:
+            raise MembershipError("commit requires the trusted configured destination barrier")
+        if self._governance_required and dispatcher is not self._trusted_dispatcher:
+            raise MembershipError("commit requires the trusted configured fenced dispatcher")
         dispatch = getattr(dispatcher, "dispatch", None)
         if not callable(dispatch):
             raise ValueError("dispatcher must expose dispatch(leader, command_id, payload)")
@@ -378,7 +424,23 @@ class MembershipLedger:
         if governance_certificate is not None:
             payload["governance_certificate"] = governance_certificate.to_dict()
         event_id = dispatch(leader, command_id, payload)
-        return self.commit(
+        if isinstance(event_id, bool) or not isinstance(event_id, int) or event_id < 1:
+            raise MembershipError("dispatcher returned an invalid command event ID")
+        if self._governance_required:
+            read_commands = getattr(dispatcher, "read_commands", None)
+            if not callable(read_commands):
+                raise MembershipError("governance-protected dispatcher must read back its fenced command")
+            recorded = read_commands(after_event_id=event_id - 1, limit=1)
+            if not any(
+                item.get("event_id") == event_id
+                and item.get("epoch") == leader.epoch
+                and item.get("coordinator_id") == leader.coordinator_id
+                and item.get("command_id") == command_id
+                and item.get("payload") == payload
+                for item in recorded
+            ):
+                raise MembershipError("dispatcher did not persist the exact governance-approved command")
+        return self._commit(
             revision_id, actor=actor, command_event_id=event_id,
             governance_certificate=governance_certificate,
         )
@@ -416,6 +478,18 @@ class MembershipLedger:
         actor = payload.get("actor")
         if not isinstance(actor, str) or not actor.strip() or len(actor) > 256:
             raise MembershipError("command event has an invalid actor")
+        if self._governance_required:
+            source = self._command_source
+            if source is None:
+                raise MembershipError("governance-protected projection requires a trusted command journal source")
+            if callable(getattr(source, "commands", None)):
+                recorded = source.commands(
+                    self.group_id, after_event_id=event_id - 1, limit=1
+                )
+            else:
+                recorded = source.read_commands(after_event_id=event_id - 1, limit=1)
+            if not any(candidate == event for candidate in recorded):
+                raise MembershipError("projection event does not match the trusted command journal")
         revision_for_auth = self.get_revision_by_id(revision_id)
         commit_authorization = {
             "group_id": self.group_id, "revision_id": revision_id,
@@ -516,6 +590,19 @@ class MembershipLedger:
         )
 
     def commit(
+        self, revision_id: str, *, actor: str, command_event_id: int | None = None,
+        governance_certificate: object | None = None,
+    ) -> dict[str, object]:
+        if self._governance_required:
+            raise MembershipError(
+                "direct membership commit is disabled; use the fenced dispatcher or journal projection"
+            )
+        return self._commit(
+            revision_id, actor=actor, command_event_id=command_event_id,
+            governance_certificate=governance_certificate,
+        )
+
+    def _commit(
         self, revision_id: str, *, actor: str, command_event_id: int | None = None,
         governance_certificate: object | None = None,
     ) -> dict[str, object]:
