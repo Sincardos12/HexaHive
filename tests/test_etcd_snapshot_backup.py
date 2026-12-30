@@ -74,12 +74,13 @@ def test_snapshot_is_authenticated_verified_and_published(tmp_path):
 
 def test_wrong_authentication_fails_without_publishing(tmp_path):
     def runner(command, **kwargs):
-        return subprocess.CompletedProcess(command, 1, "", "sensitive server diagnostic")
+        return subprocess.CompletedProcess(command, 1, "", "invalid credentials for secret-password")
 
     adapter, store = setup_backup(tmp_path, runner)
     with pytest.raises(SnapshotCaptureError, match="exit=1") as error:
         adapter.create(generation_id="bad-auth")
-    assert "sensitive server diagnostic" not in str(error.value)
+    assert "invalid credentials" in str(error.value)
+    assert "secret-password" not in str(error.value)
     assert list(store.generations_dir.glob("*")) == []
 
 
