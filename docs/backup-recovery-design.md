@@ -292,8 +292,10 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - Live etcd 3.7.5 supervisor pilot run 52712829909: **28 passed in 52.91 seconds**. The test restores a real snapshot into a fresh host directory, starts a second etcd 3.7.5 instance in a dedicated Docker container with separately reserved loopback client/peer ports, uses the concrete HTTP health + JWT login + KV-range probe, compares the marker's exact bytes, terminates the managed container, waits for it to stop, removes it, and confirms the temporary restore directory is gone.
 - The pilot also checks `restore_started` then `restore_completed`, including generation ID, revision, digest and elapsed milliseconds. It confirms the original snapshot file bytes remain unchanged and the source cluster still returns its original marker after the corrupt-snapshot rejection checks.
 - The live pilot uses a Docker-container process wrapper implementing the supervisor's process interface. It proves actual etcd process/container start, authenticated read-back, stop/wait and cleanup on the same GitHub Actions host; it is not an independent-host recovery test.
-- Next: add real-process failure injection and cross-instance/backup-restore coordination, then measure RPO/RTO with timestamped markers, exercise multiple snapshot sizes and interrupted actions, and only then integrate audited retention and off-host recovery.
-- Next: add real-process failure injection and cross-instance/backup-restore coordination, then measure RPO/RTO with timestamped markers, exercise multiple snapshot sizes and interrupted actions, and only then integrate audited retention and off-host recovery.
+- The live pilot additionally injects real etcd failures for invalid credentials, a mismatched marker value, and an invalid startup flag. It verifies `restore_failed`, process/container termination, temporary-directory cleanup, and unchanged backup bytes. Other failure paths (including real expired-token behavior and forced terminate/kill failure) remain covered by unit fakes rather than live etcd injection.
+- `RestoreProcessConfig.coordination_lock_path` can share the OS lock used by `BackupRunCoordinator`; unit tests prove backup is skipped while restore holds it and restore is rejected while backup holds it. All callers must use the same local lock path.
+- Local JSONL audit remains non-tamper-proof and non-remote. This is same-host CI evidence only: no independent-host recovery, production RPO/RTO target, distributed lock, production secret isolation, or production readiness is established.
+- Next: test interrupted backup/restore and retention crash boundaries, then design off-host storage, independent recovery environments and stronger secret/key isolation.
 
 
 ### Marker-based RPO/RTO measurement — 2026-12-30
@@ -303,26 +305,18 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - RPO is calculated as the acknowledgement-time difference between the latest source marker and the latest marker actually present in the restored snapshot. RTO is calculated from the supervisor's audited `restore_started` timestamp through its successful `restore_completed` timestamp.
 - Added `recovery_measured` to `BackupAuditLog`, with allow-listed RPO/RTO milliseconds, marker counts, marker IDs, snapshot revision, and source/restored marker revisions. No marker payload bytes or credentials are written to the audit event.
 - Extended the live etcd 3.7.5 pilot with a marker written before snapshot capture and another acknowledged after capture. The restored instance proves the pre-snapshot marker is present byte-for-byte and the post-snapshot marker is absent; the test then records the measured report in the audit log.
-- Standard CI run 52715531380: **312 passed, 2 skipped, 1 warning in 8.76 seconds**.
-- Live etcd 3.7.5 pilot run 52715663898: **30 passed in 56.03 seconds**. The test performs three independent snapshot/restore cycles with different marker payload sizes and logs the measured values:
+- Standard CI run 52715531380: **312 passed, 2 skipped, 1 warning in 8.76 seconds**; current expanded standard CI run 52718273482: **320 passed, 2 skipped, 1 warning in 7.57 seconds**.
+- Three live etcd 3.7.5 pilot runs: 52715663898 (**30 passed, 56.03s**), 52717335749 (**30 passed, 54.11s**), and 52718273591 (**30 passed, 70.11s**). Each run restores three marker payload sizes:
 
-| Marker payload | Snapshot bytes | RPO | RTO |
+| Marker payload | Snapshot bytes | RPO trials | RTO trials |
 |---:|---:|---:|---:|
-| 16 KiB | 90,144 | 302 ms | 899 ms |
-| 128 KiB | 262,176 | 307 ms | 896 ms |
-| 512 KiB | 1,073,184 | 315 ms | 1,416 ms |
+| 16 KiB | 90,144 | 302 / 304 / 302 ms | 899 / 507 / 1,299 ms |
+| 128 KiB | 262,176 | 307 / 315 / 312 ms | 896 / 620 / 1,395 ms |
+| 512 KiB | 1,073,184 | 315 / 327 / 326 ms | 1,416 / 821 / 827 ms |
 
 - Each cycle verifies that the pre-snapshot marker is restored byte-for-byte, the post-snapshot marker is absent, the source snapshot is unchanged, and the original source cluster remains readable. A `recovery_measured` audit event records snapshot size, RPO/RTO, marker counts/IDs, and revisions.
-- Second live measurement run 52717335749: **30 passed in 54.11 seconds**. Results for the same three sizes:
-
-| Marker payload | Snapshot bytes | RPO | RTO |
-|---:|---:|---:|---:|
-| 16 KiB | 90,144 | 304 ms | 507 ms |
-| 128 KiB | 262,176 | 315 ms | 620 ms |
-| 512 KiB | 1,073,184 | 327 ms | 821 ms |
-
-- Across two trials per size, observed RPO ranges were 302–304 ms, 307–315 ms and 315–327 ms respectively. Observed RTO ranges were 507–899 ms, 620–896 ms and 821–1,416 ms. These are still only two same-host CI trials per size, not statistical guarantees or production SLOs. Clock skew, concurrent writes during capture, interrupted operations, off-host recovery and independent failure domains remain open.
-- Next: add more trials and larger snapshots within gateway limits, inject writes throughout snapshot capture, retain raw audit evidence, and evaluate variance before proposing any RPO/RTO target.
+- Three trials per size are still a small same-host CI sample, not statistical guarantees or production SLOs. RTO variation is material, so no scaling curve or target is inferred. Clock skew, writes throughout capture, interrupted operations, off-host recovery and independent failure domains remain open.
+- Next: increase trial count and snapshot sizes within gateway limits, inject writes throughout snapshot capture, retain raw audit evidence, and evaluate variance before proposing any RPO/RTO target.
 
 ### Automatic audited backup retention — 2026-12-30
 
