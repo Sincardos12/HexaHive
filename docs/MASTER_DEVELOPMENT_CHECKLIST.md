@@ -932,7 +932,22 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [~] Governance policy is currently pinned per local SQLite database. A signed governance-policy transition protocol for subsequent epochs is not implemented; opening under a different policy intentionally fails closed.
 - [~] Governance audit and proposal stores are local SQLite only; no replicated authority, independent-host recovery, or tamper resistance against a privileged database owner is proven.
 - [~] Governance proposal/approval/certificate primitives exist, but ValidatorRegistry and MembershipLedger mutation APIs are not yet in mandatory certificate-enforcement mode. Do not treat administrative mutation paths as fully protected.
-- [ ] Integrate certificate verification into ValidatorRegistry register, revoke, and rotate operations, with an explicit fail-closed governance-required mode and genesis/bootstrap controls.
+- [x] Integrate certificate verification into ValidatorRegistry register, revoke, and rotate operations, with an explicit fail-closed `require_governance(authority)` mode after trusted genesis/bootstrap registration.
 - [ ] Integrate certificate verification into MembershipLedger proposal, commit, abort, and command projection paths so direct or alternate APIs cannot bypass governance.
 - [ ] Define and implement signed governance-policy epoch transitions, recovery, and conflicting proposal handling.
+- [ ] Integrate certificate verification into MembershipLedger proposal, commit, abort, and command projection paths so direct or alternate APIs cannot bypass governance.
 - [ ] Add end-to-end tests for unauthorized Coordinator/Guardian attempts, insufficient quorum, bypass APIs, restart during incomplete proposals, and replayed governance commands.
+
+### Fail-closed governance enforcement for validator lifecycle — 2026-12-30
+
+- [x] Add `ValidatorRegistry.require_governance(authority)` as an explicit post-genesis bootstrap gate bound to the exact registry instance.
+- [x] Require a valid certificate for new `register`, `revoke`, and `rotate` mutations once the gate is enabled; missing or invalid certificates fail closed.
+- [x] Bind registration certificates to validator ID, key ID, sorted roles, effective timestamp, and registration version.
+- [x] Bind revocation certificates to validator ID, key ID, effective timestamp, and registration version.
+- [x] Bind rotation certificates to old/new key IDs, validator ID, sorted roles, effective timestamp, and old/new registration versions.
+- [x] Add tests for direct unauthorized register/revoke/rotate, authorized mutations, and certificate replay against a different mutation.
+- [x] Standard CI run 52837161790 on commit 8b2dfade0dffd41077c82239756042817c4b79f5: 412 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 7.33 seconds; full workflow succeeded.
+- [~] The registry remains in local memory/SQLite; governance approval evidence and validator lifecycle events are not replicated across hosts.
+- [~] The governance-required gate is enabled explicitly after genesis/bootstrap. The default development constructor remains permissive unless the operator calls `require_governance`; production wiring must ensure this is enabled before serving mutations.
+- [ ] Add mandatory governance authorization to MembershipLedger propose/commit/abort and fenced command projection.
+- [ ] Implement signed governance-policy epoch transitions with an existing-policy approval quorum and recovery semantics.
