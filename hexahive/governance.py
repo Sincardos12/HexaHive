@@ -23,11 +23,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
-POLICY_DOMAIN = b"HexaHive:GovernancePolicy:v1\\x00"
-GENESIS_DOMAIN = b"HexaHive:GovernanceGenesis:v1\\x00"
-PROPOSAL_DOMAIN = b"HexaHive:GovernanceProposal:v1\\x00"
-APPROVAL_DOMAIN = b"HexaHive:GovernanceApproval:v1\\x00"
-CERTIFICATE_DOMAIN = b"HexaHive:GovernanceCertificate:v1\\x00"
+POLICY_DOMAIN = b"HexaHive:GovernancePolicy:v1\x00"
+GENESIS_DOMAIN = b"HexaHive:GovernanceGenesis:v1\x00"
+PROPOSAL_DOMAIN = b"HexaHive:GovernanceProposal:v1\x00"
+APPROVAL_DOMAIN = b"HexaHive:GovernanceApproval:v1\x00"
+CERTIFICATE_DOMAIN = b"HexaHive:GovernanceCertificate:v1\x00"
 _HEX = set("0123456789abcdef")
 
 
@@ -46,7 +46,7 @@ def _key_id(public_key: Ed25519PublicKey) -> str:
     raw = public_key.public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw
     )
-    return hashlib.sha256(b"HexaHive:ValidatorKey:v1\\x00" + raw).hexdigest()
+    return hashlib.sha256(b"HexaHive:ValidatorKey:v1\x00" + raw).hexdigest()
 
 
 def _signature(private_key: Ed25519PrivateKey, domain: bytes, body: dict[str, Any]) -> str:
