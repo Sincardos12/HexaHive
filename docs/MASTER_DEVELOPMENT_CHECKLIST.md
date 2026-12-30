@@ -578,3 +578,19 @@ authority and destination-side atomic fencing for every protected external write
 - [~] Pruning is explicit, not automatically triggered by publish; active-restore coordination and audit events are not implemented.
 - [ ] Integrate retention with a successful authenticated etcd snapshot backup transaction.
 - [ ] Add restore-use locking/leases and audit records for each prune decision/deletion.
+
+
+### Authenticated etcd snapshot adapter prototype — 2026-12-30
+
+- [x] Add `hexahive/etcd_snapshot_backup.py` with HTTPS/TLS configuration, injected credential provider, bounded subprocess timeout, snapshot file checks, etcdutl metadata validation, SHA-256 manifest generation, and publication through `BackupGenerationStore`.
+- [x] Keep credentials out of command-line arguments and diagnostic output; pass only PATH and ETCDCTL_USER to the child process; reject colon-containing usernames.
+- [x] Add unit tests for mocked successful capture/publication, authentication failure, timeout, missing snapshot, malformed status metadata, duplicate generation protection, and secret minimization.
+- [x] Standard CI run 52698903672: 241 passed, 2 skipped, 1 warning in 9.11 seconds (commit 07c784f2add4c4fb298121d29f31e631815954e9).
+- [x] Existing etcd three-member regression pilot on commit 7434237bb15984e11b8c4639a82aedc34ad97721: 26 integration tests passed in 48.06 seconds (run 52698683957); this did not execute the new adapter.
+- [~] Latest pilot rerun for adapter-hardening commit was still in progress at documentation time; inspect its final logs before treating that checkpoint as complete.
+- [~] Adapter uses an environment variable for credentials; this is not a production secret-isolation boundary.
+- [ ] Add a live integration test that invokes the adapter's real etcdctl/etcdutl binaries against the disposable mTLS/JWT cluster.
+- [ ] Test live invalid credentials, unavailable endpoint, expired/refresh behavior, interrupted snapshot process, and no partial generation publication.
+- [ ] Review etcdctl/etcdutl version compatibility and least-privilege snapshot permissions.
+- [ ] Implement audit events, configurable one-shot scheduling, isolated restore, and cleanup.
+- [ ] Measure RPO/RTO and test backup/restore across independent hosts and failure domains.
