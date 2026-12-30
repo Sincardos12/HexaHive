@@ -71,6 +71,8 @@ def test_real_etcd_snapshot_restore_round_trip(tmp_path: Path) -> None:
     key = Path(_required("ETCD_PILOT_CLIENT_KEY"))
     username = _required("ETCD_PILOT_USER")
     password = _required("ETCD_PILOT_PASSWORD")
+    snapshot_username = _required("ETCD_PILOT_SNAPSHOT_USER")
+    snapshot_password = _required("ETCD_PILOT_SNAPSHOT_PASSWORD")
     etcd = os.environ.get("ETCD_BINARY", "etcd")
     etcdctl = os.environ.get("ETCDCTL", "etcdctl")
     etcdutl = os.environ.get("ETCDUTL", "etcdutl")
@@ -114,7 +116,7 @@ def test_real_etcd_snapshot_restore_round_trip(tmp_path: Path) -> None:
             endpoint=grpc_endpoint, ca_file=ca, client_cert_file=cert, client_key_file=key,
             etcd_version="3.7.5", environment="local-integration",
         ),
-        lambda: SnapshotCredentials(username, password),
+        lambda: SnapshotCredentials(snapshot_username, snapshot_password),
         source_store,
         etcdctl=etcdctl,
         etcdutl=etcdutl,
