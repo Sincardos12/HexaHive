@@ -5,6 +5,8 @@ import json
 
 import pytest
 
+import hexahive.offhost_etcd_probe as offhost_probe
+
 from hexahive.offhost_etcd_probe import ETCD_VERSION, OffhostEtcdProbeError, _read_metadata
 
 
@@ -79,3 +81,101 @@ def test_real_etcd_metadata_rejects_malformed_binary_marker(tmp_path):
 
     with pytest.raises(OffhostEtcdProbeError, match="marker"):
         _read_metadata(write_metadata(tmp_path, metadata))
+
+
+
+def test_offhost_restore_probe_requires_post_snapshot_marker_to_be_absent(monkeypatch):
+    probe = offhost_probe._OffhostRestoreProbe(b"/hexahive/offhost-post/later")
+    monkeypatch.setattr(probe.base, "verify", lambda *args, **kwargs: True)
+    responses = iter([
+        {"token": "restore-jwt"},
+        {"kvs": []},
+    ])
+    seen = []
+
+    class Response:
+        def __init__(self, value):
+            self.value = json.dumps(value).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def read(self, limit):
+            return self.value
+
+    def fake_urlopen(request, *, context, timeout):
+        seen.append((request.full_url, request.get_method(), request.headers.get("Authorization")))
+        return Response(next(responses))
+
+    monkeypatch.setattr(offhost_probe, "urlopen", fake_urlopen)
+
+    assert probe.verify(
+        "http://127.0.0.1:22379",
+        username="root",
+        password="test-root-password",
+        marker_key=b"/hexahive/offhost/included",
+        marker_value=b"exact-binary-value",
+        timeout=1,
+    )
+    assert seen[0][0].endswith("/v3/auth/authenticate")
+    assert seen[1][0].endswith("/v3/kv/range")
+    assert seen[1][2] == "restore-jwt"
+
+
+def test_offhost_restore_probe_rejects_post_snapshot_marker_presence(monkeypatch):
+    probe = offhost_probe._OffhostRestoreProbe(b"/hexahive/offhost-post/later")
+    monkeypatch.setattr(probe.base, "verify", lambda *args, **kwargs: True)
+    responses = iter([
+        {"token": "restore-jwt"},
+        {"kvs": [{"key": base64.b64encode(b"/hexahive/offhost-post/later").decode()}]},
+    ])
+
+    class Response:
+        def __init__(self, value):
+            self.value = json.dumps(value).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def read(self, limit):
+            return self.value
+
+    monkeypatch.setattr(
+        offhost_probe,
+        "urlopen",
+        lambda request, *, context, timeout: Response(next(responses)),
+    )
+
+    assert not probe.verify(
+        "http://127.0.0.1:22379",
+        username="root",
+        password="test-root-password",
+        marker_key=b"/hexahive/offhost/included",
+        marker_value=b"exact-binary-value",
+        timeout=1,
+    )
+
+
+def test_offhost_restore_probe_fails_when_included_marker_is_not_verified(monkeypatch):
+    probe = offhost_probe._OffhostRestoreProbe(b"/hexahive/offhost-post/later")
+    monkeypatch.setattr(probe.base, "verify", lambda *args, **kwargs: False)
+
+    def unexpected_request(*args, **kwargs):
+        pytest.fail("absence check must not run when the included marker fails")
+
+    monkeypatch.setattr(offhost_probe, "urlopen", unexpected_request)
+
+    assert not probe.verify(
+        "http://127.0.0.1:22379",
+        username="root",
+        password="test-root-password",
+        marker_key=b"/hexahive/offhost/included",
+        marker_value=b"exact-binary-value",
+        timeout=1,
+    )
