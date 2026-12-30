@@ -698,3 +698,22 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Standard CI run 52705600630: 271 passed, 2 skipped, 1 warning in 7.90 seconds.
 - [x] Live etcd pilot run 52705600688: 28 passed in 50.48 seconds.
 - [~] The disposable pilot removes the restored etcd process by removing its containing member container. A reusable standalone restore-process supervisor is still open.
+
+
+### Standalone supervised restore process — 2026-12-30
+
+- [x] Add `EtcdRestoreProcessSupervisor` with bounded startup, health polling, process monitoring, and separate loopback client/peer ports.
+- [x] Add stdlib HTTP health + JWT authentication + exact KV key/value byte verification probe.
+- [x] Add bounded terminate/wait and kill/wait escalation; preserve data if process termination cannot be confirmed.
+- [x] Remove failed restore data by default; retain successful data only with explicit `keep_successful_data=True`.
+- [x] Give the supervisor ownership of restore start/success/failure audit events and elapsed milliseconds; fail closed when audit start cannot be recorded.
+- [x] Add mocked failure-injection tests for process launch, initialization crash, endpoint/probe failure, marker failure, timeout, terminate/kill/wait, cleanup, audit-start failure, and same-instance concurrent calls.
+- [x] Standard CI run 52709936795 on commit `35360dd2f7e1f4e4f60cce3643951c417b4106d9`: 286 passed, 2 skipped, 1 warning in 7.86 seconds.
+- [~] The tests use fake process/probe adapters; live supervisor operation with etcd 3.7.5 is not yet proven. Concrete HTTP/JWT probe behavior still needs dedicated integration tests.
+- [~] Concurrency exclusion is currently per supervisor instance only; cross-process/cross-instance restore locking and backup snapshot-capture coordination are not implemented.
+- [ ] Run the supervisor in the live etcd 3.7.5 pilot and prove real process termination and data cleanup.
+- [ ] Add failure injection for real invalid/expired credentials, missing/wrong marker, endpoint unavailable, process exit after readiness, completion-audit failure, and backup/restore overlap.
+- [ ] Measure RPO/RTO from timestamped transaction markers and successful byte-exact read-back.
+- [ ] Add repeatable restore tests across snapshot sizes and interrupted backup/restore process tests.
+- [ ] Integrate retention only after successful supervised verification; audit every prune decision/deletion.
+- [ ] Validate off-host storage, independent recovery hosts/failure domains, secret isolation, and key custody.
