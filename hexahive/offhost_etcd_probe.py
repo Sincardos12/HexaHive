@@ -19,12 +19,12 @@ import sys
 import tempfile
 import time
 import uuid
+import ssl
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
-
-import requests
+from urllib.request import Request, urlopen
 
 from .backup_audit import BackupAuditLog
 from .backup_manifest import BackupPolicy, verify_generation
@@ -180,41 +180,38 @@ def _put_binary_marker(
     endpoint: str, ca: Path, cert: Path, key: Path, *,
     username: str, password: str, marker_key: bytes, marker_value: bytes,
 ) -> None:
-    session = requests.Session()
-    session.verify = str(ca)
-    session.cert = (str(cert), str(key))
-    auth = session.post(
-        endpoint + "/v3/auth/authenticate",
-        json={"name": username, "password": password},
-        timeout=10,
-    )
-    auth.raise_for_status()
-    token = auth.json().get("token")
+    context = ssl.create_default_context(cafile=str(ca))
+    context.load_cert_chain(str(cert), str(key))
+
+    def post(path: str, payload: dict[str, str], token: str | None = None) -> dict[str, Any]:
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = token
+        request = Request(
+            endpoint + path,
+            data=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urlopen(request, context=context, timeout=10) as response:
+            result = json.loads(response.read(4 * 1024 * 1024))
+        if not isinstance(result, dict):
+            raise OffhostEtcdProbeError("etcd gateway returned a non-object response")
+        return result
+
+    auth = post("/v3/auth/authenticate", {"name": username, "password": password})
+    token = auth.get("token")
     if not isinstance(token, str) or not token:
         raise OffhostEtcdProbeError("etcd did not return an authentication token")
-    response = session.post(
-        endpoint + "/v3/kv/put",
-        headers={"Authorization": token},
-        json={
-            "key": base64.b64encode(marker_key).decode("ascii"),
-            "value": base64.b64encode(marker_value).decode("ascii"),
-        },
-        timeout=10,
-    )
-    response.raise_for_status()
-    if not response.json().get("header"):
+    encoded_key = base64.b64encode(marker_key).decode("ascii")
+    encoded_value = base64.b64encode(marker_value).decode("ascii")
+    written = post("/v3/kv/put", {"key": encoded_key, "value": encoded_value}, token)
+    if not written.get("header"):
         raise OffhostEtcdProbeError("etcd did not acknowledge the binary marker write")
-    readback = session.post(
-        endpoint + "/v3/kv/range",
-        headers={"Authorization": token},
-        json={"key": base64.b64encode(marker_key).decode("ascii")},
-        timeout=10,
-    )
-    readback.raise_for_status()
-    kvs = readback.json().get("kvs", [])
-    if not kvs or base64.b64decode(kvs[0]["value"], validate=True) != marker_value:
+    readback = post("/v3/kv/range", {"key": encoded_key}, token)
+    kvs = readback.get("kvs", [])
+    if not isinstance(kvs, list) or not kvs or base64.b64decode(kvs[0]["value"], validate=True) != marker_value:
         raise OffhostEtcdProbeError("source etcd binary marker read-back did not match")
-
 
 def _write_metadata(path: Path, value: dict[str, Any]) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
