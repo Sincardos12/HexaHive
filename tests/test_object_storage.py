@@ -313,7 +313,19 @@ def test_audit_never_contains_injected_credentials(tmp_path):
     generation = make_local_generation(tmp_path)
     client = FakeS3Client()
     audit = BackupAuditLog(tmp_path / "remote-audit.jsonl")
-    repository = make_repository(client, audit=audit)
+    adapter = S3ObjectStore.from_credentials(
+        endpoint_url="http://127.0.0.1:9000",
+        region_name="us-east-1",
+        credential_provider=lambda: {
+            "aws_access_key_id": "test-access",
+            "aws_secret_access_key": "test-secret",
+        },
+        client_factory=lambda **kwargs: client,
+    )
+    repository = RemoteBackupRepository(
+        adapter, bucket="hexahive-test-bucket", prefix="backups",
+        max_snapshot_bytes=1024 * 1024, audit=audit,
+    )
     repository.publish_generation(generation)
 
     audit_content = audit.path.read_text(encoding="utf-8")
