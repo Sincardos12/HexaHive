@@ -146,7 +146,7 @@ For every failure, verify the source cluster is still readable, the previous las
 | 3 | Retention/rotation | Tests prove the last known-good generation is never removed |
 | 4 | Authenticated etcd snapshot adapter | Live disposable-cluster capture and invalid-credential tests pass; production secret isolation remains a release gate |
 | 5 | Isolated restore runner | Live pilot proves source isolation, exact read-back, startup failure cleanup |
-| 6 | Audit events and one-shot interval scheduler | Deterministic schedule, overlap, missed-run, audit failure tests |
+| 6 | Audit events and one-shot interval scheduler | Local JSONL audit log, deterministic interval policy, and overlap exclusion are implemented and unit-tested; audit tamper evidence and production scheduler remain open |
 | 7 | RPO/RTO measurement | Repeatable write-marker and restore-timing results with environment recorded |
 | 8 | Off-host copy, encryption, key custody, and independent failure domains | Separate security review and multi-host recovery evidence |
 
@@ -220,3 +220,13 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - [ ] Test expired credentials and credential rotation against the live snapshot adapter.
 - [ ] Test unavailable endpoint, interrupted snapshot process, missing/partial output, and disk-full conditions against the live adapter.
 - [ ] Implement audit records, one-shot configurable scheduling, isolated restore, cleanup, and measured RPO/RTO.
+
+
+### One-shot interval policy and backup audit prototype — 2026-12-30
+
+- Added `hexahive/backup_schedule.py`: validated positive integer interval, timezone-aware UTC timestamps, deterministic next-due calculation, immediate first run, and a single catch-up eligibility after missed intervals. It is a pure policy object; no daemon or background scheduler is started.
+- Added `hexahive/backup_audit.py`: allow-listed JSONL events, restrictive owner-only file permissions, no-follow regular-file open, exclusive append lock, fsync, and validated optional generation/revision/digest/duration fields. Raw exception text and arbitrary user fields are not accepted by the audit API.
+- Added `hexahive/backup_runner.py`: one-shot callback runner with a non-blocking process lock, explicit overlap skip, generation verification before success audit, and sanitized exception-class failure codes. It does not yet invoke the etcd adapter automatically; the caller supplies the operation.
+- Added `tests/test_backup_schedule_audit.py` for schedule boundaries, missed-run behavior, invalid timestamps/intervals, concurrent audit append, symlink rejection, successful verified run, failure auditing without exception-text leakage, overlap exclusion, and rejection of unverified output.
+- Standard CI for commit `815093b7866fd424b74eb1aa83b75c93e5f27d24`: **252 passed, 2 skipped, 1 warning in 6.59 seconds** (run 52700862574).
+- Limitations: JSONL is local operational audit, not tamper-evident or remote. The scheduler is one-shot policy only and requires an external scheduler to invoke it. No daemon, automatic retention invocation, live scheduled backup, restore, RPO/RTO, or off-host durability is implemented.
