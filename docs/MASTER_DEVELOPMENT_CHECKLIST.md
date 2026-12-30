@@ -614,3 +614,20 @@ authority and destination-side atomic fencing for every protected external write
 - [ ] Measure RPO/RTO from repeatable write markers and restore timing.
 - [ ] Review mTLS separation, secret provider/key custody, and production credential isolation.
 - [ ] Validate off-host/off-region backup and independent failure-domain recovery.
+
+
+### One-shot backup schedule and audit prototype — 2026-12-30
+
+- [x] Add deterministic UTC interval policy with immediate first run and one catch-up eligibility after missed intervals.
+- [x] Add append-only local JSONL audit events with allow-listed fields, private file mode, no-follow file access, append locking, and fsync.
+- [x] Add one-shot backup run coordinator with non-blocking overlap lock, explicit skip event, post-operation generation verification, and failure event.
+- [x] Test concurrent audit writes, symlink rejection, schedule boundaries, overlap exclusion, successful verified generation, and failure without exception-text leakage.
+- [x] Standard CI run 52700862574: 252 passed, 2 skipped, 1 warning in 6.59 seconds.
+- [~] The scheduler is a pure one-shot policy, not a daemon; an external scheduler must invoke it.
+- [~] Audit JSONL is local and append-only by API, but not cryptographically tamper-evident or remotely replicated.
+- [ ] Connect the one-shot coordinator directly to the live etcd snapshot adapter as an end-to-end backup transaction.
+- [ ] Integrate retention only after successful backup verification and record every prune decision/deletion in the audit log.
+- [ ] Add crash/interruption, disk-full, audit-write-failure, and credential-rotation tests.
+- [ ] Implement isolated restore and automatic cleanup.
+- [ ] Measure RPO/RTO with repeatable transaction markers and restore timing.
+- [ ] Validate off-host storage, encryption, key custody, and independent failure-domain recovery.
