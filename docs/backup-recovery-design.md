@@ -303,7 +303,15 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - RPO is calculated as the acknowledgement-time difference between the latest source marker and the latest marker actually present in the restored snapshot. RTO is calculated from the supervisor's audited `restore_started` timestamp through its successful `restore_completed` timestamp.
 - Added `recovery_measured` to `BackupAuditLog`, with allow-listed RPO/RTO milliseconds, marker counts, marker IDs, snapshot revision, and source/restored marker revisions. No marker payload bytes or credentials are written to the audit event.
 - Extended the live etcd 3.7.5 pilot with a marker written before snapshot capture and another acknowledged after capture. The restored instance proves the pre-snapshot marker is present byte-for-byte and the post-snapshot marker is absent; the test then records the measured report in the audit log.
-- Standard CI run 52714706467: **311 passed, 2 skipped, 1 warning in 6.77 seconds**.
-- Live etcd pilot run 52714706538: **28 passed in 52.53 seconds**. Observed this run: **RPO 260 ms; RTO 831 ms; snapshot revision 111; source latest marker revision 112; restored latest marker revision 111**.
-- Scope: one controlled same-host CI run with two transaction markers. These values are observations, not service-level objectives or production guarantees. Repeated runs, larger snapshots, clock-skew analysis, writes during capture, interrupted operations, off-host recovery and independent failure domains remain open.
-- Next: repeat the measurement over several snapshot sizes and multiple trials, retain raw per-run evidence, test concurrent writes at the snapshot boundary, and evaluate variance before proposing any RPO/RTO target.
+- Standard CI run 52715531380: **312 passed, 2 skipped, 1 warning in 8.76 seconds**.
+- Live etcd 3.7.5 pilot run 52715663898: **30 passed in 56.03 seconds**. The test performs three independent snapshot/restore cycles with different marker payload sizes and logs the measured values:
+
+| Marker payload | Snapshot bytes | RPO | RTO |
+|---:|---:|---:|---:|
+| 16 KiB | 90,144 | 302 ms | 899 ms |
+| 128 KiB | 262,176 | 307 ms | 896 ms |
+| 512 KiB | 1,073,184 | 315 ms | 1,416 ms |
+
+- Each cycle verifies that the pre-snapshot marker is restored byte-for-byte, the post-snapshot marker is absent, the source snapshot is unchanged, and the original source cluster remains readable. A `recovery_measured` audit event records snapshot size, RPO/RTO, marker counts/IDs, and revisions.
+- These are single observations per size on one GitHub Actions host, not repeated statistical trials or production SLOs. The RTO increase at the largest sample is an observed point, not enough evidence to infer a scaling curve. Clock skew, concurrent writes during snapshot, interrupted operations, off-host recovery and independent failure domains remain open.
+- Next: repeat each size multiple times, add larger snapshots within the tested gateway limits, inject writes throughout snapshot capture, retain raw audit evidence, and evaluate variance before proposing any RPO/RTO target.
