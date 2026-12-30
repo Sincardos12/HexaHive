@@ -315,3 +315,14 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - Each cycle verifies that the pre-snapshot marker is restored byte-for-byte, the post-snapshot marker is absent, the source snapshot is unchanged, and the original source cluster remains readable. A `recovery_measured` audit event records snapshot size, RPO/RTO, marker counts/IDs, and revisions.
 - These are single observations per size on one GitHub Actions host, not repeated statistical trials or production SLOs. The RTO increase at the largest sample is an observed point, not enough evidence to infer a scaling curve. Clock skew, concurrent writes during snapshot, interrupted operations, off-host recovery and independent failure domains remain open.
 - Next: repeat each size multiple times, add larger snapshots within the tested gateway limits, inject writes throughout snapshot capture, retain raw audit evidence, and evaluate variance before proposing any RPO/RTO target.
+
+### Automatic audited backup retention — 2026-12-30
+
+- `BackupGenerationStore.prune_verified_generations` now accepts an audit log and operation ID. It verifies every generation before deleting anything, retains the newest configured count, and records `generation_prune_started` before each deletion, followed by `generation_pruned` after deletion and directory fsync. Deletion failures are recorded as `generation_prune_failed`.
+- `EtcdBackupService` automatically discovers the `BackupGenerationStore` exposed by its adapter (or accepts an explicit retention store) and invokes retention only after `BackupRunCoordinator` has verified the newly published generation and recorded `backup_completed`.
+- If any generation is corrupt, unsafe, or cannot be verified, pruning aborts without deleting any generation. The service records `generation_prune_aborted` and raises a retention-specific service error; the new backup remains published and its `backup_completed` event remains accurate.
+- Unit tests cover audit-before-delete, successful deletion audit, audit-start failure, deletion failure, automatic retention after successive verified backups, and fail-closed behavior when an older generation is corrupt.
+- Standard CI run 52716556165: **317 passed, 2 skipped, 1 warning in 8.54 seconds**.
+- Live etcd pilot run 52716556216: **30 passed in 56.85 seconds**; the three-size snapshot/restore matrix remains green.
+- Scope: retention is local to the configured backup store and shares its filesystem lock with publication/pruning. Audit is still local JSONL and not tamper-proof or off-host. If deletion succeeds but completion-audit persistence fails, the pre-delete event remains as evidence of an attempted deletion and the service reports retention failure; deletion cannot be rolled back.
+- Next: test backup/restore overlap and crash interruption, then off-host storage, independent recovery environments and stronger secret/key isolation.
