@@ -7,6 +7,7 @@ from threading import Barrier
 
 import pytest
 
+from hexahive.backup_audit import BackupAuditError, BackupAuditLog
 from hexahive.backup_manifest import (
     BackupIntegrityError,
     BackupManifest,
@@ -261,3 +262,82 @@ def test_retention_rejects_directory_name_manifest_id_mismatch(tmp_path):
         store.prune_verified_generations()
 
     assert mismatched.exists()
+
+
+
+def test_retention_audits_each_generation_deletion(tmp_path):
+    source = tmp_path / "source.db"
+    source.write_bytes(PAYLOAD)
+    store = make_store(tmp_path, retention_generations=1)
+    for index in range(3):
+        store.publish(
+            source,
+            make_manifest(
+                generation_id=f"generation-{index}",
+                created_at=f"2026-12-30T06:1{index}:00Z",
+            ),
+        )
+    audit = BackupAuditLog(tmp_path / "retention-audit.jsonl")
+
+    removed = store.prune_verified_generations(audit=audit, operation_id="retention-operation")
+
+    assert removed == ("generation-1", "generation-0")
+    events = audit.read_events()
+    assert [event["event_type"] for event in events] == [
+        "generation_prune_started", "generation_pruned",
+        "generation_prune_started", "generation_pruned",
+    ]
+    assert [event["generation_id"] for event in events] == [
+        "generation-1", "generation-1", "generation-0", "generation-0",
+    ]
+    assert all(event["operation_id"] == "retention-operation" for event in events)
+
+
+def test_retention_fails_closed_when_prune_start_audit_fails(tmp_path):
+    source = tmp_path / "source.db"
+    source.write_bytes(PAYLOAD)
+    store = make_store(tmp_path, retention_generations=1)
+    for index in range(2):
+        store.publish(
+            source,
+            make_manifest(
+                generation_id=f"generation-{index}",
+                created_at=f"2026-12-30T06:1{index}:00Z",
+            ),
+        )
+    class BrokenAudit:
+        def record(self, *args, **kwargs):
+            raise BackupAuditError("audit unavailable")
+
+    with pytest.raises(BackupStoreError, match="audit failed"):
+        store.prune_verified_generations(audit=BrokenAudit(), operation_id="retention-fail")
+    assert {path.name for path in store.generations_dir.iterdir()} == {
+        "generation-0", "generation-1"
+    }
+
+
+def test_retention_reports_deletion_failure_without_claiming_success(tmp_path, monkeypatch):
+    source = tmp_path / "source.db"
+    source.write_bytes(PAYLOAD)
+    store = make_store(tmp_path, retention_generations=1)
+    for index in range(2):
+        store.publish(
+            source,
+            make_manifest(
+                generation_id=f"generation-{index}",
+                created_at=f"2026-12-30T06:1{index}:00Z",
+            ),
+        )
+    audit = BackupAuditLog(tmp_path / "retention-audit.jsonl")
+    def fail_delete(path):
+        raise OSError("injected delete failure")
+    monkeypatch.setattr("hexahive.backup_store.shutil.rmtree", fail_delete)
+
+    with pytest.raises(BackupStoreError, match="deletion failed"):
+        store.prune_verified_generations(audit=audit, operation_id="retention-delete-fail")
+    events = audit.read_events()
+    assert [event["event_type"] for event in events] == [
+        "generation_prune_started", "generation_prune_failed"
+    ]
+    assert events[-1]["error_code"] == "OSError"
+    assert len(list(store.generations_dir.iterdir())) == 2
