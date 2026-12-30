@@ -1,0 +1,153 @@
+# HexaHive Backup and Recovery Design
+
+Status: design proposal; no automated production backup service is implemented.
+
+Last reviewed: 2026-12-30
+
+## 1. Scope and safety boundary
+
+The current etcd pilot proves that an authenticated snapshot can be created, inspected, restored into a separate data directory, started as a separate etcd process, and read back. A truncated snapshot is rejected by both `etcdutl snapshot status` and `etcdutl snapshot restore`, while the source cluster remains readable.
+
+That proof is limited to disposable etcd containers on one GitHub Actions host. The next work is a locally testable backup/recovery component. It must not be treated as a production backup service, and it must not automatically deploy cloud resources, transfer data off-host, or delete existing backup generations.
+
+## 2. Design principles
+
+1. **Fail closed.** A generation is not usable until snapshot inspection, digest verification, and manifest validation all pass.
+2. **Never overwrite the source.** Every restore test targets a new, empty, isolated data directory and distinct client/peer ports.
+3. **Preserve the last known-good generation.** Retention may prune only after a newer generation has completed and passed all integrity checks. Never prune the only verified generation.
+4. **Publish atomically.** Write into a private staging directory on the same filesystem; publish the completed generation with an atomic rename only after the snapshot and manifest are durable.
+5. **No secrets in artifacts or logs.** Credentials, bearer tokens, private keys, and passwords must not be written to manifests, audit events, command diagnostics, or backup filenames.
+6. **Bound resource use.** Enforce timeouts, file-size checks, disk-space checks where possible, bounded retention, and a single-writer lock.
+7. **Auditable operations.** Record backup/restore start, completion/failure, generation ID, snapshot revision, digest, and sanitized error classification.
+8. **No unsupported guarantees.** A local filesystem prototype does not prove off-host durability, cross-region recovery, independent failure-domain resilience, or production RPO/RTO.
+
+## 3. Generation format
+
+Each completed generation is a directory with a unique, sortable identifier, for example:
+
+```text
+backup-root/
+  generations/
+    20261230T061600Z-<random-id>/
+      snapshot.db
+      manifest.json
+  staging/
+  audit/
+```
+
+The manifest is versioned and contains only non-secret metadata:
+
+- schema version and generation ID;
+- creation timestamp in UTC;
+- etcd version and non-secret cluster/environment label;
+- snapshot filename and byte size;
+- SHA-256 digest of the exact snapshot bytes;
+- `etcdutl snapshot status` fields: revision, totalKey, totalSize, and snapshot hash when supplied;
+- verification outcome and tool version.
+
+The manifest must not contain credentials, tokens, private keys, certificate private material, or raw environment dumps. A generation without a valid manifest is incomplete and must never be selected for restore.
+
+## 4. Backup transaction
+
+A backup run should execute these stages:
+
+1. Acquire an exclusive process lock for the configured backup root.
+2. Validate the configured root, permissions, free-space policy, and destination filesystem. Reject symlinked or unexpected paths.
+3. Create a unique staging directory with owner-only permissions.
+4. Invoke the authenticated snapshot adapter with bounded connect/command timeouts. Do not log secret arguments.
+5. Verify the snapshot using `etcdutl snapshot status --write-out=json`; reject non-zero exit, malformed JSON, missing required metadata, implausible size, or empty output.
+6. Stream the snapshot through SHA-256 and record its exact byte size.
+7. Write and fsync the manifest; fsync the snapshot and staging directory.
+8. Atomically rename the staging directory into the completed generations directory on the same filesystem.
+9. Re-open the published generation and verify manifest schema, file size, digest, and snapshot metadata.
+10. Append a success audit event.
+11. Apply retention only after the new generation is verified. Retention failures must not invalidate the new generation or delete the previous last-known-good generation.
+
+Any failure before publication leaves no completed generation. The staging directory should be quarantined or removed safely, with a failure audit event. Recovery from a process crash must detect stale staging directories and must not silently promote them.
+
+## 5. Scheduling model
+
+The first implementation should be a one-shot operation with a validated interval setting and a deterministic `next_due` calculation. An external scheduler can invoke it. Do not introduce a permanently running daemon until locking, crash recovery, credential refresh, shutdown, and observability are tested.
+
+The schedule must define timezone behavior (UTC), missed-run behavior (one catch-up run rather than a burst), overlap behavior (skip or fail while another run owns the lock), and maximum runtime. Configuration must be explicit and testable.
+
+## 6. Retention and rotation
+
+Retention is count- and optionally age-based, but deletion is constrained by safety invariants:
+
+- retain at least one verified generation;
+- never delete the newest verified generation;
+- never delete a generation referenced by an active restore;
+- never follow symlinks outside the configured backup root;
+- never prune when the newest backup is incomplete or fails verification;
+- audit every prune decision and deletion;
+- if a prune fails, report it without deleting additional generations blindly.
+
+The initial local prototype should use a small configurable maximum-generation count. Off-host copies and object-store lifecycle policies are separate future work.
+
+## 7. Restore transaction
+
+1. Select a completed generation explicitly or by a deterministic newest-verified policy.
+2. Validate manifest schema, expected filename, file size, SHA-256 digest, and snapshot metadata before invoking restore.
+3. Require a new, empty restore target; reject an existing non-empty path and symlink traversal.
+4. Restore to an isolated data directory using explicit member name and peer URLs.
+5. Start a separate etcd process on dedicated loopback ports with isolated credentials/configuration.
+6. Wait with a bounded deadline for health and authenticated access.
+7. Read known sentinel keys and compare exact bytes and expected snapshot revision semantics.
+8. Record measured restore duration and the result in the audit log.
+9. Stop the isolated process and clean its temporary resources in a `finally`/trap path.
+
+A restore failure must not change the source cluster or a previously completed backup generation.
+
+## 8. Authentication and key custody
+
+The adapter must accept credentials from an injected credential provider rather than storing them in backup configuration. Secrets must not be embedded in manifests or diagnostic output. The implementation must evaluate how etcdctl receives credentials without exposing passwords in process arguments; if the available client interface cannot avoid that exposure, document and contain the limitation in the test harness rather than claiming secure production handling.
+
+Use least-privilege identities where etcd supports them, short-lived credentials where available, restrictive certificate/key file permissions, and explicit restore authorization. Key rotation and recovery-key custody are release gates, not assumptions.
+
+## 9. Audit record
+
+Each event should include a monotonically increasing sequence, UTC timestamp, operation ID, event type, generation ID when known, result, sanitized error code, snapshot revision, digest, and elapsed duration. Never include secret values or full command lines.
+
+The first version may use a local append-only JSONL file with restrictive permissions and fsync. This is operational logging, not tamper-proof evidence. A tamper-evident hash chain and independent remote audit sink require separate key-management and infrastructure design.
+
+## 10. Measurable recovery objectives
+
+- **RPO:** derive the age of the newest acknowledged application write represented by the snapshot compared with the latest acknowledged write at the backup boundary. Test writes must carry a timestamp and etcd revision so the comparison is evidence-based. Do not infer RPO from the scheduled interval alone.
+- **RTO:** measure from the start of isolated restore until the restored instance passes health, authenticated access, and exact sentinel read-back. Record the measured duration and environment.
+
+RPO/RTO targets must be chosen from measured runs, not invented in advance. Tests should include a write immediately before snapshot, writes during snapshot, and writes after snapshot, with a documented consistency boundary.
+
+## 11. Failure-injection matrix
+
+The test suite should cover at least:
+
+- truncated, bit-flipped, empty, and missing snapshots;
+- malformed or missing manifest fields and digest mismatch;
+- interruption during snapshot creation, manifest write, fsync, and atomic publication;
+- process crash leaving a stale staging directory;
+- insufficient disk space and permission-denied destination;
+- wrong credentials, expired credentials, and unavailable etcd endpoint;
+- restore to an existing/non-empty target;
+- failed restored-process startup and failed authenticated read-back;
+- concurrent backup invocations and lock recovery;
+- retention failure, including a failed deletion;
+- symlink/path traversal attempts;
+- audit write failure and sanitized diagnostics.
+
+For every failure, verify the source cluster is still readable, the previous last-known-good generation remains intact, and no partial generation is selectable for restore.
+
+## 12. Incremental implementation plan
+
+| Step | Deliverable | Exit evidence |
+|---|---|---|
+| 1 | Pure manifest/config validation and streaming SHA-256 verification | Unit tests for valid/invalid schema, missing file, truncation, bit flips, path traversal |
+| 2 | Local generation manager with staging, fsync, atomic publication, lock, and crash recovery | Failure-injection tests prove no partial generation is published |
+| 3 | Retention/rotation | Tests prove the last known-good generation is never removed |
+| 4 | Authenticated etcd snapshot adapter | Live disposable-cluster tests for valid/invalid credentials, timeout, and snapshot verification |
+| 5 | Isolated restore runner | Live pilot proves source isolation, exact read-back, startup failure cleanup |
+| 6 | Audit events and one-shot interval scheduler | Deterministic schedule, overlap, missed-run, audit failure tests |
+| 7 | RPO/RTO measurement | Repeatable write-marker and restore-timing results with environment recorded |
+| 8 | Off-host copy, encryption, key custody, and independent failure domains | Separate security review and multi-host recovery evidence |
+
+No production backup daemon, cloud storage, paid infrastructure, automatic off-site transfer, or destructive retention policy should be enabled before these gates pass and receive explicit deployment approval.
