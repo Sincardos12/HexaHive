@@ -116,6 +116,8 @@ class EtcdV3RestoreProbe:
                 return False
             if kvs[0].get("key") != base64.b64encode(marker_key).decode():
                 return False
+            if kvs[0].get("key") != base64.b64encode(marker_key).decode():
+                return False
             actual = base64.b64decode(kvs[0].get("value", ""), validate=True)
             return actual == marker_value
         except (HTTPError, URLError, TimeoutError, OSError, ValueError, KeyError,
@@ -134,6 +136,8 @@ class EtcdRestoreProcessSupervisor:
                  process_factory: ProcessFactory = subprocess.Popen,
                  credential_provider: Callable[[], tuple[str, str]],
                  sleep: Callable[[float], None] = time.sleep) -> None:
+        if getattr(restore, "audit", None) is not None:
+            raise ValueError("the supervisor must own restore audit lifecycle; configure adapter audit=None")
         if getattr(restore, "audit", None) is not None:
             raise ValueError("the supervisor must own restore audit lifecycle; configure adapter audit=None")
         self.restore = restore
