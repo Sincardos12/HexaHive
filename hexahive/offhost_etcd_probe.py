@@ -72,7 +72,12 @@ def _binary(name: str, fallback: str) -> str:
 def _external_repository(*, prefix: str, audit: BackupAuditLog) -> RemoteBackupRepository:
     endpoint = _required_env("HEXAHIVE_S3_ENDPOINT")
     parsed = urlsplit(endpoint)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+    insecure_local_test = (
+        os.environ.get("HEXAHIVE_S3_ALLOW_INSECURE_TEST") == "true"
+        and parsed.scheme == "http"
+        and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+    )
+    if (parsed.scheme != "https" and not insecure_local_test) or not parsed.hostname or parsed.username or parsed.password:
         raise OffhostEtcdProbeError("external S3 endpoint must use HTTPS without embedded credentials")
     credentials = {
         "aws_access_key_id": _required_env("HEXAHIVE_S3_ACCESS_KEY"),
