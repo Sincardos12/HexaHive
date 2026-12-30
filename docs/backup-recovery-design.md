@@ -1,6 +1,6 @@
 # HexaHive Backup and Recovery Design
 
-Status: design proposal; no automated production backup service is implemented.
+Status: local backup/restore prototype with a same-host S3-compatible MinIO pilot; no automated production or independent-host recovery service is implemented.
 
 Last reviewed: 2026-12-30
 
@@ -336,3 +336,18 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - Tests use independent coordinator/supervisor instances and verify both directions of overlap exclusion. Standard CI run 52717335742: **319 passed, 2 skipped, 1 warning in 8.62 seconds**; the later retention audit test raises the current standard suite to 320 passed.
 - Scope: this is a same-host filesystem lock and works only when every backup and restore caller is wired to the same lock path. Direct adapter calls that bypass the coordinator are not covered. It is not a distributed lock for multiple hosts or regions.
 - Next: test crash interruption between prune-start audit, deletion, directory fsync and completion audit; then implement off-host storage, independent recovery environments and stronger secret/key isolation.
+
+## 13. S3-compatible off-host object-storage prototype — 2026-12-30
+
+- Added `hexahive/object_storage.py` with a provider-neutral `ObjectStore` protocol, an S3-compatible `S3ObjectStore`, and `RemoteBackupRepository`.
+- Credentials are supplied by an injected callable and passed only to the SDK client constructor. They are not stored in repository configuration, manifests, object metadata, or audit events. The default SDK dependency is boto3.
+- Remote object keys are generation-scoped. Publication uses conditional `PutObject If-None-Match: *` writes: snapshot first, then remote HEAD metadata and full read-back SHA-256 verification, then manifest publication and read-back verification. Existing keys are not overwritten.
+- If publication fails after creating the snapshot or manifest, the repository attempts to delete only the objects it created. Cleanup failure is surfaced as a separate error classification. This is conditional create-only protection, not S3 Object Lock/WORM: a principal with delete permissions could remove and replace objects. Production policy must deny deletion/overwrite or enable a separately validated retention/Object Lock configuration.
+- Remote restore downloads the manifest first, validates its strict schema and generation ID, downloads the snapshot, verifies size and SHA-256, then calls the local generation store for a second verified atomic publication. The remote source is not modified.
+- The adapter supports optional S3 server-side encryption using `AES256` or `aws:kms`; configured encryption mode and KMS key ID are checked on HEAD. KMS policy, key rotation, key recovery, and MinIO KMS integration have not been independently proven.
+- The initial implementation deliberately limits a single snapshot object to 5 GiB because it uses one conditional `PutObject`; multipart conditional publication is not implemented. Larger generations fail configuration validation rather than silently switching to a weaker publication path.
+- Unit tests cover injected credentials, immutable conflict handling, snapshot-before-manifest ordering, upload interruption, partial-object cleanup, remote read-back corruption, remote snapshot corruption, manifest/generation mismatch, local restore publication, and SSE metadata.
+- Added a disposable MinIO integration workflow. The MinIO community image is pulled from a GHCR mirror because the former Docker Hub and Quay references failed in CI. The mirror is a third-party distribution, not an upstream-controlled registry. The workflow runs MinIO and the tests on the same GitHub Actions host.
+- The MinIO integration proves S3 API compatibility, upload/read-back, immutable conflict behavior and restoration into a new local directory on one CI host. It does **not** prove independent-host, cross-region, or off-site failure-domain recovery.
+- No production credentials, paid cloud storage, cloud account, or production bucket were used.
+- Remaining work: test remote endpoint/auth failures against MinIO; add manifest/object metadata verification on restore; test remote partial upload interruption against the live service; add multipart upload above 5 GiB; design S3 Object Lock/versioning and least-privilege IAM; test separate-host recovery and remote audit; add interrupted restore/backup and key-management tests.
