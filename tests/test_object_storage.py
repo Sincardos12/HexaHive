@@ -359,7 +359,7 @@ def test_concurrent_publication_of_same_generation_has_one_winner(tmp_path):
 
 @pytest.mark.parametrize(
     "key",
-    ["/absolute/key", "backups/../escape", "backups//empty", "backups/with\\x00nul"],
+    ["/absolute/key", "backups/../escape", "backups//empty", "backups/with\x00nul"],
 )
 def test_s3_object_keys_reject_unsafe_paths(key):
     with pytest.raises(ValueError, match="object key"):
