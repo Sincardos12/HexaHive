@@ -31,11 +31,14 @@ This is a local SQLite prototype. It is not a distributed governance
 consensus service, does not replicate the audit journal, and cannot protect
 against an administrator who can replace the database file or schema.
 
-The module currently creates and verifies governance certificates, but the
-existing ValidatorRegistry and MembershipLedger mutation APIs have not yet
-been switched to mandatory certificate enforcement. Do not treat this commit
-as proof that all administrative mutation paths are protected. That integration
-is the next implementation gate.
+The ValidatorRegistry now exposes an explicit `require_governance(authority)`
+bootstrap gate. Once enabled, direct `register`, `revoke`, and `rotate` calls
+fail closed without a certificate, and certificates are checked against the exact
+mutation payload including key IDs, roles, registration versions and effective
+timestamps. This protects the registry's public mutation methods, but the
+MembershipLedger and command-projection paths are not yet certificate-enforced.
+Do not treat the whole administrative surface as protected until those paths
+are integrated and tested.
 
 Governance policy transitions between epochs are deliberately fail-closed:
 a database already bound to one policy rejects opening under a different

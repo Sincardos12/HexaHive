@@ -117,7 +117,7 @@ def test_governance_required_registry_rejects_direct_rotation_and_accepts_certif
     effective_at = int(time.time() * 1000)
     payload = {
         "validator_id": "target", "old_key_id": old_id, "new_key_id": new_id,
-        "roles": ["validator", "assessor"], "effective_at": effective_at,
+        "roles": ["assessor", "validator"], "effective_at": effective_at,
         "old_registration_version": 1, "new_registration_version": 2,
     }
     with pytest.raises(VoteError, match="governance certificate is required"):
