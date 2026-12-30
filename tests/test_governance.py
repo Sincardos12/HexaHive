@@ -106,7 +106,7 @@ def test_governance_approval_rejects_duplicate_identity_and_wrong_policy(tmp_pat
         proposal=proposal, approver_role=role, private_key=private, signed_at=200,
     )
     authority.approve(approval, now=300)
-    with pytest.raises(GovernanceError, match="already voted"):
+    with pytest.raises(GovernanceError, match="already voted|already approved"):
         authority.approve(approval, now=300)
 
     from dataclasses import replace

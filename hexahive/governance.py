@@ -42,6 +42,10 @@ def _canonical(value: Any) -> bytes:
         raise GovernanceError("Governance data is not RFC 8785 canonicalizable") from exc
 
 
+def _payload_hash(action: str, payload: dict[str, Any]) -> str:
+    return hashlib.sha256(_canonical({"action": action, "payload": payload})).hexdigest()
+
+
 def _key_id(public_key: Ed25519PublicKey) -> str:
     raw = public_key.public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw
@@ -213,7 +217,7 @@ class GovernanceApproval:
             "schema_version": 1, "proposal_id": proposal.proposal_id,
             "network_id": proposal.network_id, "governance_epoch": proposal.governance_epoch,
             "policy_hash": proposal.policy_hash,
-            "payload_hash": hashlib.sha256(_canonical(proposal.signed_body())).hexdigest(),
+            "payload_hash": _payload_hash(proposal.action, proposal.payload),
             "approver_key_id": approver_key_id, "approver_role": approver_role,
             "decision": decision, "signed_at": timestamp,
         }
@@ -372,7 +376,7 @@ class GovernanceAuthority:
             conn.execute("PRAGMA foreign_keys=ON")
             body = proposal.signed_body()
             serialized = _canonical({**body, "signature": proposal.signature}).decode("utf-8")
-            digest = hashlib.sha256(_canonical(body)).hexdigest()
+            digest = _payload_hash(proposal.action, proposal.payload)
             try:
                 conn.execute(
                     "INSERT INTO governance_proposals VALUES(?,?,?,?,?,'OPEN')",
@@ -399,7 +403,7 @@ class GovernanceAuthority:
             proposal.network_id != self.policy.network_id
             or proposal.governance_epoch != self.policy.epoch
             or proposal.policy_hash != self.policy.policy_hash
-            or hashlib.sha256(_canonical(proposal.signed_body())).hexdigest() != row[1]
+            or _payload_hash(proposal.action, proposal.payload) != row[1]
         ):
             raise GovernanceError("stored governance proposal binding is invalid")
         proposer = self.registry.resolve(proposal.proposer_key_id, at_time=proposal.created_at)
@@ -529,7 +533,7 @@ class GovernanceAuthority:
             or certificate.governance_epoch != self.policy.epoch
             or certificate.policy_hash != self.policy.policy_hash
             or certificate.action != action
-            or certificate.payload_hash != hashlib.sha256(_canonical(payload)).hexdigest()
+            or certificate.payload_hash != _payload_hash(action, payload)
             or certificate.issued_at > timestamp
             or timestamp >= certificate.expires_at
             or certificate.expires_at <= certificate.issued_at
