@@ -827,12 +827,14 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Repeat the real etcd + MinIO recovery matrix after adding expired-token and interrupted-download adapter tests. Run `52808520463`: 30 passed.
 - [x] Repeat the MinIO S3 API integration. Run `52808520568`: 1 passed. This separate adapter integration fixture is not itself an etcd snapshot.
 - [x] Latest standard CI after the failure-injection additions: run `52808520509`, 360 passed, 4 skipped, 1 existing Starlette/httpx deprecation warning.
+- [x] Re-run standard CI after adding the final post-recovery S3 read-back check: run `52809553299`, 360 passed, 4 skipped, 1 existing Starlette/httpx deprecation warning.
 - [x] Record the 13 failure-injection categories and distinguish mocked/adapter-level injections from live etcd/MinIO checks in `docs/offhost-recovery-failure-injection-matrix.md`.
 - [x] Add deterministic S3 `ExpiredToken` and interrupted-download tests. The interrupted stream is closed, partial downloads are removed, and no local generation is published.
 - [x] Retire the synthetic JSON off-host probe. `hexahive/offhost_probe.py` is now a compatibility alias to the real etcd probe; it cannot produce a synthetic snapshot.
 - [x] Add `hexahive/offhost_etcd_probe.py`: create a temporary authenticated etcd 3.7.5 source with mTLS, capture through `EtcdSnapshotBackup`, publish via `RemoteBackupRepository`, and write only non-secret metadata to the workflow artifact.
 - [x] Add snapshot-boundary evidence: write a binary marker before snapshot, write a second marker after snapshot, and require the second marker to be absent after restore. Record snapshot/source revisions and measured RPO/RTO.
 - [x] Rework `.github/workflows/offhost-recovery-pilot.yml` into separate `publish-backup` and `restore-on-independent-runner` jobs on separate `ubuntu-24.04` hosted runners. Both install checksum-verified etcd 3.7.5 binaries; the restore job fetches the snapshot and manifest only from external S3.
+- [x] Add a post-recovery second S3 read-back; compare manifest bytes, manifest SHA-256, snapshot SHA-256, and audit sequence to prove the remote generation is unchanged by the restore operation (execution still pending).
 - [x] Require explicit workflow dispatch confirmation, HTTPS external S3 configuration, and a dedicated CI-only `HEXAHIVE_ETCD_ROOT_PASSWORD` secret. Do not use production credentials.
 - [~] Local real etcd recovery and same-host MinIO publication/read-back are proven. The MinIO service and etcd cluster share one GitHub Actions host; this is not an independent failure-domain recovery result.
 - [~] The independent-runner workflow has **not** been dispatched. No external S3 endpoint, disposable bucket, S3 credentials, or CI-only etcd root-password secret are configured in this session.
