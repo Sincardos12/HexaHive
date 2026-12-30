@@ -7,12 +7,19 @@ import pytest
 
 import hexahive.offhost_etcd_probe as offhost_probe
 
-from hexahive.offhost_etcd_probe import ETCD_VERSION, OffhostEtcdProbeError, _read_metadata
+from datetime import datetime, timezone
+
+from hexahive.offhost_etcd_probe import (
+    ETCD_VERSION,
+    OffhostEtcdProbeError,
+    _conservative_rpo_ms,
+    _read_metadata,
+)
 
 
 def valid_metadata() -> dict[str, object]:
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "generation_id": "etcd-123-1-ab12cd34",
         "etcd_version": ETCD_VERSION,
         "bucket": "hexahive-test-bucket",
@@ -21,6 +28,7 @@ def valid_metadata() -> dict[str, object]:
         "snapshot_size_bytes": 4096,
         "snapshot_revision": 42,
         "source_latest_revision": 43,
+        "snapshot_capture_started_at": "2026-12-30T00:00:00Z",
         "post_snapshot_written_at": "2026-12-30T00:00:01Z",
         "post_snapshot_key_b64": base64.b64encode(b"/hexahive/offhost-post/marker").decode("ascii"),
         "manifest_sha256": "b" * 64,
@@ -179,3 +187,40 @@ def test_offhost_restore_probe_fails_when_included_marker_is_not_verified(monkey
         marker_value=b"exact-binary-value",
         timeout=1,
     )
+
+
+def test_conservative_rpo_uses_capture_start_and_rounds_up_milliseconds():
+    started = datetime(2026, 12, 30, 0, 0, 0, 100, tzinfo=timezone.utc)
+    completed = datetime(2026, 12, 30, 0, 0, 1, 101, tzinfo=timezone.utc)
+
+    assert _conservative_rpo_ms(started, completed) == 1001
+
+
+@pytest.mark.parametrize(
+    ("started", "completed"),
+    [
+        (datetime(2026, 12, 30), datetime(2026, 12, 30, 0, 0, 1, tzinfo=timezone.utc)),
+        (datetime(2026, 12, 30, tzinfo=timezone.utc), datetime(2026, 12, 30, 0, 0, 1)),
+        (datetime(2026, 12, 30, 0, 0, 1, tzinfo=timezone.utc), datetime(2026, 12, 30, tzinfo=timezone.utc)),
+        (datetime(2026, 12, 30, tzinfo=timezone.utc), datetime(2026, 12, 30, tzinfo=timezone.utc)),
+    ],
+)
+def test_conservative_rpo_rejects_naive_or_nonpositive_intervals(started, completed):
+    with pytest.raises(OffhostEtcdProbeError):
+        _conservative_rpo_ms(started, completed)
+
+
+def test_real_etcd_metadata_requires_capture_start_timestamp(tmp_path):
+    metadata = valid_metadata()
+    metadata.pop("snapshot_capture_started_at")
+
+    with pytest.raises(OffhostEtcdProbeError, match="capture start"):
+        _read_metadata(write_metadata(tmp_path, metadata))
+
+
+def test_real_etcd_metadata_rejects_capture_start_after_post_snapshot_marker(tmp_path):
+    metadata = valid_metadata()
+    metadata["snapshot_capture_started_at"] = "2026-12-30T00:00:02Z"
+
+    with pytest.raises(OffhostEtcdProbeError, match="follow snapshot capture start"):
+        _read_metadata(write_metadata(tmp_path, metadata))
