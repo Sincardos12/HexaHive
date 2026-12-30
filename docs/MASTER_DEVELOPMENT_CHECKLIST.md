@@ -631,3 +631,21 @@ authority and destination-side atomic fencing for every protected external write
 - [ ] Implement isolated restore and automatic cleanup.
 - [ ] Measure RPO/RTO with repeatable transaction markers and restore timing.
 - [ ] Validate off-host storage, encryption, key custody, and independent failure-domain recovery.
+
+
+### End-to-end one-shot live backup service checkpoint — 2026-12-30
+
+- [x] Add `EtcdBackupService` to combine the interval policy, audit log, run coordinator, and snapshot adapter.
+- [x] Determine the next due time from the latest successful audit event; do not burst through multiple missed intervals.
+- [x] Invoke the real authenticated snapshot adapter through the service in the live etcd pilot.
+- [x] Verify the completed generation manifest and SHA-256 after service publication.
+- [x] Verify audit order and fields: `backup_started`, then `backup_completed` with generation ID, snapshot revision, and digest.
+- [x] Live etcd pilot run 52701415333: 28 passed in 51.14 seconds.
+- [x] Standard CI run 52701415369: 254 passed, 2 skipped, 1 warning in 5.58 seconds.
+- [~] This is a one-shot service call in a disposable same-host CI cluster, not a recurring scheduler or production backup daemon.
+- [ ] Persist schedule state and define missed-run behavior across process restart and audit rotation.
+- [ ] Invoke verified retention after a successful new generation and audit every prune decision/deletion.
+- [ ] Add crash interruption, disk-full, audit-write-failure, expired credential, and endpoint-unavailable live tests.
+- [ ] Implement isolated restore and verify sentinel key/value read-back.
+- [ ] Measure RPO/RTO using repeatable transaction markers and restore timing.
+- [ ] Validate off-host storage, encryption, key custody, and independent failure-domain recovery.
