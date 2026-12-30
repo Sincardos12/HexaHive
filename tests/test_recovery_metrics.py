@@ -35,6 +35,7 @@ def test_measure_rpo_from_latest_acknowledged_source_and_restored_markers():
         source,
         restored,
         snapshot_revision=11,
+        snapshot_size_bytes=4096,
         restore_started_at=T0 + timedelta(seconds=130),
         restore_completed_at=T0 + timedelta(seconds=142),
     )
@@ -55,6 +56,7 @@ def test_rpo_is_zero_when_all_acknowledged_markers_are_in_snapshot():
         source,
         source,
         snapshot_revision=15,
+        snapshot_size_bytes=4096,
         restore_started_at=T0,
         restore_completed_at=T0 + timedelta(seconds=2),
     )
@@ -66,11 +68,13 @@ def test_report_exposes_allowlisted_nonsecret_audit_fields():
     source = [marker(1, 10, 0), marker(2, 11, 60), marker(3, 12, 120)]
     report = measure_recovery(
         source, source[:2], snapshot_revision=11,
+        snapshot_size_bytes=4096,
         restore_started_at=T0, restore_completed_at=T0 + timedelta(seconds=1),
     )
     fields = report.to_audit_fields()
     assert fields == {
         "snapshot_revision": 11,
+        "snapshot_size_bytes": 4096,
         "source_latest_revision": 12,
         "restored_latest_revision": 11,
         "markers_written": 3,
@@ -94,6 +98,7 @@ def test_restored_marker_must_match_source_evidence_exactly(tamper):
     with pytest.raises(RecoveryMeasurementError, match="exactly match"):
         measure_recovery(
             source, restored, snapshot_revision=11,
+        snapshot_size_bytes=4096,
             restore_started_at=T0, restore_completed_at=T0 + timedelta(seconds=1),
         )
 
@@ -103,11 +108,13 @@ def test_snapshot_revision_boundary_requires_every_older_marker_and_no_newer_mar
     with pytest.raises(RecoveryMeasurementError, match="set does not match"):
         measure_recovery(
             source, [source[0]], snapshot_revision=11,
+        snapshot_size_bytes=4096,
             restore_started_at=T0, restore_completed_at=T0 + timedelta(seconds=1),
         )
     with pytest.raises(RecoveryMeasurementError, match="newer than the snapshot"):
         measure_recovery(
             source, source, snapshot_revision=11,
+        snapshot_size_bytes=4096,
             restore_started_at=T0, restore_completed_at=T0 + timedelta(seconds=1),
         )
 
@@ -117,11 +124,13 @@ def test_rejects_nonmonotonic_source_history_and_duplicate_markers():
     with pytest.raises(RecoveryMeasurementError, match="increase"):
         measure_recovery(
             [first, replace(second, revision=9)], [first],
-            snapshot_revision=10, restore_started_at=T0, restore_completed_at=T0,
+            snapshot_revision=10,
+        snapshot_size_bytes=4096, restore_started_at=T0, restore_completed_at=T0,
         )
     with pytest.raises(RecoveryMeasurementError, match="unique"):
         measure_recovery(
             [first, first], [first], snapshot_revision=10,
+        snapshot_size_bytes=4096,
             restore_started_at=T0, restore_completed_at=T0,
         )
 
@@ -130,17 +139,20 @@ def test_rejects_missing_marker_evidence_and_invalid_times():
     with pytest.raises(RecoveryMeasurementError, match="non-empty"):
         measure_recovery(
             [], [], snapshot_revision=1,
+        snapshot_size_bytes=4096,
             restore_started_at=T0, restore_completed_at=T0,
         )
     with pytest.raises(RecoveryMeasurementError, match="timezone-aware"):
         measure_recovery(
             [marker(1, 10, 0)], [marker(1, 10, 0)], snapshot_revision=10,
+        snapshot_size_bytes=4096,
             restore_started_at=datetime(2026, 12, 30, 8, 0),
             restore_completed_at=T0,
         )
     with pytest.raises(RecoveryMeasurementError, match="precedes"):
         measure_recovery(
             [marker(1, 10, 0)], [marker(1, 10, 0)], snapshot_revision=10,
+        snapshot_size_bytes=4096,
             restore_started_at=T0 + timedelta(seconds=2),
             restore_completed_at=T0 + timedelta(seconds=1),
         )
@@ -151,6 +163,7 @@ def test_recovery_report_is_written_to_allowlisted_audit_event(tmp_path):
     source = [marker(1, 10, 0), marker(2, 11, 60), marker(3, 12, 120)]
     report = measure_recovery(
         source, source[:2], snapshot_revision=11,
+        snapshot_size_bytes=4096,
         restore_started_at=T0 + timedelta(seconds=130),
         restore_completed_at=T0 + timedelta(seconds=142),
     )
@@ -166,6 +179,7 @@ def test_recovery_report_is_written_to_allowlisted_audit_event(tmp_path):
 
 @pytest.mark.parametrize("field,value", [
     ("rpo_ms", -1),
+    ("snapshot_size_bytes", 0),
     ("rto_ms", True),
     ("source_latest_revision", "12"),
     ("restored_latest_revision", -1),
