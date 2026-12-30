@@ -21,6 +21,7 @@ PAYLOAD = b"snapshot fixture for isolated restore"
 
 
 def publish_generation(tmp_path: Path) -> Path:
+    tmp_path.mkdir(parents=True, exist_ok=True)
     source = tmp_path / "source.db"
     source.write_bytes(PAYLOAD)
     manifest = BackupManifest(
