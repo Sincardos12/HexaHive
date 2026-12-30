@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
+import socket
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 import time
@@ -1335,13 +1336,25 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
     )
     generation = backup_store.publish(host_snapshot, manifest)
     host_restore_dir = tmp_path / "isolated-restored-data"
+    client_reservation = socket.socket()
+    peer_reservation = socket.socket()
+    client_reservation.bind(("127.0.0.1", 0))
+    peer_reservation.bind(("127.0.0.1", 0))
+    client_port = client_reservation.getsockname()[1]
+    peer_port = peer_reservation.getsockname()[1]
+    while peer_port == client_port:
+        peer_reservation.close()
+        peer_reservation = socket.socket()
+        peer_reservation.bind(("127.0.0.1", 0))
+        peer_port = peer_reservation.getsockname()[1]
+
     restore_audit = BackupAuditLog(tmp_path / "restore-pilot-audit.jsonl")
     restore_adapter = EtcdSnapshotRestore(
         SnapshotRestoreConfig(
             etcdutl=os.environ["ETCD_PILOT_ETCDUTL"],
             command_timeout_seconds=20,
             member_name="hexahive-restore-check",
-            peer_url="http://127.0.0.1:12380",
+            peer_url=f"http://127.0.0.1:{peer_port}",
         )
     )
 
@@ -1400,6 +1413,8 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
     managed_processes = []
 
     def start_docker_etcd(command, **kwargs):
+        client_reservation.close()
+        peer_reservation.close()
         container_name = f"hexahive-restore-supervisor-{uuid.uuid4().hex[:12]}"
         image = _docker("inspect", "--format={{.Config.Image}}", source_container)
         private_key = tmp_path / "restore-auth-private.pem"
@@ -1435,8 +1450,8 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
         RestoreProcessConfig(
             etcd="etcd",
             member_name="hexahive-restore-check",
-            client_url="http://127.0.0.1:12379",
-            peer_url="http://127.0.0.1:12380",
+            client_url=f"http://127.0.0.1:{client_port}",
+            peer_url=f"http://127.0.0.1:{peer_port}",
             startup_timeout_seconds=25,
             health_timeout_seconds=2,
             shutdown_timeout_seconds=10,
