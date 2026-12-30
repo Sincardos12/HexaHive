@@ -1105,3 +1105,260 @@ class GovernanceRuntime:
         if not self._active:
             raise GovernanceError("governance runtime has not been activated")
 
+GOVERNANCE_EVENT_DOMAIN = b"HexaHive:GovernanceEvent:v1\x00"
+GOVERNANCE_EVENT_GENESIS_HASH = "0" * 64
+
+
+@dataclass(frozen=True)
+class GovernanceEvent:
+    schema_version: int
+    network_id: str
+    sequence: int
+    previous_hash: str
+    action: str
+    payload: dict[str, Any]
+    policy_hash: str
+    certificate: dict[str, Any]
+    created_at: int
+    event_hash: str
+
+    def body(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "network_id": self.network_id,
+            "sequence": self.sequence,
+            "previous_hash": self.previous_hash,
+            "action": self.action,
+            "payload": self.payload,
+            "policy_hash": self.policy_hash,
+            "certificate": self.certificate,
+            "created_at": self.created_at,
+        }
+
+    @classmethod
+    def create(
+        cls, *, network_id: str, sequence: int, previous_hash: str,
+        action: str, payload: dict[str, Any], policy_hash: str,
+        certificate: GovernanceCertificate, created_at: int,
+    ) -> "GovernanceEvent":
+        if not isinstance(network_id, str) or not network_id or len(network_id) > 128:
+            raise GovernanceError("event network_id must contain 1..128 characters")
+        if type(sequence) is not int or sequence < 1:
+            raise GovernanceError("event sequence must be a positive integer")
+        if not isinstance(previous_hash, str) or len(previous_hash) != 64:
+            raise GovernanceError("event previous_hash must be a 64-character hash")
+        if not isinstance(action, str) or not action or len(action) > 128:
+            raise GovernanceError("event action must contain 1..128 characters")
+        if not isinstance(payload, dict):
+            raise GovernanceError("event payload must be an object")
+        if not isinstance(policy_hash, str) or len(policy_hash) != 64:
+            raise GovernanceError("event policy_hash must be a 64-character hash")
+        if not isinstance(certificate, GovernanceCertificate):
+            raise GovernanceError("event certificate must be a GovernanceCertificate")
+        if type(created_at) is not int or created_at < 0:
+            raise GovernanceError("event created_at must be a non-negative UTC Unix millisecond timestamp")
+        try:
+            bytes.fromhex(previous_hash)
+            bytes.fromhex(policy_hash)
+        except ValueError as exc:
+            raise GovernanceError("event hashes must be hexadecimal") from exc
+        unsigned = cls(
+            1, network_id, sequence, previous_hash, action, payload,
+            policy_hash, certificate.to_dict(), created_at, "",
+        )
+        event_hash = hashlib.sha256(
+            GOVERNANCE_EVENT_DOMAIN + _canonical(unsigned.body())
+        ).hexdigest()
+        return cls(**{**unsigned.__dict__, "event_hash": event_hash})
+
+    def verify_integrity(self) -> bool:
+        if (
+            type(self.schema_version) is not int or self.schema_version != 1
+            or not isinstance(self.network_id, str) or not 1 <= len(self.network_id) <= 128
+            or type(self.sequence) is not int or self.sequence < 1
+            or not isinstance(self.action, str) or not 1 <= len(self.action) <= 128
+            or type(self.created_at) is not int or self.created_at < 0
+            or not isinstance(self.payload, dict)
+            or not isinstance(self.certificate, dict)
+            or not isinstance(self.previous_hash, str) or len(self.previous_hash) != 64
+            or not isinstance(self.policy_hash, str) or len(self.policy_hash) != 64
+            or not isinstance(self.event_hash, str) or len(self.event_hash) != 64
+        ):
+            return False
+        try:
+            bytes.fromhex(self.previous_hash)
+            bytes.fromhex(self.policy_hash)
+            bytes.fromhex(self.event_hash)
+        except ValueError:
+            return False
+        expected = hashlib.sha256(
+            GOVERNANCE_EVENT_DOMAIN + _canonical(self.body())
+        ).hexdigest()
+        return expected == self.event_hash
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**self.body(), "event_hash": self.event_hash}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "GovernanceEvent":
+        required = {
+            "schema_version", "network_id", "sequence", "previous_hash",
+            "action", "payload", "policy_hash", "certificate", "created_at",
+            "event_hash",
+        }
+        if not isinstance(data, dict) or set(data) != required:
+            raise GovernanceError("governance event fields do not match schema version 1")
+        event = cls(
+            data["schema_version"], data["network_id"], data["sequence"],
+            data["previous_hash"], data["action"], data["payload"],
+            data["policy_hash"], data["certificate"], data["created_at"],
+            data["event_hash"],
+        )
+        if not event.verify_integrity():
+            raise GovernanceError("governance event hash or schema is invalid")
+        return event
+
+
+class GovernanceEventLog:
+    """Append-only, hash-linked local replica of governance-certified events.
+
+    Each instance is an independent local log. Replication requires peers to
+    exchange events and verify them against the same currently trusted policy.
+    This class does not provide global ordering or distributed consensus.
+    """
+
+    def __init__(self, db_path: str) -> None:
+        self.db_path = db_path
+        if db_path != ":memory:":
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(db_path, timeout=10) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS governance_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    network_id TEXT NOT NULL,
+                    sequence INTEGER NOT NULL,
+                    event_hash TEXT NOT NULL,
+                    previous_hash TEXT NOT NULL,
+                    event_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    UNIQUE(network_id, sequence),
+                    UNIQUE(network_id, event_hash)
+                )
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_events_no_update
+                BEFORE UPDATE ON governance_events
+                BEGIN SELECT RAISE(ABORT, 'governance events are append-only'); END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_events_no_delete
+                BEFORE DELETE ON governance_events
+                BEGIN SELECT RAISE(ABORT, 'governance events are append-only'); END
+            """)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def append(self, event: GovernanceEvent, authority: GovernanceAuthority) -> int:
+        if not isinstance(event, GovernanceEvent) or not event.verify_integrity():
+            raise GovernanceError("governance event integrity check failed")
+        if event.network_id != authority.policy.network_id:
+            raise GovernanceError("governance event belongs to another network")
+        if event.policy_hash != authority.policy.policy_hash:
+            raise GovernanceError("governance event is not bound to the current policy")
+        certificate = GovernanceCertificate.from_dict(event.certificate)
+        if (
+            certificate.network_id != event.network_id
+            or certificate.policy_hash != event.policy_hash
+            or certificate.action != event.action
+            or event.created_at < certificate.issued_at
+        ):
+            raise GovernanceError("governance event and certificate bindings do not match")
+        authority.verify_certificate(
+            certificate, action=event.action, payload=event.payload,
+            now=certificate.issued_at,
+        )
+        serialized = _canonical(event.to_dict()).decode("utf-8")
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute("""
+                SELECT event_id,event_hash,event_json FROM governance_events
+                WHERE network_id=? AND sequence=?
+            """, (event.network_id, event.sequence)).fetchone()
+            if existing is not None:
+                if existing["event_hash"] == event.event_hash and existing["event_json"] == serialized:
+                    return existing["event_id"]
+                raise GovernanceError("conflicting governance event already occupies this sequence")
+            latest = conn.execute("""
+                SELECT sequence,event_hash FROM governance_events
+                WHERE network_id=? ORDER BY sequence DESC LIMIT 1
+            """, (event.network_id,)).fetchone()
+            expected_sequence = 1 if latest is None else latest["sequence"] + 1
+            expected_previous = (
+                GOVERNANCE_EVENT_GENESIS_HASH if latest is None else latest["event_hash"]
+            )
+            if event.sequence != expected_sequence:
+                raise GovernanceError("governance event sequence is missing or out of order")
+            if event.previous_hash != expected_previous:
+                raise GovernanceError("governance event previous_hash does not match local chain head")
+            cursor = conn.execute("""
+                INSERT INTO governance_events
+                    (network_id,sequence,event_hash,previous_hash,event_json,created_at)
+                VALUES(?,?,?,?,?,?)
+            """, (
+                event.network_id, event.sequence, event.event_hash,
+                event.previous_hash, serialized, event.created_at,
+            ))
+            return int(cursor.lastrowid)
+
+    def events(
+        self, network_id: str, *, after_sequence: int = 0, limit: int = 1000,
+    ) -> list[GovernanceEvent]:
+        if not isinstance(network_id, str) or not network_id:
+            raise GovernanceError("network_id is required")
+        if type(after_sequence) is not int or after_sequence < 0:
+            raise GovernanceError("after_sequence must be a non-negative integer")
+        if type(limit) is not int or not 1 <= limit <= 10000:
+            raise GovernanceError("limit must be between 1 and 10000")
+        with self._connect() as conn:
+            rows = conn.execute("""
+                SELECT event_json FROM governance_events
+                WHERE network_id=? AND sequence>?
+                ORDER BY sequence LIMIT ?
+            """, (network_id, after_sequence, limit)).fetchall()
+        return [GovernanceEvent.from_dict(json.loads(row["event_json"])) for row in rows]
+
+    def head(self, network_id: str) -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute("""
+                SELECT sequence,event_hash FROM governance_events
+                WHERE network_id=? ORDER BY sequence DESC LIMIT 1
+            """, (network_id,)).fetchone()
+        if row is None:
+            return {"sequence": 0, "event_hash": GOVERNANCE_EVENT_GENESIS_HASH}
+        return {"sequence": row["sequence"], "event_hash": row["event_hash"]}
+
+    def verify_chain(self, network_id: str) -> bool:
+        expected_previous = GOVERNANCE_EVENT_GENESIS_HASH
+        expected_sequence = 1
+        after_sequence = 0
+        while True:
+            batch = self.events(network_id, after_sequence=after_sequence, limit=10000)
+            if not batch:
+                return True
+            for event in batch:
+                if (
+                    event.sequence != expected_sequence
+                    or event.previous_hash != expected_previous
+                    or not event.verify_integrity()
+                ):
+                    return False
+                expected_previous = event.event_hash
+                expected_sequence += 1
+                after_sequence = event.sequence
+            if len(batch) < 10000:
+                return True
+
+
