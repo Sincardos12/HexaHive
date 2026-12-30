@@ -10,6 +10,8 @@ import os
 import shutil
 import stat
 import subprocess
+import json
+from urllib.parse import urlsplit
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -80,8 +82,17 @@ class EtcdSnapshotRestore:
                 raise SnapshotRestoreError("restore destination cannot be inspected safely") from exc
 
         parent = destination.parent
-        if parent.is_symlink() or not parent.is_dir():
+        if not parent.is_dir():
             raise SnapshotRestoreError("restore destination parent must be an existing real directory")
+        absolute_parent = parent.absolute()
+        cursor = Path(absolute_parent.anchor)
+        for part in absolute_parent.parts[1:]:
+            cursor = cursor / part
+            try:
+                if stat.S_ISLNK(cursor.lstat().st_mode):
+                    raise SnapshotRestoreError("restore destination path cannot contain symlink components")
+            except FileNotFoundError as exc:
+                raise SnapshotRestoreError("restore destination parent must already exist") from exc
         resolved_parent = parent.resolve(strict=True)
         resolved_generation = generation.resolve(strict=True)
         candidate = resolved_parent / destination.name
@@ -111,10 +122,31 @@ class EtcdSnapshotRestore:
         if (
             not isinstance(cluster, str)
             or not cluster
-            or any(part.strip() == "" for part in cluster.split(","))
             or len(cluster) > 4096
         ):
             raise SnapshotRestoreError("initial_cluster is invalid")
+        members = cluster.split(",")
+        names = set()
+        for member in members:
+            if "=" not in member:
+                raise SnapshotRestoreError("initial_cluster is invalid")
+            name, peer = member.split("=", 1)
+            parsed = urlsplit(peer)
+            if (
+                not name
+                or name in names
+                or any(ch.isspace() for ch in name)
+                or parsed.scheme != "http"
+                or parsed.hostname not in {"127.0.0.1", "localhost"}
+                or parsed.port is None
+                or parsed.path not in {"", "/"}
+                or parsed.query
+                or parsed.fragment
+            ):
+                raise SnapshotRestoreError("initial_cluster must contain unique members on loopback peer URLs")
+            names.add(name)
+        if self.config.member_name not in names:
+            raise SnapshotRestoreError("initial_cluster must include the configured restore member")
 
         self._prepare_destination(destination, generation)
         created = False
@@ -123,11 +155,49 @@ class EtcdSnapshotRestore:
             created = True
             if destination.is_symlink() or not stat.S_ISDIR(destination.lstat().st_mode):
                 raise SnapshotRestoreError("restore destination was not created as a real directory")
+            snapshot_path = str(generation / manifest.snapshot_file)
+            env = {"PATH": os.environ.get("PATH", os.defpath)}
+            status_command = [
+                self.config.etcdutl, "snapshot", "status", "--write-out=json", snapshot_path
+            ]
+            try:
+                status_result = self.runner(
+                    status_command,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.config.command_timeout_seconds,
+                    env=env,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise SnapshotRestoreError("etcd snapshot status inspection timed out") from exc
+            except OSError as exc:
+                raise SnapshotRestoreError("etcdutl status tool could not be started") from exc
+            if status_result.returncode != 0:
+                diagnostic = (status_result.stderr or "").strip()[:400]
+                suffix = f"; diagnostic={diagnostic}" if diagnostic else ""
+                raise SnapshotRestoreError(
+                    f"etcd snapshot status inspection failed (exit={status_result.returncode}){suffix}"
+                )
+            try:
+                status = json.loads(status_result.stdout)
+                actual = (status["revision"], status["totalKey"], status["totalSize"])
+            except (json.JSONDecodeError, KeyError, TypeError) as exc:
+                raise SnapshotRestoreError("etcdutl returned invalid snapshot status metadata") from exc
+            expected = (manifest.revision, manifest.total_key, manifest.total_size_bytes)
+            if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in actual):
+                raise SnapshotRestoreError("etcd snapshot status contains invalid numeric metadata")
+            if actual != expected:
+                raise SnapshotRestoreError("etcd snapshot status does not match the backup manifest")
+            status_hash = status.get("hash")
+            if manifest.snapshot_status_hash is not None and status_hash != manifest.snapshot_status_hash:
+                raise SnapshotRestoreError("etcd snapshot status hash does not match the backup manifest")
+
             command = [
                 self.config.etcdutl,
                 "snapshot",
                 "restore",
-                str(generation / manifest.snapshot_file),
+                snapshot_path,
                 f"--data-dir={destination}",
                 f"--name={self.config.member_name}",
                 f"--initial-cluster={cluster}",
@@ -140,7 +210,7 @@ class EtcdSnapshotRestore:
                     capture_output=True,
                     text=True,
                     timeout=self.config.command_timeout_seconds,
-                    env={"PATH": os.environ.get("PATH", os.defpath)},
+                    env=env,
                 )
             except subprocess.TimeoutExpired as exc:
                 raise SnapshotRestoreError("etcd snapshot restore timed out") from exc
