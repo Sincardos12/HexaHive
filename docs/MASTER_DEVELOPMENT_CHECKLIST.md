@@ -828,6 +828,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Repeat the MinIO S3 API integration. Run `52808520568`: 1 passed. This separate adapter integration fixture is not itself an etcd snapshot.
 - [x] Latest standard CI after the failure-injection additions: run `52808520509`, 360 passed, 4 skipped, 1 existing Starlette/httpx deprecation warning.
 - [x] Re-run standard CI after adding the final post-recovery S3 read-back check: run `52809553299`, 360 passed, 4 skipped, 1 existing Starlette/httpx deprecation warning.
+- [x] Add unit tests for the off-host restore probe's post-snapshot marker absence check (present marker rejected; included marker must verify first). Latest standard CI run `52810088226`: 363 passed, 4 skipped, 1 existing Starlette/httpx deprecation warning.
 - [x] Record the 13 failure-injection categories and distinguish mocked/adapter-level injections from live etcd/MinIO checks in `docs/offhost-recovery-failure-injection-matrix.md`.
 - [x] Add deterministic S3 `ExpiredToken` and interrupted-download tests. The interrupted stream is closed, partial downloads are removed, and no local generation is published.
 - [x] Retire the synthetic JSON off-host probe. `hexahive/offhost_probe.py` is now a compatibility alias to the real etcd probe; it cannot produce a synthetic snapshot.
