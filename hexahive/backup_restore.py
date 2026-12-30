@@ -11,11 +11,15 @@ import shutil
 import stat
 import subprocess
 import json
+import re
+import time
+import uuid
 from urllib.parse import urlsplit
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from .backup_audit import BackupAuditLog
 from .backup_manifest import (
     BackupIntegrityError,
     BackupManifest,
@@ -66,9 +70,11 @@ class EtcdSnapshotRestore:
         config: SnapshotRestoreConfig = SnapshotRestoreConfig(),
         *,
         runner: CommandRunner = subprocess.run,
+        audit: BackupAuditLog | None = None,
     ) -> None:
         self.config = config
         self.runner = runner
+        self.audit = audit
 
     @staticmethod
     def _prepare_destination(destination: Path, generation: Path) -> None:
@@ -102,6 +108,78 @@ class EtcdSnapshotRestore:
             raise SnapshotRestoreError("restore destination cannot contain or replace the backup generation")
 
     def restore(
+        self,
+        generation_dir: str | os.PathLike[str],
+        destination_dir: str | os.PathLike[str],
+        *,
+        initial_cluster: str | None = None,
+    ) -> tuple[Path, BackupManifest, SnapshotVerification]:
+        if self.audit is None:
+            return self._restore_untracked(
+                generation_dir, destination_dir, initial_cluster=initial_cluster
+            )
+
+        generation = Path(generation_dir)
+        destination = Path(destination_dir)
+        operation_id = uuid.uuid4().hex
+        generation_id = generation.name
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", generation_id):
+            generation_id = None
+        started = time.monotonic()
+        # If the start event cannot be durably appended, fail closed before restore.
+        self.audit.record(
+            "restore_started",
+            operation_id=operation_id,
+            result="started",
+            generation_id=generation_id,
+        )
+        try:
+            result = self._restore_untracked(
+                generation_dir, destination_dir, initial_cluster=initial_cluster
+            )
+        except Exception as exc:
+            try:
+                self.audit.record(
+                    "restore_failed",
+                    operation_id=operation_id,
+                    result="failed",
+                    generation_id=generation_id,
+                    error_code=type(exc).__name__,
+                    elapsed_ms=max(0, int((time.monotonic() - started) * 1000)),
+                )
+            except Exception as audit_exc:
+                raise SnapshotRestoreError(
+                    "restore failed and failure audit event could not be persisted"
+                ) from audit_exc
+            raise
+
+        restored_path, manifest, verification = result
+        try:
+            self.audit.record(
+                "restore_completed",
+                operation_id=operation_id,
+                result="success",
+                generation_id=manifest.generation_id,
+                snapshot_revision=manifest.revision,
+                snapshot_sha256=verification.sha256,
+                elapsed_ms=max(0, int((time.monotonic() - started) * 1000)),
+            )
+        except Exception as audit_exc:
+            try:
+                if restored_path.is_symlink():
+                    restored_path.unlink()
+                elif restored_path.exists():
+                    shutil.rmtree(restored_path)
+            except OSError as cleanup_exc:
+                raise SnapshotRestoreError(
+                    "restore completed but audit failed and restored data cleanup also failed"
+                ) from cleanup_exc
+            raise SnapshotRestoreError(
+                "restore completed but completion audit failed; restored data was removed"
+            ) from audit_exc
+        return result
+
+    def _restore_untracked(
         self,
         generation_dir: str | os.PathLike[str],
         destination_dir: str | os.PathLike[str],
@@ -226,6 +304,14 @@ class EtcdSnapshotRestore:
                 raise SnapshotRestoreError("etcdutl did not leave a valid restore directory")
             return destination, manifest, verification
         except Exception:
-            if created and destination.exists() and not destination.is_symlink():
-                shutil.rmtree(destination, ignore_errors=True)
+            if created and destination.exists():
+                try:
+                    if destination.is_symlink():
+                        destination.unlink()
+                    else:
+                        shutil.rmtree(destination)
+                except OSError as cleanup_exc:
+                    raise SnapshotRestoreError(
+                        "restore failed and partial destination cleanup failed"
+                    ) from cleanup_exc
             raise
