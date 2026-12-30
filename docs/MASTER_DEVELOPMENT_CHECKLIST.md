@@ -774,6 +774,7 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Unit tests cover credentials, conditional conflicts and concurrent publication races, publication order, failed snapshot/manifest upload, partial-object cleanup, corrupted read-back, corrupted remote snapshot, corrupted manifest, generation mismatch, local restore, SSE metadata, unsafe object keys, and symlink/racing-destination download safety.
 - [x] Add MinIO S3-compatible integration workflow using a pinned GHCR mirror image; the original Docker Hub and Quay references failed to pull during CI.
 - [x] Live MinIO run 52723679987: 1 integration test passed in 0.48 seconds; upload, remote read-back, immutable conflict, restore to new local store, real invalid-credential rejection and unreachable-endpoint failure all passed.
+- [x] Live MinIO run 52725454032: 1 integration test passed in 0.56 seconds; two simultaneous writes to the same generation ID produced exactly one winner and one immutable conflict.
 - [x] Extend the live etcd 3.7.5 pilot to publish a real etcd snapshot to MinIO, restore it into a fresh local backup store, and then run the supervised etcd restore with authenticated exact-byte marker verification; verify the original local generation remains unchanged.
 - [x] Live remote recovery pilot run 52724618040: 30 passed in 61.65 seconds. Same-host CI only; MinIO and etcd ran on the same GitHub Actions runner.
 - [x] Remote snapshot measurements from that run:
