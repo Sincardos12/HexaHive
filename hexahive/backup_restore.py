@@ -1,0 +1,161 @@
+"""Fail-closed restoration of a verified etcd snapshot into a fresh data directory.
+
+This first restore layer only runs etcdutl snapshot restore. Starting an etcd
+process and validating application-level read-back are deliberately separate
+steps, added by the integration harness rather than hidden side effects here.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from .backup_manifest import (
+    BackupIntegrityError,
+    BackupManifest,
+    SnapshotVerification,
+    verify_generation,
+)
+
+
+class SnapshotRestoreError(RuntimeError):
+    """Raised when a snapshot cannot be safely restored."""
+
+
+@dataclass(frozen=True)
+class SnapshotRestoreConfig:
+    etcdutl: str = "etcdutl"
+    command_timeout_seconds: int = 60
+    member_name: str = "hexahive-restore"
+    peer_url: str = "http://127.0.0.1:2380"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.etcdutl, str) or not self.etcdutl.strip():
+            raise ValueError("etcdutl executable is required")
+        if (
+            isinstance(self.command_timeout_seconds, bool)
+            or not isinstance(self.command_timeout_seconds, int)
+            or self.command_timeout_seconds < 1
+        ):
+            raise ValueError("command_timeout_seconds must be a positive integer")
+        if (
+            not isinstance(self.member_name, str)
+            or not self.member_name
+            or any(ch.isspace() for ch in self.member_name)
+            or "=" in self.member_name
+        ):
+            raise ValueError("member_name is invalid")
+        if not isinstance(self.peer_url, str) or not self.peer_url.startswith("http://127.0.0.1:"):
+            raise ValueError("peer_url must use a loopback HTTP URL")
+
+
+CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+class EtcdSnapshotRestore:
+    """Verify a stored generation and restore it into a new isolated directory."""
+
+    def __init__(
+        self,
+        config: SnapshotRestoreConfig = SnapshotRestoreConfig(),
+        *,
+        runner: CommandRunner = subprocess.run,
+    ) -> None:
+        self.config = config
+        self.runner = runner
+
+    @staticmethod
+    def _prepare_destination(destination: Path, generation: Path) -> None:
+        if destination.exists() or destination.is_symlink():
+            if destination.is_symlink() or not destination.is_dir():
+                raise SnapshotRestoreError("restore destination must be a new real directory")
+            try:
+                if next(destination.iterdir(), None) is not None:
+                    raise SnapshotRestoreError("restore destination must be empty")
+            except OSError as exc:
+                raise SnapshotRestoreError("restore destination cannot be inspected safely") from exc
+
+        parent = destination.parent
+        if parent.is_symlink() or not parent.is_dir():
+            raise SnapshotRestoreError("restore destination parent must be an existing real directory")
+        resolved_parent = parent.resolve(strict=True)
+        resolved_generation = generation.resolve(strict=True)
+        candidate = resolved_parent / destination.name
+        if candidate == resolved_generation or resolved_generation in candidate.parents:
+            raise SnapshotRestoreError("restore destination must be outside the backup generation")
+        if candidate == resolved_generation.parent or candidate in resolved_generation.parents:
+            raise SnapshotRestoreError("restore destination cannot contain or replace the backup generation")
+
+    def restore(
+        self,
+        generation_dir: str | os.PathLike[str],
+        destination_dir: str | os.PathLike[str],
+        *,
+        initial_cluster: str | None = None,
+    ) -> tuple[Path, BackupManifest, SnapshotVerification]:
+        generation = Path(generation_dir)
+        destination = Path(destination_dir)
+        if not destination.name or destination.name in {".", ".."}:
+            raise SnapshotRestoreError("restore destination path is invalid")
+
+        try:
+            manifest, verification = verify_generation(generation)
+        except (BackupIntegrityError, OSError, ValueError) as exc:
+            raise SnapshotRestoreError("backup generation failed manifest or snapshot verification") from exc
+
+        cluster = initial_cluster or f"{self.config.member_name}={self.config.peer_url}"
+        if (
+            not isinstance(cluster, str)
+            or not cluster
+            or any(part.strip() == "" for part in cluster.split(","))
+            or len(cluster) > 4096
+        ):
+            raise SnapshotRestoreError("initial_cluster is invalid")
+
+        self._prepare_destination(destination, generation)
+        created = False
+        try:
+            destination.mkdir(mode=0o700, parents=False, exist_ok=False)
+            created = True
+            if destination.is_symlink() or not stat.S_ISDIR(destination.lstat().st_mode):
+                raise SnapshotRestoreError("restore destination was not created as a real directory")
+            command = [
+                self.config.etcdutl,
+                "snapshot",
+                "restore",
+                str(generation / manifest.snapshot_file),
+                f"--data-dir={destination}",
+                f"--name={self.config.member_name}",
+                f"--initial-cluster={cluster}",
+                f"--initial-advertise-peer-urls={self.config.peer_url}",
+            ]
+            try:
+                result = self.runner(
+                    command,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.config.command_timeout_seconds,
+                    env={"PATH": os.environ.get("PATH", os.defpath)},
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise SnapshotRestoreError("etcd snapshot restore timed out") from exc
+            except OSError as exc:
+                raise SnapshotRestoreError("etcdutl restore tool could not be started") from exc
+            if result.returncode != 0:
+                diagnostic = (result.stderr or "").strip()[:400]
+                suffix = f"; diagnostic={diagnostic}" if diagnostic else ""
+                raise SnapshotRestoreError(
+                    f"etcd snapshot restore failed (exit={result.returncode}){suffix}"
+                )
+            if not destination.is_dir() or destination.is_symlink():
+                raise SnapshotRestoreError("etcdutl did not leave a valid restore directory")
+            return destination, manifest, verification
+        except Exception:
+            if created and destination.exists() and not destination.is_symlink():
+                shutil.rmtree(destination, ignore_errors=True)
+            raise
