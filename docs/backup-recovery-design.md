@@ -151,3 +151,29 @@ For every failure, verify the source cluster is still readable, the previous las
 | 8 | Off-host copy, encryption, key custody, and independent failure domains | Separate security review and multi-host recovery evidence |
 
 No production backup daemon, cloud storage, paid infrastructure, automatic off-site transfer, or destructive retention policy should be enabled before these gates pass and receive explicit deployment approval.
+
+
+## Implementation checkpoint — 2026-12-30
+
+The first two local prototype steps have been implemented and CI-verified:
+
+- `hexahive/backup_manifest.py`: strict version-1 manifest schema, duplicate-key and non-finite JSON rejection, UTC timestamp and safe generation-label validation, validated interval/retention/size policy values, streaming SHA-256 verification, size checks, and rejection of symlinked/non-regular snapshot and manifest files.
+- `hexahive/backup_store.py`: local Linux `flock` single-writer lock, private staging directories, owner-only snapshot/manifest file modes, copy-time size/digest checks, fsync, generation verification, atomic same-filesystem publication, and refusal to overwrite an existing generation ID. Stale staging directories are reported but never automatically promoted or deleted.
+- `tests/test_backup_manifest.py` and `tests/test_backup_store.py`: schema, malformed JSON, digest, truncation, missing file, symlink, size limit, atomic publication, duplicate generation, cleanup after ordinary failures, concurrent publication, and stale staging detection tests.
+
+The standard CI run for commit `77b2614af84cf59e364a31233cfba9bae39e748d` passed **228 tests, 2 skipped, 1 warning in 7.74 seconds** (run 52694328464).
+
+Limitations: this is a local filesystem prototype for Linux. It does not invoke etcd, create snapshots, schedule runs, apply retention, write audit events, restore data, measure RPO/RTO, or provide off-host durability. Stale staging detection is diagnostic only; crash recovery policy and safe quarantine/cleanup remain unimplemented. The manifest's etcd metadata is supplied by a future adapter and is not yet independently checked against `etcdutl` in the store layer.
+
+The implementation status table is updated as follows:
+
+| Step | Current status |
+|---|---|
+| 1 — Manifest/config validation and SHA-256 verification | Implemented and unit-tested |
+| 2 — Local generation staging, lock, fsync, atomic publication, stale-staging detection | Implemented as a local prototype; crash recovery is not automatic |
+| 3 — Retention/rotation | Not implemented |
+| 4 — Authenticated etcd snapshot adapter | Not implemented |
+| 5 — Isolated restore runner | Not implemented |
+| 6 — Audit events and one-shot interval scheduler | Not implemented |
+| 7 — RPO/RTO measurement | Not implemented |
+| 8 — Off-host copy, encryption, key custody, independent failure domains | Not implemented |
