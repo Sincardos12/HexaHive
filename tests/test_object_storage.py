@@ -367,3 +367,45 @@ def test_concurrent_publication_of_same_generation_has_one_winner(tmp_path):
 def test_s3_object_keys_reject_unsafe_paths(key):
     with pytest.raises(ValueError, match="object key"):
         S3ObjectStore._validate_location("hexahive-test-bucket", key)
+
+
+
+def test_download_rejects_symlinked_parent_directory(tmp_path):
+    real_directory = tmp_path / "real"
+    real_directory.mkdir()
+    link_directory = tmp_path / "linked"
+    link_directory.symlink_to(real_directory, target_is_directory=True)
+    adapter = S3ObjectStore(FakeS3Client())
+
+    with pytest.raises(ObjectStorageError, match="symlinks"):
+        adapter.download_file(
+            "hexahive-test-bucket", "backups/generation/snapshot.db",
+            link_directory / "snapshot.db",
+        )
+
+
+def test_download_does_not_remove_racing_destination_and_closes_response(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    body = BytesIO(PAYLOAD)
+
+    class Client:
+        def get_object(self, **kwargs):
+            return {"Body": body}
+
+    destination = tmp_path / "raced-download.db"
+
+    def racing_open(path, flags, mode=0o777):
+        Path(path).write_bytes(b"created-by-another-writer")
+        raise FileExistsError("destination appeared after the initial check")
+
+    monkeypatch.setattr("hexahive.object_storage.os.open", racing_open)
+    adapter = S3ObjectStore(Client())
+
+    with pytest.raises(ObjectStorageError, match="download failed"):
+        adapter.download_file(
+            "hexahive-test-bucket", "backups/generation/snapshot.db", destination
+        )
+
+    assert destination.read_bytes() == b"created-by-another-writer"
+    assert body.closed
