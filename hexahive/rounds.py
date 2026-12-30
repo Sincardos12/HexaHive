@@ -45,7 +45,7 @@ class RoundPolicy:
     def policy_hash(self) -> str:
         """SHA-256 of the RFC 8785 canonical round-policy snapshot."""
         return hashlib.sha256(
-            b"HexaHive:RoundPolicy:v1\\x00" + rfc8785.dumps(self.snapshot())
+            b"HexaHive:RoundPolicy:v1\x00" + rfc8785.dumps(self.snapshot())
         ).hexdigest()
 
 

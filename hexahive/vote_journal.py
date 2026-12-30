@@ -59,7 +59,7 @@ class VoteJournal:
         snapshot = policy.snapshot()
         serialized = rfc8785.dumps(snapshot).decode("utf-8")
         policy_hash = hashlib.sha256(
-            b"HexaHive:RoundPolicy:v1\\x00" + serialized.encode("utf-8")
+            b"HexaHive:RoundPolicy:v1\x00" + serialized.encode("utf-8")
         ).hexdigest()
         if policy_hash != policy.policy_hash:
             raise ValueError("Round policy hash calculation mismatch")
