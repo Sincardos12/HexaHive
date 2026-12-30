@@ -129,5 +129,8 @@ def test_replay_preserves_quorum_and_equivocation_after_restart(tmp_path):
     restarted = ValidationService(policy, registry, journal)
     result = restarted.result()
     assert result.status == "CONFLICT"
-    assert result.accepted == 0
+    # Only the equivocating validator is excluded; the independent ACCEPT vote remains counted.
+    assert result.accepted == 1
+    assert result.rejected == 0
+    assert result.missing == 1
     assert result.equivocated == (members[0][1],)

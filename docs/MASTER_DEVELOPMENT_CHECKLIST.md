@@ -860,6 +860,8 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Harden in-process apply failure: after a durable journal commit, a failed VoteRound.submit now rebuilds volatile state from the authoritative journal before returning an error.
 - [x] Add fault-injection regression: persisted vote remains visible after a simulated apply failure, state is replayed, and retry is idempotent.
 - [x] Add restart regression for a quorum plus equivocation evidence; equivocated validator votes remain excluded after replay.
+- [x] Clarify replay assertion: equivocation excludes only the affected validator; an independent validator ACCEPT vote remains counted while the overall round status is CONFLICT.
+- [x] CI run 52825432381 exposed an incorrect expected count in the new replay test (377 passed, 1 failed, 5 skipped); implementation behavior matches the existing VoteRound exclusion rule. Corrected the regression assertion; a new full CI run is required before marking this checkpoint green.
 - [~] Journal and in-memory update are not one atomic storage transaction; consistency is recovered by replay. A persistent replay failure is surfaced as a hard error and requires operator intervention.
 - [~] Validator registry remains an in-memory admission/revocation source. Durable, versioned membership snapshots and historical key-revocation semantics are not yet implemented.
 - [ ] Define immutable round-epoch membership snapshots and quorum policy hashes before introducing distributed HexaUnits.
