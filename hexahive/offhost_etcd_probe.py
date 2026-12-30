@@ -459,19 +459,19 @@ def publish_probe(metadata_path: Path, work_dir: Path) -> dict[str, Any]:
                     "user", "add", ROOT_USER, f"--new-user-password={root_password}",
                     endpoint=SOURCE_GRPC_ENDPOINT, ca=ca, cert=client_cert, key=client_key,
                 )
-                _etcdctl("role", "add", "root", endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
-                _etcdctl("user", "grant-role", ROOT_USER, "root", endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
+                _etcdctl("role", "add", "root", endpoint=SOURCE_GRPC_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
+                _etcdctl("user", "grant-role", ROOT_USER, "root", endpoint=SOURCE_GRPC_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
                 _etcdctl(
                     "user", "add", APP_USER, f"--new-user-password={app_password}",
                     endpoint=SOURCE_GRPC_ENDPOINT, ca=ca, cert=client_cert, key=client_key,
                 )
-                _etcdctl("role", "add", APP_USER, endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
+                _etcdctl("role", "add", APP_USER, endpoint=SOURCE_GRPC_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
                 _etcdctl(
                     "role", "grant-permission", APP_USER, "readwrite", "/hexahive/", "--prefix",
                     endpoint=SOURCE_GRPC_ENDPOINT, ca=ca, cert=client_cert, key=client_key,
                 )
-                _etcdctl("user", "grant-role", APP_USER, APP_USER, endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
-                _etcdctl("auth", "enable", endpoint=SOURCE_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
+                _etcdctl("user", "grant-role", APP_USER, APP_USER, endpoint=SOURCE_GRPC_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
+                _etcdctl("auth", "enable", endpoint=SOURCE_GRPC_ENDPOINT, ca=ca, cert=client_cert, key=client_key)
                 marker_revision = _put_binary_marker(
                     SOURCE_ENDPOINT, ca, client_cert, client_key,
                     username=APP_USER, password=app_password,
