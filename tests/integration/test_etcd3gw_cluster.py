@@ -1364,7 +1364,8 @@ def test_snapshot_can_be_created_verified_and_restored(cluster_config):
             timeout=20,
         )
         assert status_result.returncode != 0, (
-            "etcdutl unexpectedly accepted a truncated snapshot"
+            "etcdutl unexpectedly accepted a truncated snapshot; "
+            f"stdout={status_result.stdout!r}; stderr={status_result.stderr!r}"
         )
 
         corrupt_restore_dir = f"{restore_dir}-corrupt"
@@ -1382,8 +1383,12 @@ def test_snapshot_can_be_created_verified_and_restored(cluster_config):
             timeout=20,
         )
         assert restore_result.returncode != 0, (
-            "etcdutl unexpectedly restored a truncated snapshot"
+            "etcdutl unexpectedly restored a truncated snapshot; "
+            f"stdout={restore_result.stdout!r}; stderr={restore_result.stderr!r}"
         )
 
-        # The source cluster must remain healthy and retain the original value.
-        assert _client(cluster_config, timeout=5).get(key) == [value]
+        # The source cluster must remain healthy and retain the original bytes.
+        source_value = _client(cluster_config, timeout=5).get(key)
+        assert source_value == [value.encode()], (
+            f"source etcd value changed or became unreadable: {source_value!r}"
+        )
