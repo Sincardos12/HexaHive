@@ -235,7 +235,7 @@ def test_remote_manifest_generation_mismatch_is_rejected(tmp_path):
     key = ("hexahive-test-bucket", "backups/remote-generation-001/manifest.json")
     original, metadata, encryption = client.objects[key]
     wrong = make_manifest(generation_id="different-generation").to_json().encode()
-    client.objects[key] = (wrong, metadata, encryption)
+    client.objects[key] = (wrong, {"sha256": hashlib.sha256(wrong).hexdigest()}, encryption)
     destination = BackupGenerationStore(
         tmp_path / "empty-destination",
         BackupPolicy(60, 3, 1024 * 1024),
@@ -276,3 +276,23 @@ def test_s3_server_side_encryption_is_applied_and_verified():
         assert adapter.head_object(
             "hexahive-test-bucket", "backups/generation/snapshot.db"
         )["ServerSideEncryption"] == "AES256"
+
+
+
+def test_remote_manifest_corruption_is_detected_before_snapshot_download(tmp_path):
+    generation = make_local_generation(tmp_path)
+    client = FakeS3Client()
+    repository = make_repository(client)
+    repository.publish_generation(generation)
+    key = ("hexahive-test-bucket", "backups/remote-generation-001/manifest.json")
+    original, metadata, encryption = client.objects[key]
+    client.objects[key] = (original + b" ", metadata, encryption)
+    destination = BackupGenerationStore(
+        tmp_path / "empty-destination",
+        BackupPolicy(60, 3, 1024 * 1024),
+    )
+
+    with pytest.raises(ObjectStorageError, match="manifest read-back integrity"):
+        repository.restore_generation("remote-generation-001", destination)
+
+    assert list(destination.generations_dir.glob("*")) == []
