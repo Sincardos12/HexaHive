@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 from datetime import datetime, timezone
@@ -22,7 +23,7 @@ from hexahive.membership import MembershipLedger
 from hexahive.multi_destination import BarrierIncomplete, MultiDestinationFenceBarrier
 from hexahive.fencing import CommandConflictError, EpochConflictError, StaleEpochError
 from hexahive.coordination import CoordinationAdapter, CoordinationUnavailable
-from hexahive.backup_manifest import BackupPolicy, verify_generation
+from hexahive.backup_manifest import BackupManifest, BackupPolicy, verify_generation
 from hexahive.backup_store import BackupGenerationStore
 from hexahive.etcd_snapshot_backup import (
     EtcdSnapshotBackup,
@@ -34,6 +35,7 @@ from hexahive.backup_audit import BackupAuditLog
 from hexahive.backup_runner import BackupRunCoordinator
 from hexahive.backup_schedule import BackupSchedule
 from hexahive.backup_service import EtcdBackupService
+from hexahive.backup_restore import EtcdSnapshotRestore, SnapshotRestoreConfig
 
 requests = pytest.importorskip("requests", reason="install requirements-etcd-pilot.txt for live etcd tests")
 etcd_auth = pytest.importorskip("hexahive.etcd_auth", reason="install requirements-etcd-pilot.txt for live etcd tests")
@@ -1304,17 +1306,50 @@ def test_snapshot_can_be_created_verified_and_restored(cluster_config):
     assert '"revision":' in status
     assert '"totalKey":' in status
 
-    # Restore into an isolated data directory, then boot a separate etcd
-    # process against it. The restored process uses distinct loopback ports
-    # and the same JWT signing keys as the disposable source member.
-    _docker(
-        "exec", source_container, "etcdutl", "snapshot", "restore",
-        snapshot_path,
-        f"--data-dir={restore_dir}",
-        "--name=hexahive-restore-check",
-        "--initial-cluster=hexahive-restore-check=http://127.0.0.1:12380",
-        "--initial-advertise-peer-urls=http://127.0.0.1:12380",
+    # Materialize the source snapshot as a normal immutable backup generation,
+    # then use the production restore adapter against a new host-side directory.
+    host_snapshot = tmp_path / "source-snapshot.db"
+    _docker("cp", f"{source_container}:{snapshot_path}", str(host_snapshot))
+    snapshot_status = json.loads(status)
+    snapshot_bytes = host_snapshot.read_bytes()
+    generation_id = f"restore-pilot-{uuid.uuid4().hex}"
+    manifest = BackupManifest(
+        schema_version=1,
+        generation_id=generation_id,
+        created_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        etcd_version="3.7.5",
+        environment="ci",
+        snapshot_file="snapshot.db",
+        snapshot_size_bytes=len(snapshot_bytes),
+        snapshot_sha256=hashlib.sha256(snapshot_bytes).hexdigest(),
+        revision=snapshot_status["revision"],
+        total_key=snapshot_status["totalKey"],
+        total_size_bytes=snapshot_status["totalSize"],
+        snapshot_status_hash=snapshot_status.get("hash"),
     )
+    backup_store = BackupGenerationStore(
+        tmp_path / "restore-pilot-backup-store",
+        BackupPolicy(interval_seconds=300, retention_generations=2, max_snapshot_bytes=64 * 1024 * 1024),
+    )
+    generation = backup_store.publish(host_snapshot, manifest)
+    host_restore_dir = tmp_path / "isolated-restored-data"
+    restore_adapter = EtcdSnapshotRestore(
+        SnapshotRestoreConfig(
+            etcdutl=os.environ["ETCD_PILOT_ETCDUTL"],
+            command_timeout_seconds=20,
+            member_name="hexahive-restore-check",
+            peer_url="http://127.0.0.1:12380",
+        )
+    )
+    restored_path, restored_manifest, restored_verification = restore_adapter.restore(
+        generation, host_restore_dir
+    )
+    assert restored_manifest.generation_id == generation_id
+    assert restored_verification.sha256 == manifest.snapshot_sha256
+
+    # Copy only the isolated restored directory into the disposable member
+    # container so a second etcd process can validate a real read-back.
+    _docker("cp", str(restored_path), f"{source_container}:{restore_dir}")
     _docker(
         "exec", "-d", source_container, "etcd",
         "--name=hexahive-restore-check",
