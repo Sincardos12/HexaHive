@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import replace
 import hashlib
 import json
 import subprocess
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from hexahive.backup_audit import BackupAuditLog
+from hexahive.backup_runner import BackupRunCoordinator
 from hexahive.backup_manifest import BackupManifest, SnapshotVerification
 from hexahive.restore_supervisor import (
     EtcdRestoreProcessSupervisor,
@@ -86,7 +88,7 @@ class FakeProbe:
 
 
 def make_supervisor(tmp_path, *, process=None, probe=None, process_factory=None,
-                    keep=False, audit=None, startup=0.03, entered=None):
+                    keep=False, audit=None, startup=0.03, entered=None, coordination_lock_path=None):
     generation = tmp_path / "backup-store" / "generations" / "generation-1"
     generation.mkdir(parents=True)
     (generation / "snapshot.db").write_bytes(b"data")
@@ -104,6 +106,7 @@ def make_supervisor(tmp_path, *, process=None, probe=None, process_factory=None,
             peer_url="http://127.0.0.1:22380",
             startup_timeout_seconds=startup, health_timeout_seconds=0.01,
             shutdown_timeout_seconds=0.01, keep_successful_data=keep,
+            coordination_lock_path=coordination_lock_path,
         ),
         probe, audit=audit or BackupAuditLog(tmp_path / "audit.jsonl"),
         process_factory=factory,
@@ -346,3 +349,85 @@ def test_startup_configuration_uses_restored_member_cluster_flags(tmp_path):
     assert "--initial-cluster=restore-test=http://127.0.0.1:22380" in commands[0]
     assert "--initial-cluster-state=new" in commands[0]
     assert "--auth-token=jwt,test-config" in commands[0]
+
+
+
+def test_backup_invocation_is_skipped_while_restore_holds_shared_lock(tmp_path):
+    run_audit = BackupAuditLog(tmp_path / "backup-audit.jsonl")
+    coordinator = BackupRunCoordinator(tmp_path / "shared-run", run_audit)
+    entered = threading.Event()
+    release = threading.Event()
+
+    class BlockingProbe:
+        def verify(self, endpoint, **kwargs):
+            entered.set()
+            assert release.wait(timeout=2)
+            return True
+
+    supervisor, generation, restored, _, _ = make_supervisor(
+        tmp_path / "restore-run",
+        probe=BlockingProbe(),
+        coordination_lock_path=coordinator.lock_path,
+    )
+    errors = []
+    worker = threading.Thread(target=lambda: _run_supervised(
+        supervisor, generation, restored, errors
+    ))
+    worker.start()
+    assert entered.wait(timeout=1)
+
+    skipped = coordinator.run_once(lambda: generation)
+
+    release.set()
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert errors == []
+    assert skipped is None
+    assert run_audit.read_events()[-1]["event_type"] == "backup_skipped"
+    assert run_audit.read_events()[-1]["result"] == "overlap"
+
+
+def _run_supervised(supervisor, generation, restored, errors):
+    try:
+        supervisor.restore_and_verify(generation, restored, marker_key=b"k", marker_value=b"v")
+    except Exception as exc:
+        errors.append(exc)
+
+
+def test_restore_is_rejected_while_backup_holds_shared_lock(tmp_path):
+    run_audit = BackupAuditLog(tmp_path / "backup-audit.jsonl")
+    coordinator = BackupRunCoordinator(tmp_path / "shared-run", run_audit)
+    entered = threading.Event()
+    release = threading.Event()
+    errors = []
+
+    def slow_backup():
+        entered.set()
+        assert release.wait(timeout=2)
+        raise RuntimeError("injected backup interruption")
+
+    worker = threading.Thread(target=lambda: _run_backup(coordinator, slow_backup, errors))
+    worker.start()
+    assert entered.wait(timeout=1)
+
+    supervisor, generation, restored, _, _ = make_supervisor(
+        tmp_path / "restore-run",
+        coordination_lock_path=coordinator.lock_path,
+    )
+    with pytest.raises(RestoreSupervisorError, match="another backup or restore"):
+        supervisor.restore_and_verify(generation, restored, marker_key=b"k", marker_value=b"v")
+    assert not restored.exists()
+
+    release.set()
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert len(errors) == 1
+    assert isinstance(errors[0], RuntimeError)
+    assert run_audit.read_events()[-1]["event_type"] == "backup_failed"
+
+
+def _run_backup(coordinator, operation, errors):
+    try:
+        coordinator.run_once(operation)
+    except Exception as exc:
+        errors.append(exc)
