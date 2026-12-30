@@ -6,6 +6,7 @@ CERT_DIR="$(mktemp -d)"
 CONTAINER_NAME="hexahive-etcd-pilot-${GITHUB_RUN_ID:-local}"
 ETCD_IMAGE="gcr.io/etcd-development/etcd:v3.7.5"
 ETCD_ENDPOINT="https://127.0.0.1:2379"
+ETCD_VERSION="3.7.5"
 
 cleanup() {
   sudo nginx -s quit -c "$CERT_DIR/nginx.conf" -p "$CERT_DIR/nginx-prefix" >/dev/null 2>&1 || true
@@ -120,5 +121,27 @@ export ETCD_PILOT_CLIENT_KEY="$CERT_DIR/client.key"
 export ETCD_PILOT_USER="hexahive"
 export ETCD_PILOT_PASSWORD="hh-app-ci-password"
 
+# Use the exact same upstream etcd release for host-side snapshot/restore
+# tooling and the disposable source container. Verify the release archive
+# against the checksum published alongside the official release.
+ARCHIVE="etcd-v${ETCD_VERSION}-linux-amd64.tar.gz"
+RELEASE_URL="https://github.com/etcd-io/etcd/releases/download/v${ETCD_VERSION}"
+curl -fsSL "${RELEASE_URL}/${ARCHIVE}" -o "$CERT_DIR/${ARCHIVE}"
+curl -fsSL "${RELEASE_URL}/SHA256SUMS" -o "$CERT_DIR/SHA256SUMS"
+(
+  cd "$CERT_DIR"
+  grep "  ${ARCHIVE}$" SHA256SUMS | sha256sum --check --status
+)
+mkdir -p "$CERT_DIR/etcd-bin"
+tar -xzf "$CERT_DIR/${ARCHIVE}" -C "$CERT_DIR/etcd-bin" \
+  --strip-components=1 "etcd-v${ETCD_VERSION}-linux-amd64/etcd" \
+  "etcd-v${ETCD_VERSION}-linux-amd64/etcdctl" \
+  "etcd-v${ETCD_VERSION}-linux-amd64/etcdutl"
+export PATH="$CERT_DIR/etcd-bin:$PATH"
+export ETCD_BINARY="$CERT_DIR/etcd-bin/etcd"
+export ETCDCTL="$CERT_DIR/etcd-bin/etcdctl"
+export ETCDUTL="$CERT_DIR/etcd-bin/etcdutl"
+
 cd "$ROOT_DIR"
-pytest -q tests/integration/test_etcd3gw_compatibility.py
+pytest -q tests/integration/test_etcd3gw_compatibility.py \
+  tests/integration/test_real_etcd_snapshot_recovery.py
