@@ -138,6 +138,9 @@ export ETCD_PILOT_CLIENT_CERT="$CERT_DIR/client.crt"
 export ETCD_PILOT_CLIENT_KEY="$CERT_DIR/client.key"
 export ETCD_PILOT_USER="hexahive"
 export ETCD_PILOT_PASSWORD="hh-app-ci-password"
+# etcd restricts the Maintenance.Snapshot RPC to the root role.
+export ETCD_PILOT_SNAPSHOT_USER="root"
+export ETCD_PILOT_SNAPSHOT_PASSWORD="hh-root-ci-password"
 
 # Use the exact same upstream etcd release for host-side snapshot/restore
 # tooling and the disposable source container. Verify the release archive
