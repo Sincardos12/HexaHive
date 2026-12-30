@@ -31,14 +31,23 @@ This is a local SQLite prototype. It is not a distributed governance
 consensus service, does not replicate the audit journal, and cannot protect
 against an administrator who can replace the database file or schema.
 
-The ValidatorRegistry now exposes an explicit `require_governance(authority)`
+The ValidatorRegistry exposes an explicit `require_governance(authority)`
 bootstrap gate. Once enabled, direct `register`, `revoke`, and `rotate` calls
 fail closed without a certificate, and certificates are checked against the exact
 mutation payload including key IDs, roles, registration versions and effective
-timestamps. This protects the registry's public mutation methods, but the
-MembershipLedger and command-projection paths are not yet certificate-enforced.
-Do not treat the whole administrative surface as protected until those paths
-are integrated and tested.
+timestamps.
+
+The MembershipLedger also supports a governance-required mode. In that mode,
+`propose`, `commit`, and `abort` require certificates bound to the exact
+revision intent or revision hash. The fenced command path carries the portable
+certificate evidence in its command payload, and the projection consumer
+re-verifies it against the command journal's creation timestamp so certificate
+expiry is enforced at append time rather than invalidating a delayed replay.
+
+The membership ledger remains a local SQLite projection, and this work does not
+establish distributed consensus or prove that the command journal is replicated.
+All administrative paths must still be configured with governance-required mode
+before being exposed to operators.
 
 Governance policy transitions between epochs are deliberately fail-closed:
 a database already bound to one policy rejects opening under a different

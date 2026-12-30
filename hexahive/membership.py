@@ -11,9 +11,10 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from datetime import datetime, timezone
 from contextlib import closing
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 
 GENESIS_HASH = "0" * 64
@@ -27,13 +28,27 @@ class MembershipError(RuntimeError):
 class MembershipLedger:
     """Persistent local membership revision and append-only audit ledger."""
 
-    def __init__(self, database_path: str, *, group_id: str = "default") -> None:
+    def __init__(
+        self, database_path: str, *, group_id: str = "default",
+        governance_authority: object | None = None,
+        governance_required: bool = False,
+    ) -> None:
         if database_path == ":memory:":
             raise ValueError("membership ledger must be file-backed")
         if not isinstance(group_id, str) or not group_id.strip() or len(group_id) > 128:
             raise ValueError("group_id must be a non-empty string of at most 128 characters")
+        if type(governance_required) is not bool:
+            raise ValueError("governance_required must be a boolean")
+        if governance_required and governance_authority is None:
+            raise ValueError("governance_required needs an authority")
+        if governance_authority is not None and not callable(
+            getattr(governance_authority, "verify_certificate", None)
+        ):
+            raise TypeError("governance_authority must verify certificates")
         self.database_path = database_path
         self.group_id = group_id
+        self._governance_authority = governance_authority
+        self._governance_required = governance_required
         Path(database_path).parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn:
             conn.executescript("""
@@ -75,6 +90,30 @@ class MembershipLedger:
                     BEFORE DELETE ON membership_audit
                     BEGIN SELECT RAISE(ABORT, 'membership audit is append-only'); END;
             """)
+
+    def require_governance(self, authority: object) -> None:
+        """Enable fail-closed authorization after the governance genesis is ready."""
+        if not callable(getattr(authority, "verify_certificate", None)):
+            raise TypeError("authority must verify governance certificates")
+        self._governance_authority = authority
+        self._governance_required = True
+
+    def _authorize_governance(
+        self, action: str, payload: dict[str, Any],
+        certificate: object | None, *, now: int | None = None,
+    ) -> None:
+        if certificate is None:
+            if self._governance_required:
+                raise MembershipError("a governance certificate is required for membership mutation")
+            return
+        if self._governance_authority is None:
+            raise MembershipError("no governance authority is configured")
+        try:
+            self._governance_authority.verify_certificate(
+                certificate, action=action, payload=payload, now=now
+            )
+        except Exception as exc:
+            raise MembershipError("membership mutation is not authorized by governance") from exc
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.database_path, timeout=15, isolation_level=None)
@@ -136,6 +175,7 @@ class MembershipLedger:
         fencing_destinations: Iterable[str],
         actor: str,
         reason: str,
+        governance_certificate: object | None = None,
     ) -> dict[str, object]:
         if not isinstance(revision_id, str) or not revision_id.strip() or len(revision_id) > 128:
             raise ValueError("revision_id must be a non-empty string of at most 128 characters")
@@ -153,6 +193,17 @@ class MembershipLedger:
             raise ValueError("every active destination must be a fencing participant")
 
         active_json, fencing_json = self._json(active), self._json(fencing)
+        self._authorize_governance(
+            "MEMBERSHIP_PROPOSE",
+            {
+                "group_id": self.group_id, "revision_id": revision_id,
+                "coordinator_epoch": coordinator_epoch,
+                "active_destinations": list(active),
+                "fencing_destinations": list(fencing),
+                "actor": actor, "reason": reason,
+            },
+            governance_certificate,
+        )
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             pending = conn.execute(
@@ -276,6 +327,7 @@ class MembershipLedger:
     def commit_via_dispatcher(
         self, revision_id: str, *, actor: str, dispatcher: object,
         barrier: object, leader: object,
+        governance_certificate: object | None = None,
     ) -> dict[str, object]:
         """Commit membership as a command at the coordinator's fenced boundary.
 
@@ -304,6 +356,14 @@ class MembershipLedger:
             f"{self.group_id}:{revision_id}".encode("utf-8")
         ).hexdigest()
         command_id = f"membership-commit-{command_digest}"
+        commit_authorization = {
+            "group_id": self.group_id, "revision_id": revision_id,
+            "revision_hash": revision["revision_hash"],
+            "coordinator_epoch": leader.epoch, "actor": actor,
+        }
+        self._authorize_governance(
+            "MEMBERSHIP_COMMIT", commit_authorization, governance_certificate
+        )
         payload = {
             "type": "MEMBERSHIP_COMMIT",
             "group_id": self.group_id,
@@ -315,9 +375,12 @@ class MembershipLedger:
             "fencing_destinations": revision["fencing_destinations"],
             "actor": actor,
         }
+        if governance_certificate is not None:
+            payload["governance_certificate"] = governance_certificate.to_dict()
         event_id = dispatch(leader, command_id, payload)
         return self.commit(
-            revision_id, actor=actor, command_event_id=event_id
+            revision_id, actor=actor, command_event_id=event_id,
+            governance_certificate=governance_certificate,
         )
 
     def apply_commit_event(self, event: dict[str, object]) -> dict[str, object]:
@@ -353,6 +416,36 @@ class MembershipLedger:
         actor = payload.get("actor")
         if not isinstance(actor, str) or not actor.strip() or len(actor) > 256:
             raise MembershipError("command event has an invalid actor")
+        revision_for_auth = self.get_revision_by_id(revision_id)
+        commit_authorization = {
+            "group_id": self.group_id, "revision_id": revision_id,
+            "revision_hash": revision_for_auth["revision_hash"],
+            "coordinator_epoch": epoch, "actor": actor,
+        }
+        raw_certificate = payload.get("governance_certificate")
+        certificate = None
+        if raw_certificate is not None:
+            from .governance import GovernanceCertificate
+            try:
+                certificate = GovernanceCertificate.from_dict(raw_certificate)
+            except Exception as exc:
+                raise MembershipError("command event contains an invalid governance certificate") from exc
+        command_time: int | None = None
+        if certificate is not None:
+            created_at = event.get("created_at")
+            if not isinstance(created_at, str):
+                raise MembershipError("governance-protected command event requires created_at")
+            try:
+                parsed_time = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+                if parsed_time.tzinfo is None:
+                    raise ValueError("timezone is required")
+                command_time = int(parsed_time.astimezone(timezone.utc).timestamp() * 1000)
+            except ValueError as exc:
+                raise MembershipError("command event has an invalid created_at timestamp") from exc
+        self._authorize_governance(
+            "MEMBERSHIP_COMMIT", commit_authorization, certificate,
+            now=command_time,
+        )
 
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -408,7 +501,8 @@ class MembershipLedger:
         return self.get_revision(row["revision"])
 
     def commit_from_barrier(
-        self, revision_id: str, *, actor: str, barrier: object, leader: object
+        self, revision_id: str, *, actor: str, barrier: object, leader: object,
+        governance_certificate: object | None = None,
     ) -> dict[str, object]:
         """Revalidate the live barrier before commit (not cross-store atomic).
 
@@ -417,15 +511,20 @@ class MembershipLedger:
         backed serialization boundary.
         """
         self.mark_ready_from_barrier(revision_id, barrier, leader)
-        return self.commit(revision_id, actor=actor)
+        return self.commit(
+            revision_id, actor=actor, governance_certificate=governance_certificate
+        )
 
-    def commit(self, revision_id: str, *, actor: str, command_event_id: int | None = None) -> dict[str, object]:
+    def commit(
+        self, revision_id: str, *, actor: str, command_event_id: int | None = None,
+        governance_certificate: object | None = None,
+    ) -> dict[str, object]:
         if not isinstance(actor, str) or not actor.strip() or len(actor) > 256:
             raise ValueError("actor must be a non-empty string of at most 256 characters")
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT revision, revision_hash, status FROM membership_revisions "
+                "SELECT revision, coordinator_epoch, revision_hash, status FROM membership_revisions "
                 "WHERE group_id=? AND revision_id=?", (self.group_id, revision_id)
             ).fetchone()
             if row is None:
@@ -434,6 +533,15 @@ class MembershipLedger:
             if row["status"] != "READY":
                 conn.rollback()
                 raise MembershipError("revision cannot commit before the fencing barrier is READY")
+            self._authorize_governance(
+                "MEMBERSHIP_COMMIT",
+                {
+                    "group_id": self.group_id, "revision_id": revision_id,
+                    "revision_hash": row["revision_hash"],
+                    "coordinator_epoch": row["coordinator_epoch"], "actor": actor,
+                },
+                governance_certificate,
+            )
             conn.execute(
                 "UPDATE membership_revisions SET status='COMMITTED' WHERE group_id=? AND revision=?",
                 (self.group_id, row["revision"]),
@@ -450,11 +558,24 @@ class MembershipLedger:
             conn.commit()
         return self.get_revision(row["revision"])
 
-    def abort(self, revision_id: str, *, actor: str, reason: str) -> dict[str, object]:
+    def abort(
+        self, revision_id: str, *, actor: str, reason: str,
+        governance_certificate: object | None = None,
+    ) -> dict[str, object]:
         if not isinstance(actor, str) or not actor.strip() or len(actor) > 256:
             raise ValueError("actor must be a non-empty string of at most 256 characters")
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
             raise ValueError("reason must be a non-empty string of at most 2000 characters")
+        revision_for_auth = self.get_revision_by_id(revision_id)
+        self._authorize_governance(
+            "MEMBERSHIP_ABORT",
+            {
+                "group_id": self.group_id, "revision_id": revision_id,
+                "revision_hash": revision_for_auth["revision_hash"],
+                "actor": actor, "reason": reason,
+            },
+            governance_certificate,
+        )
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(

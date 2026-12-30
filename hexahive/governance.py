@@ -243,6 +243,40 @@ class GovernanceCertificate:
     expires_at: int
     certificate_hash: str
 
+    def to_dict(self) -> dict[str, Any]:
+        """Return a JSON-safe, lossless certificate representation."""
+        return {
+            "proposal_id": self.proposal_id, "network_id": self.network_id,
+            "governance_epoch": self.governance_epoch, "policy_hash": self.policy_hash,
+            "action": self.action, "payload_hash": self.payload_hash,
+            "approval_key_ids": list(self.approval_key_ids),
+            "approvals": [dict(item) for item in self.approvals],
+            "issued_at": self.issued_at, "expires_at": self.expires_at,
+            "certificate_hash": self.certificate_hash,
+        }
+
+    @classmethod
+    def from_dict(cls, value: dict[str, Any]) -> "GovernanceCertificate":
+        fields = {
+            "proposal_id", "network_id", "governance_epoch", "policy_hash",
+            "action", "payload_hash", "approval_key_ids", "approvals",
+            "issued_at", "expires_at", "certificate_hash",
+        }
+        if not isinstance(value, dict) or set(value) != fields:
+            raise GovernanceError("Invalid serialized governance certificate fields")
+        if (
+            not isinstance(value["approval_key_ids"], list)
+            or not isinstance(value["approvals"], list)
+            or any(not isinstance(item, dict) for item in value["approvals"])
+        ):
+            raise GovernanceError("Invalid serialized governance certificate evidence")
+        return cls(
+            value["proposal_id"], value["network_id"], value["governance_epoch"],
+            value["policy_hash"], value["action"], value["payload_hash"],
+            tuple(value["approval_key_ids"]), tuple(dict(item) for item in value["approvals"]),
+            value["issued_at"], value["expires_at"], value["certificate_hash"],
+        )
+
 
 class GovernanceAuthority:
     """Local audited governance authority pinned to an explicit genesis key."""
