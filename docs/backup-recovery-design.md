@@ -242,3 +242,17 @@ Current step 4 status: **prototype implemented and unit-tested; live adapter int
 - Standard CI run 52701415369: **254 passed, 2 skipped, 1 warning in 5.58 seconds**.
 - Unit tests for interval due/not-due and single catch-up behavior are in `tests/test_backup_service.py`; standard CI on commit `1f459d3fca8fc2dc259804a868784dd1b7e1cbd6` passed **254 tests, 2 skipped, 1 warning in 7.63 seconds** (run 52701259948).
 - Limitations: this is a one-shot, same-host test. It does not persist scheduler state outside the local audit log, start a daemon, run on a recurring timer, invoke retention automatically, restore snapshots, or establish production RPO/RTO.
+
+
+### Isolated snapshot restore adapter — 2026-12-30
+
+- Added `hexahive/backup_restore.py` with `EtcdSnapshotRestore` and validated `SnapshotRestoreConfig`.
+- Restore verifies the full generation manifest and snapshot SHA-256 before creating the destination.
+- It runs `etcdutl snapshot status --write-out=json` and compares the snapshot revision, key count, and total size with the manifest; when the manifest carries etcd's snapshot hash, that value is checked too.
+- The adapter refuses existing non-empty destinations, symlink destinations and symlinked parent components, paths inside/overlapping the backup generation, non-loopback peer URLs, malformed cluster membership, and missing restore parents.
+- Restore uses a bounded subprocess timeout and a restricted child environment containing only `PATH`. Failed status inspection, tool launch, timeout, or restore command removes the newly-created partial destination. The source generation is never modified.
+- Unit tests cover successful command construction, SHA/manifest corruption, destination safety, metadata mismatch, tool failure, timeout, missing executable, and cleanup.
+- Standard CI run 52704192348, commit `c488337eb010abd96a6baf656eaa583f752c39f6`: **263 passed, 2 skipped, 1 warning in 7.39 seconds**.
+- The live three-member etcd pilot now exercises this adapter: it creates a real snapshot, publishes a local immutable generation, restores it with the copied etcd 3.7.5 `etcdutl` binary to a new host directory, copies that restored directory into the disposable member container, starts a separate etcd process on distinct loopback ports, authenticates with the pilot root account, and reads back the exact marker value.
+- Live etcd pilot run 52704192325: **28 passed in 52.19 seconds**. The test subsequently verifies the original source cluster still returns the original marker after the corrupt-snapshot rejection checks.
+- Limitations: this is a same-host disposable CI proof. The adapter restores data but does not itself supervise the restored etcd process, authenticate its endpoint, perform application-level marker checks, or manage process cleanup. The integration harness performs the process start/read-back, and the disposable container is removed by pilot cleanup. No independent-host recovery, production RPO/RTO, or production restore service is established.
