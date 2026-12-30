@@ -1280,7 +1280,8 @@ def test_stopped_follower_catches_up_after_restart(cluster_config):
         assert follower_client.get(key) == [value]
 
 
-def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config):
+@pytest.mark.parametrize("payload_size_bytes", [16 * 1024, 256 * 1024, 1024 * 1024])
+def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config, payload_size_bytes):
     """Create an authenticated cluster snapshot and restore it into a fresh data dir."""
     statuses, leader_id = _wait_for_consistent_leader(
         cluster_config, cluster_config["ports"]
@@ -1290,11 +1291,11 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
     snapshot_path = f"/tmp/hexahive-snapshot-{uuid.uuid4().hex}.db"
     restore_dir = f"/tmp/hexahive-restore-{uuid.uuid4().hex}"
     key = f"/hexahive/backup-restore/{uuid.uuid4().hex}"
-    value = f"snapshot-value-{uuid.uuid4().hex}"
+    value = f"snapshot-value-{uuid.uuid4().hex}".encode() + b"x" * payload_size_bytes
     post_snapshot_key = f"/hexahive/backup-restore-after/{uuid.uuid4().hex}"
     post_snapshot_value = f"post-snapshot-value-{uuid.uuid4().hex}".encode()
     source_client = _client(cluster_config, root=True)
-    source_client.put(key.encode(), value.encode())
+    source_client.put(key.encode(), value)
     marker_one_acknowledged_at = datetime.now(timezone.utc)
 
     def source_marker_revision(marker_key):
@@ -1313,7 +1314,7 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
 
     marker_one = RecoveryMarker(
         marker_id="marker-before-snapshot", sequence=1,
-        key=key.encode(), value=value.encode(),
+        key=key.encode(), value=value,
         acknowledged_at=marker_one_acknowledged_at,
         revision=source_marker_revision(key.encode()),
     )
@@ -1553,7 +1554,7 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
     )
     try:
         restored_path, restored_manifest, restored_verification = supervisor.restore_and_verify(
-            generation, host_restore_dir, marker_key=key.encode(), marker_value=value.encode()
+            generation, host_restore_dir, marker_key=key.encode(), marker_value=value
         )
     except Exception as exc:
         diagnostic = managed_processes[-1].diagnostic if managed_processes else "no process container was created"
@@ -1577,6 +1578,7 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
         [marker_one, marker_two],
         [recovery_probe.restored_marker],
         snapshot_revision=snapshot_status["revision"],
+        snapshot_size_bytes=len(snapshot_bytes),
         restore_started_at=restore_started_at,
         restore_completed_at=restore_completed_at,
     )
@@ -1592,7 +1594,8 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
     assert measured_event["source_latest_revision"] == marker_two.revision
     assert measured_event["restored_latest_revision"] == marker_one.revision
     print(
-        f"RECOVERY_METRICS rpo_ms={report.rpo_ms} rto_ms={report.rto_ms} "
+        f"RECOVERY_METRICS payload_size_bytes={payload_size_bytes} snapshot_size_bytes={report.snapshot_size_bytes} "
+        f"rpo_ms={report.rpo_ms} rto_ms={report.rto_ms} "
         f"snapshot_revision={report.snapshot_revision} "
         f"source_latest_revision={report.source_latest_revision} "
         f"restored_latest_revision={report.restored_latest_revision}"
@@ -1649,7 +1652,7 @@ def test_snapshot_can_be_created_verified_and_restored(tmp_path, cluster_config)
 
         # The source cluster must remain healthy and retain the original bytes.
         source_value = _client(cluster_config, timeout=5).get(key)
-        assert source_value == [value.encode()], (
+        assert source_value == [value], (
             f"source etcd value changed or became unreadable: {source_value!r}"
         )
 
