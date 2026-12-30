@@ -67,7 +67,6 @@ for index in 0 1 2; do
     --listen-client-urls="http://0.0.0.0:2379,https://0.0.0.0:2381" \
     --advertise-client-urls="http://etcd$index:2379,https://etcd$index:2381" \
     --cert-file=/certs/server.crt --key-file=/certs/server.key \
-    --trusted-ca-file=/certs/ca.crt --client-cert-auth=true \
     --listen-peer-urls="https://0.0.0.0:2380" \
     --initial-advertise-peer-urls="https://etcd$index:2380" \
     --initial-cluster="$INITIAL_CLUSTER" \
