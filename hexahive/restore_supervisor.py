@@ -163,17 +163,17 @@ class EtcdRestoreProcessSupervisor:
         terminate_failed = False
         try:
             process.terminate()
-        except OSError:
+        except Exception:
             terminate_failed = True
         if not terminate_failed:
             try:
                 process.wait(timeout=timeout)
                 return
-            except subprocess.TimeoutExpired:
+            except Exception:
                 pass
         try:
             process.kill()
-        except OSError:
+        except Exception:
             pass
         try:
             process.wait(timeout=timeout)
