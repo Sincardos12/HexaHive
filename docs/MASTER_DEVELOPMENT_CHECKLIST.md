@@ -727,10 +727,14 @@ authority and destination-side atomic fencing for every protected external write
 - [x] Enforce snapshot revision boundary: every source marker at/below the snapshot revision must be present in restored evidence; newer markers must be absent.
 - [x] Add `recovery_measured` audit event with RPO/RTO milliseconds, marker counts/IDs, snapshot revision and source/restored revisions.
 - [x] Extend live etcd 3.7.5 pilot with pre-snapshot and post-snapshot transaction markers; authenticate and compare restored marker bytes; prove post-snapshot marker is absent.
-- [x] Standard CI run 52714706467: 311 passed, 2 skipped, 1 warning in 6.77 seconds.
-- [x] Live pilot run 52714706538: 28 passed in 52.53 seconds; observed RPO 260 ms, RTO 831 ms, snapshot revision 111, source latest marker revision 112, restored latest marker revision 111.
-- [~] The observed values are one controlled same-host run, not stable targets or production guarantees.
-- [ ] Repeat measurements across several snapshot sizes and multiple trials; record per-run results and variance.
+- [x] Standard CI run 52715531380: 312 passed, 2 skipped, 1 warning in 8.76 seconds.
+- [x] Live etcd 3.7.5 pilot run 52715663898: 30 passed in 56.03 seconds; three snapshot-size cycles measured:
+- [x] 16 KiB marker payload: 90,144 snapshot bytes, RPO 302 ms, RTO 899 ms.
+- [x] 128 KiB marker payload: 262,176 snapshot bytes, RPO 307 ms, RTO 896 ms.
+- [x] 512 KiB marker payload: 1,073,184 snapshot bytes, RPO 315 ms, RTO 1,416 ms.
+- [x] Each cycle verifies byte-exact restored marker, absence of the post-snapshot marker, audit record, unchanged source snapshot and continued source-cluster readability.
+- [~] One observation per size on one CI host; these are not statistical trials or production guarantees.
+- [ ] Repeat each size multiple times, add larger snapshots within the tested gateway limits, and record variance.
 - [ ] Exercise writes during snapshot capture, clock skew and delayed marker acknowledgements.
 - [ ] Add failure injection for interrupted snapshot/restore, endpoint outages, and post-restore marker mismatches.
 - [ ] Add cross-instance backup/restore coordination and off-host independent recovery before considering production objectives.
