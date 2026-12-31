@@ -1,7 +1,7 @@
 """Governance-certified handlers for local registry projections.
 
-These handlers provide durable, idempotent local application. They do not
-provide distributed consensus or historical-policy certificate verification.
+These handlers provide durable, idempotent local application against the
+authenticated governance policy history. They do not provide distributed consensus.
 """
 from __future__ import annotations
 

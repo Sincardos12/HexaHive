@@ -8,6 +8,7 @@ from hexahive.governance import (
     GOVERNANCE_EVENT_GENESIS_HASH,
     GovernanceApproval,
     GovernanceAuthority,
+    GovernanceCertificate,
     GovernanceError,
     GovernanceEvent,
     GovernanceEventLog,
@@ -121,12 +122,11 @@ def test_historical_certificate_and_register_event_verify_after_policy_transitio
 
     with pytest.raises(GovernanceError):
         authority.verify_certificate(
-            type(authority.certificate) if False else
-                __import__("hexahive.governance", fromlist=["GovernanceCertificate"]).GovernanceCertificate.from_dict(event.certificate),
+            GovernanceCertificate.from_dict(event.certificate),
             action=event.action, payload=payload, now=event.created_at,
         )
     authority.verify_historical_certificate(
-        __import__("hexahive.governance", fromlist=["GovernanceCertificate"]).GovernanceCertificate.from_dict(event.certificate),
+        GovernanceCertificate.from_dict(event.certificate),
         action=event.action, payload=payload, now=event.created_at,
     )
 
@@ -148,7 +148,6 @@ def test_historical_certificate_rejects_broken_policy_history_chain(tmp_path):
             "UPDATE governance_policy_history SET previous_policy_hash=? WHERE policy_hash=?",
             ("f" * 64, new_policy.policy_hash),
         )
-    from hexahive.governance import GovernanceCertificate
     with pytest.raises(GovernanceError, match="history chain is broken"):
         authority.verify_historical_certificate(
             GovernanceCertificate.from_dict(event.certificate),

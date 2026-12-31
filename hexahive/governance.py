@@ -559,6 +559,7 @@ class GovernanceAuthority:
             """)
             conn.execute("PRAGMA foreign_keys=ON")
         self._validate_policy_membership(policy, policy_effective_at)
+        self._verified_policy_history()
 
     @staticmethod
     def sign_genesis_policy(policy: GovernancePolicy, private_key: Ed25519PrivateKey) -> str:
@@ -681,6 +682,7 @@ class GovernanceAuthority:
             conn.commit()
         self.policy = new_policy
         self._genesis_signature = new_genesis_signature
+        self._verified_policy_history()
         return {
             "previous_policy_hash": current[0],
             "policy_hash": new_policy.policy_hash,
