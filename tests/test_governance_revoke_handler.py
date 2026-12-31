@@ -148,3 +148,31 @@ def test_validator_revoke_handler_rejects_certificate_payload_tampering(tmp_path
     )
     with pytest.raises(GovernanceError):
         validator_revoke_handler(registry, authority)(tampered)
+
+
+def test_stale_registry_instance_cannot_apply_a_second_revocation(tmp_path):
+    registry, authority, key_id, event, _ = setup_revocation(tmp_path)
+    stale_registry = ValidatorRegistry(registry.db_path)
+    validator_revoke_handler(registry, authority)(event)
+
+    stale_identity = stale_registry.resolve(key_id)
+    assert stale_identity is not None and stale_identity.active is True
+    revoke_row = {
+        "event_type": "REVOKE", "validator_id": stale_identity.validator_id,
+        "key_id": key_id,
+        "public_key_b64": stale_registry.public_key_b64(stale_identity.public_key),
+        "roles": sorted(stale_identity.roles),
+        "registration_version": stale_identity.registration_version,
+        "effective_at": event.payload["effective_at"],
+    }
+    with pytest.raises(ValueError, match="no longer active in the durable registry"):
+        stale_registry._persist_events(
+            [revoke_row],
+            applied_event=("a" * 64, "VALIDATOR_REVOKE", "b" * 64, '{"revoked":true}'),
+        )
+    with sqlite3.connect(registry.db_path) as conn:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_events WHERE key_id=? AND event_type='REVOKE'",
+            (key_id,),
+        ).fetchone()[0]
+    assert count == 1

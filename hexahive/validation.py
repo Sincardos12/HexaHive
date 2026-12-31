@@ -248,6 +248,29 @@ class ValidatorRegistry:
                     ):
                         raise ValueError("governance event hash conflicts with a different registry mutation")
                     return existing["result_json"]
+                if action == "VALIDATOR_REGISTER":
+                    if len(events) != 1 or events[0].get("event_type") != "REGISTER":
+                        raise ValueError("validator registration event must contain exactly one REGISTER lifecycle row")
+                    prior = conn.execute(
+                        "SELECT event_id FROM validator_registry_events WHERE key_id=? LIMIT 1",
+                        (events[0]["key_id"],),
+                    ).fetchone()
+                    if prior is not None:
+                        raise ValueError("validator key already has a durable lifecycle record")
+                elif action == "VALIDATOR_REVOKE":
+                    if len(events) != 1 or events[0].get("event_type") != "REVOKE":
+                        raise ValueError("validator revocation event must contain exactly one REVOKE lifecycle row")
+                    latest = conn.execute("""
+                        SELECT event_type,registration_version
+                        FROM validator_registry_events WHERE key_id=?
+                        ORDER BY event_id DESC LIMIT 1
+                    """, (events[0]["key_id"],)).fetchone()
+                    if (
+                        latest is None
+                        or latest["event_type"] != "REGISTER"
+                        or latest["registration_version"] != events[0]["registration_version"]
+                    ):
+                        raise ValueError("validator key is no longer active in the durable registry")
             for event in events:
                 conn.execute("""
                     INSERT INTO validator_registry_events
