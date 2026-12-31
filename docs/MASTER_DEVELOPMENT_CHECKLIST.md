@@ -1082,7 +1082,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Add append-only database guards and paged full-chain verification.
 - [x] Standard CI run 52843048926 on commit a3b33d591b9a19b4e623d92af73030b3d6b73867: 453 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 10.73 seconds; full workflow succeeded.
 - [~] The event log is a local evidence/replica primitive; only VALIDATOR_REGISTER currently has a state-machine handler. Peer transport, global ordering and distributed consensus are not implemented yet.
-- [~] Implement idempotent GovernanceEventProcessor domain handlers: VALIDATOR_REGISTER and VALIDATOR_REVOKE are implemented and CI-verified; rotation, role changes, policy transitions, round-policy binding and membership commit handlers remain open.
+- [~] Implement idempotent GovernanceEventProcessor domain handlers: VALIDATOR_REGISTER, VALIDATOR_REVOKE and VALIDATOR_ROTATE are implemented and CI-verified; role changes, policy transitions, round-policy binding and membership commit handlers remain open.
 - [ ] Add authenticated peer synchronization and independent multi-host tests, including partitions, replay, divergent heads, delayed delivery and recovery.
 
 
@@ -1115,7 +1115,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Main CI run 52926380012: 466 passed, 5 skipped, 0 failed.
 - [~] Registry event receipt and lifecycle row are atomic only within the same local SQLite database. Governance inbox and event log remain separate databases; delivery remains at-least-once.
 - [x] Historical event certificates are verified against their exact policy snapshot; all policy-history rows are checked for canonical snapshots, hashes, genesis signatures at historical effective times, sequential epochs, previous-policy links, and transition certificates under the previous policy.
-- [~] Implement VALIDATOR_REVOKE, VALIDATOR_ROTATE, VALIDATOR_ROLE_CHANGE, GOVERNANCE_POLICY_TRANSITION, ROUND_POLICY_BIND and MEMBERSHIP_CHANGE handlers: VALIDATOR_REVOKE is now implemented and CI-verified; the remaining actions are open.
+- [~] Implement VALIDATOR_REVOKE, VALIDATOR_ROTATE, VALIDATOR_ROLE_CHANGE, GOVERNANCE_POLICY_TRANSITION, ROUND_POLICY_BIND and MEMBERSHIP_CHANGE handlers: VALIDATOR_REVOKE and VALIDATOR_ROTATE are now implemented and CI-verified; role change and the remaining actions are open.
 - [ ] Add independent-host peer synchronization, partition/replay recovery and distributed finality tests.
 
 
@@ -1145,3 +1145,17 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Main CI run 52928546453: 472 passed, 5 skipped, 0 failed.
 - [~] Revocation receipts and lifecycle state are atomic only in the same local SQLite registry; inbox/event log remain separate and delivery remains at-least-once.
 - [ ] Implement durable VALIDATOR_ROTATE handler with explicit public-key binding for the replacement key and atomic old-key revocation/new-key registration.
+
+
+### Durable VALIDATOR_ROTATE governance handler — 2026-12-31
+
+- [x] Add a canonical rotation certificate payload that binds replacement Ed25519 public-key bytes, not only the replacement key ID.
+- [x] Bind old/new key IDs, validator identity, roles, effective timestamp, old registration version and new registration version into the exact approved payload.
+- [x] Persist old-key REVOKE, new-key REGISTER and the immutable event-hash receipt in one local SQLite transaction.
+- [x] Add strict historical-certificate validation and event payload/schema checks for the rotation handler.
+- [x] Add transaction-level guards against stale registry projections and conflicting rotation events.
+- [x] Add tests for atomic rotation, replacement-key tampering, retry after commit, stale registry conflict and certificate payload binding.
+- [x] PR #6 CI run 52929251218: 477 passed, 5 skipped, 0 failed.
+- [x] Main CI run 52929358427: 477 passed, 5 skipped, 0 failed.
+- [~] Rotation receipts and lifecycle writes are atomic only in the local SQLite registry; the inbox/event log remain separate and delivery remains at-least-once.
+- [ ] Implement VALIDATOR_ROLE_CHANGE with an atomic lifecycle receipt and historical certificate verification.
