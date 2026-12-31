@@ -68,11 +68,9 @@ def test_governance_required_identity_directory_rejects_direct_admission_and_rev
     new_key = Ed25519PrivateKey.generate()
     key_id = registry.key_id(new_key.public_key())
     effective_at = int(time.time() * 1000)
-    registration = {
-        "validator_id": "new-validator", "key_id": key_id,
-        "roles": ["validator"], "effective_at": effective_at,
-        "registration_version": 1,
-    }
+    registration = registry.registration_governance_payload(
+        "new-validator", new_key.public_key(), {"validator"}, effective_at, 1,
+    )
     with pytest.raises(IdentityDirectoryError, match="certificate is required"):
         directory.admit(
             "new-validator", new_key.public_key(), roles={"validator"},

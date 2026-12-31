@@ -133,11 +133,9 @@ class IdentityDirectory:
             registration_version = self.validator_registry.next_registration_version(validator_id)
             self._authorize(
                 "VALIDATOR_REGISTER",
-                {
-                    "validator_id": validator_id, "key_id": key_id,
-                    "roles": sorted(roles), "effective_at": timestamp,
-                    "registration_version": registration_version,
-                },
+                self.validator_registry.registration_governance_payload(
+                    validator_id, public_key, roles, timestamp, registration_version,
+                ),
                 governance_certificate,
             )
             self.validator_registry.register(

@@ -64,11 +64,9 @@ def test_governance_required_registry_rejects_direct_register_and_accepts_certif
     new_key = Ed25519PrivateKey.generate()
     effective_at = int(time.time() * 1000)
     key_id = registry.key_id(new_key.public_key())
-    payload = {
-        "validator_id": "new-node", "key_id": key_id,
-        "roles": ["validator"], "effective_at": effective_at,
-        "registration_version": 1,
-    }
+    payload = registry.registration_governance_payload(
+        "new-node", new_key.public_key(), {"validator"}, effective_at, 1,
+    )
     with pytest.raises(VoteError, match="governance certificate is required"):
         registry.register(
             "new-node", new_key.public_key(), roles={"validator"},
@@ -140,11 +138,9 @@ def test_registry_governance_certificate_cannot_be_reused_for_another_mutation(t
     first = Ed25519PrivateKey.generate()
     effective_at = int(time.time() * 1000)
     first_id = registry.key_id(first.public_key())
-    payload = {
-        "validator_id": "first", "key_id": first_id,
-        "roles": ["validator"], "effective_at": effective_at,
-        "registration_version": 1,
-    }
+    payload = registry.registration_governance_payload(
+        "first", first.public_key(), {"validator"}, effective_at, 1,
+    )
     certificate = issue_certificate(
         authority, genesis, genesis_id, approvers, "VALIDATOR_REGISTER", payload,
     )
@@ -152,5 +148,26 @@ def test_registry_governance_certificate_cannot_be_reused_for_another_mutation(t
     with pytest.raises(VoteError, match="not authorized by governance"):
         registry.register(
             "second", second.public_key(), roles={"validator"},
+            effective_at=effective_at, governance_certificate=certificate,
+        )
+
+
+def test_registration_certificate_rejects_mismatched_public_key_bytes(tmp_path):
+    registry = ValidatorRegistry()
+    authority, genesis, genesis_id, approvers = setup_authority(registry, tmp_path)
+    approved_key = Ed25519PrivateKey.generate()
+    other_key = Ed25519PrivateKey.generate()
+    effective_at = int(time.time() * 1000)
+    payload = registry.registration_governance_payload(
+        "approved-validator", approved_key.public_key(), {"validator"},
+        effective_at, 1,
+    )
+    payload["public_key_b64"] = registry.public_key_b64(other_key.public_key())
+    certificate = issue_certificate(
+        authority, genesis, genesis_id, approvers, "VALIDATOR_REGISTER", payload,
+    )
+    with pytest.raises(VoteError, match="not authorized by governance"):
+        registry.register(
+            "approved-validator", approved_key.public_key(), roles={"validator"},
             effective_at=effective_at, governance_certificate=certificate,
         )
