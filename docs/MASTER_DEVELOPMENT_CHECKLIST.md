@@ -1082,7 +1082,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Add append-only database guards and paged full-chain verification.
 - [x] Standard CI run 52843048926 on commit a3b33d591b9a19b4e623d92af73030b3d6b73867: 453 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 10.73 seconds; full workflow succeeded.
 - [~] The event log is a local evidence/replica primitive; only VALIDATOR_REGISTER currently has a state-machine handler. Peer transport, global ordering and distributed consensus are not implemented yet.
-- [~] Implement idempotent GovernanceEventProcessor domain handlers: VALIDATOR_REGISTER, VALIDATOR_REVOKE, VALIDATOR_ROTATE and VALIDATOR_ROLE_CHANGE are implemented and CI-verified; membership change handler remains open; GOVERNANCE_POLICY_TRANSITION and ROUND_POLICY_BIND are now implemented and CI-verified.
+- [~] Implement idempotent GovernanceEventProcessor domain handlers: VALIDATOR_REGISTER, VALIDATOR_REVOKE, VALIDATOR_ROTATE and VALIDATOR_ROLE_CHANGE are implemented and CI-verified; the governance event processor's requested domain handlers are implemented; authenticated peer synchronization and independent multi-host consensus/finality tests remain open.
 - [ ] Add authenticated peer synchronization and independent multi-host tests, including partitions, replay, divergent heads, delayed delivery and recovery.
 
 
@@ -1212,4 +1212,19 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] PR #9 CI run 52932557932: 487 passed, 5 skipped, 0 failed.
 - [x] Main CI run 52932692349: 487 passed, 5 skipped, 0 failed.
 - [~] The round-policy binding and receipt are atomic only in the VoteJournal database; governance DB, inbox/event log and registry remain separate stores.
-- [ ] Implement MEMBERSHIP_CHANGE event handler to create a governed membership revision; keep fenced MEMBERSHIP_COMMIT as a separate later step.
+- [x] Implement MEMBERSHIP_CHANGE event handler to create a governed PREPARING membership revision; keep fenced MEMBERSHIP_COMMIT as a separate later step.
+
+
+### Durable MEMBERSHIP_CHANGE governance handler — 2026-12-31
+
+- [x] Add an append-only membership event receipt table in the MembershipLedger database.
+- [x] Verify MEMBERSHIP_CHANGE certificates against the historical governance policy at event creation time.
+- [x] Atomically persist the PREPARING membership revision, PROPOSED audit event and governance event receipt in one SQLite transaction.
+- [x] Make event replay idempotent and reject event-hash/payload conflicts.
+- [x] Add optional MembershipLedger integration to build_governance_handlers and strict event schema, group, destination-set and metadata validation.
+- [x] Keep the existing fenced READY/commit path separate; MEMBERSHIP_CHANGE does not commit membership or bypass coordinator fencing.
+- [x] Add tests for governed revision creation, crash/retry, restart replay and tampered payload rejection.
+- [x] PR #10 CI run 52933347962: 490 passed, 5 skipped, 0 failed.
+- [x] Main CI run 52933451828: 490 passed, 5 skipped, 0 failed.
+- [~] Membership proposal receipt is atomic only in the membership SQLite database; governance DB, inbox/event log and fenced command journal remain separate stores.
+- [ ] Authenticated peer synchronization, multi-host state replication, network-partition tests and distributed consensus/finality remain unimplemented.
