@@ -1228,3 +1228,18 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Main CI run 52933451828: 490 passed, 5 skipped, 0 failed.
 - [~] Membership proposal receipt is atomic only in the membership SQLite database; governance DB, inbox/event log and fenced command journal remain separate stores.
 - [ ] Authenticated peer synchronization, multi-host state replication, network-partition tests and distributed consensus/finality remain unimplemented.
+
+
+### Durable MEMBERSHIP_CHANGE governance handler — 2026-12-31
+
+- [x] Add an append-only membership event receipt table in the MembershipLedger database.
+- [x] Verify MEMBERSHIP_CHANGE certificates against the historical governance policy at event creation time.
+- [x] Atomically persist the PREPARING membership revision, PROPOSED audit event and governance event receipt in one SQLite transaction.
+- [x] Make event replay idempotent and reject event-hash/payload conflicts.
+- [x] Add optional MembershipLedger integration to build_governance_handlers and strict event schema, group, destination-set and metadata validation.
+- [x] Keep the existing fenced READY/commit path separate; MEMBERSHIP_CHANGE does not commit membership or bypass coordinator fencing.
+- [x] Add tests for governed revision creation, crash/retry, restart replay and tampered payload rejection.
+- [x] PR #10 CI run 52933347962: 490 passed, 5 skipped, 0 failed.
+- [x] Main CI run 52933451828: 490 passed, 5 skipped, 0 failed.
+- [~] Membership proposal receipt is atomic only in the membership SQLite database; governance DB, inbox/event log and fenced command journal remain separate stores.
+- [ ] Authenticated peer synchronization, multi-host state replication, network-partition tests and distributed consensus/finality remain unimplemented.
