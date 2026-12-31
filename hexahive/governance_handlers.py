@@ -169,6 +169,101 @@ def validator_revoke_handler(
 
     return apply
 
+
+def validator_rotate_handler(
+    registry: ValidatorRegistry, authority: GovernanceAuthority,
+) -> Callable[[GovernanceEvent], None]:
+    """Create a fail-closed VALIDATOR_ROTATE inbox handler."""
+    if not isinstance(registry, ValidatorRegistry):
+        raise TypeError("registry must be a ValidatorRegistry")
+    if not isinstance(authority, GovernanceAuthority):
+        raise TypeError("authority must be a GovernanceAuthority")
+    if authority.registry is not registry:
+        raise ValueError("governance authority must use the supplied validator registry")
+
+    def apply(event: GovernanceEvent) -> None:
+        if not isinstance(event, GovernanceEvent) or not event.verify_integrity():
+            raise GovernanceError("validator rotation event integrity is invalid")
+        if event.action != "VALIDATOR_ROTATE":
+            raise GovernanceError("validator rotate handler received another action")
+        if event.network_id != authority.policy.network_id:
+            raise GovernanceError("validator rotation event belongs to another network")
+        required = {
+            "validator_id", "old_key_id", "new_key_id", "new_public_key_b64",
+            "roles", "effective_at", "old_registration_version",
+            "new_registration_version",
+        }
+        if set(event.payload) != required:
+            raise GovernanceError("validator rotation payload fields do not match the schema")
+        certificate = GovernanceCertificate.from_dict(event.certificate)
+        if (
+            certificate.network_id != event.network_id
+            or certificate.policy_hash != event.policy_hash
+            or certificate.action != event.action
+            or event.created_at < certificate.issued_at
+            or event.created_at >= certificate.expires_at
+        ):
+            raise GovernanceError("validator rotation event is outside its certificate binding or validity window")
+        authority.verify_historical_certificate(
+            certificate, action=event.action, payload=event.payload,
+            now=event.created_at,
+        )
+
+        old_key_id = event.payload["old_key_id"]
+        if (
+            not isinstance(old_key_id, str) or len(old_key_id) != 64
+            or any(character not in "0123456789abcdef" for character in old_key_id)
+        ):
+            raise GovernanceError("old validator key ID must be a lowercase SHA-256 hash")
+        old_identity = registry.resolve(old_key_id)
+        if old_identity is None:
+            raise GovernanceError("old validator key is not registered")
+        encoded_key = event.payload["new_public_key_b64"]
+        if not isinstance(encoded_key, str):
+            raise GovernanceError("replacement public key must use canonical Base64")
+        try:
+            raw_key = base64.b64decode(encoded_key, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise GovernanceError("replacement public key Base64 is invalid") from exc
+        if len(raw_key) != 32 or base64.b64encode(raw_key).decode("ascii") != encoded_key:
+            raise GovernanceError("replacement public key must be canonical 32-byte Ed25519 Base64")
+        new_public_key = Ed25519PublicKey.from_public_bytes(raw_key)
+
+        roles = event.payload["roles"]
+        if (
+            not isinstance(roles, list)
+            or not roles
+            or any(not isinstance(role, str) for role in roles)
+            or roles != sorted(set(roles))
+        ):
+            raise GovernanceError("validator rotation roles must be a sorted unique list")
+        effective_at = event.payload["effective_at"]
+        old_version = event.payload["old_registration_version"]
+        new_version = event.payload["new_registration_version"]
+        if type(effective_at) is not int or effective_at < old_identity.registered_at:
+            raise GovernanceError("validator rotation effective_at precedes old-key registration")
+        if type(old_version) is not int or old_version != old_identity.registration_version:
+            raise GovernanceError("old validator registration version does not match the target key")
+        if type(new_version) is not int or new_version < 1:
+            raise GovernanceError("new validator registration version must be positive")
+
+        expected_payload = registry.rotation_governance_payload(
+            old_identity.validator_id, old_key_id, old_version,
+            new_public_key, set(roles), effective_at, new_version,
+        )
+        if expected_payload != event.payload:
+            raise GovernanceError("validator rotation payload does not match the canonical replacement key and identity")
+
+        registry.rotate(
+            old_key_id, new_public_key, roles=set(roles), effective_at=effective_at,
+            governance_certificate=certificate,
+            governance_event_hash=event.event_hash,
+            governance_verification_time=event.created_at,
+            governance_new_registration_version=new_version,
+        )
+
+    return apply
+
 def build_governance_handlers(
     registry: ValidatorRegistry, authority: GovernanceAuthority,
 ) -> dict[str, Callable[[GovernanceEvent], None]]:
@@ -176,4 +271,5 @@ def build_governance_handlers(
     return {
         "VALIDATOR_REGISTER": validator_register_handler(registry, authority),
         "VALIDATOR_REVOKE": validator_revoke_handler(registry, authority),
+        "VALIDATOR_ROTATE": validator_rotate_handler(registry, authority),
     }
