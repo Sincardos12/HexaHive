@@ -339,6 +339,7 @@ class ValidatorRegistry:
         governance_certificate: Any | None = None,
         governance_event_hash: str | None = None,
         governance_verification_time: int | None = None,
+        governance_registration_version: int | None = None,
     ) -> str:
         if not isinstance(validator_id, str) or not validator_id or len(validator_id) > 128:
             raise ValueError("validator_id must contain 1..128 characters")
@@ -364,8 +365,17 @@ class ValidatorRegistry:
             raise ValueError("governance_verification_time must be a non-negative UTC Unix millisecond timestamp")
         if governance_event_hash is not None and self.db_path is None:
             raise ValueError("governance event application requires persistent registry storage")
+        if governance_event_hash is not None and governance_registration_version is None:
+            raise ValueError("governance_registration_version is required with a governance event hash")
+        if governance_event_hash is None and governance_registration_version is not None:
+            raise ValueError("governance_registration_version requires a governance event hash")
+        if governance_registration_version is not None and (
+            type(governance_registration_version) is not int or governance_registration_version < 1
+        ):
+            raise ValueError("governance_registration_version must be a positive integer")
         with self._lock:
-            version = self._next_version(validator_id)
+            next_version = self._next_version(validator_id)
+            version = next_version if governance_registration_version is None else governance_registration_version
             registration_payload = self.registration_governance_payload(
                 validator_id, public_key, roles_frozen, timestamp, version,
             )
@@ -380,6 +390,8 @@ class ValidatorRegistry:
                         raise ValueError("governance event hash conflicts with a different registration payload")
                     self._reload_events()
                     return json.loads(applied["result_json"])["key_id"]
+            if governance_event_hash is not None and version != next_version:
+                raise ValueError("governance registration version does not match the next registry version")
             existing = self._validators.get(key_id)
             if existing is not None:
                 if existing.validator_id != validator_id:
