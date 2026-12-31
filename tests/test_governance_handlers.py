@@ -8,6 +8,7 @@ from hexahive.governance import (
     GOVERNANCE_EVENT_GENESIS_HASH,
     GovernanceApproval,
     GovernanceAuthority,
+    GovernanceCertificate,
     GovernanceError,
     GovernanceEvent,
     GovernanceEventLog,
@@ -142,8 +143,7 @@ def test_validator_register_handler_rejects_tampered_key_bytes(tmp_path):
         network_id=event.network_id, sequence=event.sequence,
         previous_hash=event.previous_hash, action=event.action,
         payload=changed_payload, policy_hash=event.policy_hash,
-        certificate=type("Certificate", (), {})() if False else
-            __import__("hexahive.governance", fromlist=["GovernanceCertificate"]).GovernanceCertificate.from_dict(event.certificate),
+        certificate=GovernanceCertificate.from_dict(event.certificate),
         created_at=event.created_at,
     )
     with pytest.raises(GovernanceError):
