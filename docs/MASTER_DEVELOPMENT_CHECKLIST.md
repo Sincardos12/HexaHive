@@ -1082,7 +1082,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Add append-only database guards and paged full-chain verification.
 - [x] Standard CI run 52843048926 on commit a3b33d591b9a19b4e623d92af73030b3d6b73867: 453 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 10.73 seconds; full workflow succeeded.
 - [~] The event log is a local evidence/replica primitive; only VALIDATOR_REGISTER currently has a state-machine handler. Peer transport, global ordering and distributed consensus are not implemented yet.
-- [~] Implement idempotent GovernanceEventProcessor domain handlers: VALIDATOR_REGISTER, VALIDATOR_REVOKE, VALIDATOR_ROTATE and VALIDATOR_ROLE_CHANGE are implemented and CI-verified; round-policy binding and membership commit handlers remain open; GOVERNANCE_POLICY_TRANSITION is now implemented and CI-verified.
+- [~] Implement idempotent GovernanceEventProcessor domain handlers: VALIDATOR_REGISTER, VALIDATOR_REVOKE, VALIDATOR_ROTATE and VALIDATOR_ROLE_CHANGE are implemented and CI-verified; membership change handler remains open; GOVERNANCE_POLICY_TRANSITION and ROUND_POLICY_BIND are now implemented and CI-verified.
 - [ ] Add authenticated peer synchronization and independent multi-host tests, including partitions, replay, divergent heads, delayed delivery and recovery.
 
 
@@ -1198,4 +1198,18 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] PR #8 CI run 52931833342: 484 passed, 5 skipped, 0 failed.
 - [x] Main CI run 52931952736: 484 passed, 5 skipped, 0 failed.
 - [~] Policy binding/history/receipt are atomic within the governance SQLite database only. Validator registry is a separate database; cross-database atomicity is not claimed.
-- [ ] Implement ROUND_POLICY_BIND and MEMBERSHIP_CHANGE handlers, then authenticated peer synchronization and multi-host consensus/finality tests.
+- [x] Implement ROUND_POLICY_BIND handler with atomic VoteJournal binding and event receipt.
+- [ ] Implement MEMBERSHIP_CHANGE handler, then authenticated peer synchronization and multi-host consensus/finality tests.
+
+
+### Durable ROUND_POLICY_BIND governance handler — 2026-12-31
+
+- [x] Extend VoteJournal with an append-only round-policy event receipt table.
+- [x] Verify the historical governance certificate at event creation time and bind the exact canonical RoundPolicy snapshot/hash.
+- [x] Persist immutable round-policy binding and event-hash receipt in one VoteJournal SQLite transaction.
+- [x] Add optional VoteJournal injection to build_governance_handlers and strict ROUND_POLICY_BIND event validation.
+- [x] Add tests for successful binding, crash/retry, restart replay, tampered snapshots and event-hash conflicts.
+- [x] PR #9 CI run 52932557932: 487 passed, 5 skipped, 0 failed.
+- [x] Main CI run 52932692349: 487 passed, 5 skipped, 0 failed.
+- [~] The round-policy binding and receipt are atomic only in the VoteJournal database; governance DB, inbox/event log and registry remain separate stores.
+- [ ] Implement MEMBERSHIP_CHANGE event handler to create a governed membership revision; keep fenced MEMBERSHIP_COMMIT as a separate later step.
