@@ -14,6 +14,7 @@ from hexahive.governance_peer_http import (
     GovernancePeerHTTPClient,
     GovernancePeerHTTPServer,
     PeerHTTPTransportError,
+    PeerHTTPRetryableError,
 )
 from hexahive.governance_peer_tls import create_client_context, create_server_context
 from test_governance_peer import make_certified_event, make_peer_environment
@@ -172,3 +173,48 @@ def test_client_serializes_concurrent_sync_attempts():
 
     assert len(results) == 2
     assert maximum_active == 1
+
+
+
+def test_sync_with_retry_reconnects_only_for_retryable_connection_errors(monkeypatch):
+    client = object.__new__(GovernancePeerHTTPClient)
+    client._sync_lock = threading.Lock()
+    attempts = []
+
+    def transient_then_success(host, port, *, after_sequence=0, limit=1000):
+        attempts.append((host, port))
+        if len(attempts) < 3:
+            raise PeerHTTPRetryableError("connection dropped")
+        return {"events_received": 1}
+
+    client._sync_once = transient_then_success
+    delays = []
+    monkeypatch.setattr("hexahive.governance_peer_http.time.sleep", delays.append)
+    result = client.sync_with_retry("localhost", 443, max_attempts=3, backoff_seconds=0.2)
+    assert result == {"events_received": 1}
+    assert len(attempts) == 3
+    assert delays == [0.2, 0.4]
+
+
+def test_sync_with_retry_does_not_retry_permanent_transport_errors(monkeypatch):
+    client = object.__new__(GovernancePeerHTTPClient)
+    client._sync_lock = threading.Lock()
+    attempts = []
+
+    def permanent_failure(host, port, *, after_sequence=0, limit=1000):
+        attempts.append((host, port))
+        raise PeerHTTPTransportError("certificate or protocol rejected")
+
+    client._sync_once = permanent_failure
+    monkeypatch.setattr("hexahive.governance_peer_http.time.sleep",
+                        lambda delay: pytest.fail("permanent errors must not retry"))
+    with pytest.raises(PeerHTTPTransportError, match="certificate or protocol"):
+        client.sync_with_retry("localhost", 443, max_attempts=3)
+    assert len(attempts) == 1
+
+
+def test_sync_with_retry_bounds_attempt_count():
+    client = object.__new__(GovernancePeerHTTPClient)
+    client._sync_lock = threading.Lock()
+    with pytest.raises(ValueError, match="max_attempts"):
+        client.sync_with_retry("localhost", 443, max_attempts=6)

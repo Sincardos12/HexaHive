@@ -11,6 +11,7 @@ import json
 import socket
 import ssl
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -24,6 +25,10 @@ _DEFAULT_MAX_MESSAGE_BYTES = 1_048_576
 
 class PeerHTTPTransportError(ConnectionError):
     """The authenticated governance peer HTTP transport failed."""
+
+
+class PeerHTTPRetryableError(PeerHTTPTransportError):
+    """A transient connection failure that may be retried safely."""
 
 
 def _validate_limits(max_message_bytes: int, timeout: float) -> None:
@@ -172,6 +177,28 @@ class GovernancePeerHTTPClient:
                 host, port, after_sequence=after_sequence, limit=limit,
             )
 
+    def sync_with_retry(self, host: str, port: int, *, after_sequence: int = 0,
+                        limit: int = 1000, max_attempts: int = 3,
+                        backoff_seconds: float = 0.1) -> dict[str, Any]:
+        """Retry transient connection failures; each attempt creates a fresh request."""
+        if type(max_attempts) is not int or not 1 <= max_attempts <= 5:
+            raise ValueError("max_attempts must be between 1 and 5")
+        if (isinstance(backoff_seconds, bool)
+                or not isinstance(backoff_seconds, (int, float))
+                or not 0 <= backoff_seconds <= 5):
+            raise ValueError("backoff_seconds must be between 0 and 5 seconds")
+        with self._sync_lock:
+            for attempt in range(max_attempts):
+                try:
+                    return self._sync_once(
+                        host, port, after_sequence=after_sequence, limit=limit,
+                    )
+                except PeerHTTPRetryableError:
+                    if attempt + 1 >= max_attempts:
+                        raise
+                    time.sleep(backoff_seconds * (2 ** attempt))
+        raise PeerHTTPTransportError("peer synchronization retry loop ended unexpectedly")
+
     def _sync_once(
         self, host: str, port: int, *, after_sequence: int = 0, limit: int = 1000,
     ) -> dict[str, Any]:
@@ -224,7 +251,13 @@ class GovernancePeerHTTPClient:
             if payload.get("sender_key_id") != remote_key_id:
                 raise PeerHTTPTransportError("TLS identity does not match signed response sender")
             return self.sync.accept_response(payload, request)
-        except (ssl.SSLError, socket.timeout, OSError, http.client.HTTPException,
+        except (
+            socket.timeout, ConnectionResetError, ConnectionRefusedError,
+            BrokenPipeError, http.client.RemoteDisconnected,
+            http.client.IncompleteRead,
+        ) as exc:
+            raise PeerHTTPRetryableError("temporary peer connection failure") from exc
+        except (ssl.SSLError, OSError, http.client.HTTPException,
                 ValueError, TypeError, json.JSONDecodeError) as exc:
             if isinstance(exc, PeerHTTPTransportError):
                 raise
