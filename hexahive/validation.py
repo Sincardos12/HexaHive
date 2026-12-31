@@ -109,7 +109,7 @@ class ValidatorRegistry:
     @classmethod
     def key_id(cls, public_key: Ed25519PublicKey) -> str:
         raw = cls.public_key_bytes(public_key)
-        return hashlib.sha256(b"HexaHive:ValidatorKey:v1\\x00" + raw).hexdigest()
+        return hashlib.sha256(b"HexaHive:ValidatorKey:v1\x00" + raw).hexdigest()
 
     @classmethod
     def registration_governance_payload(
