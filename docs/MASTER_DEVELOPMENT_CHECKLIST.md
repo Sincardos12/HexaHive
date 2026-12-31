@@ -1082,7 +1082,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Add append-only database guards and paged full-chain verification.
 - [x] Standard CI run 52843048926 on commit a3b33d591b9a19b4e623d92af73030b3d6b73867: 453 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 10.73 seconds; full workflow succeeded.
 - [~] The event log is a local evidence/replica primitive; no peer transport, state-machine applier, global ordering, or distributed consensus is implemented yet.
-- [ ] Implement idempotent GovernanceEventProcessor handlers for validator registration/revocation/rotation, policy transitions, round-policy binding and membership commit events.
+- [~] Implement idempotent GovernanceEventProcessor domain handlers: VALIDATOR_REGISTER is implemented and CI-verified; revocation, rotation, role changes, policy transitions, round-policy binding and membership commit handlers remain open.
 - [ ] Add authenticated peer synchronization and independent multi-host tests, including partitions, replay, divergent heads, delayed delivery and recovery.
 
 
@@ -1098,3 +1098,22 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [~] The inbox and governance event log are separate SQLite databases. Reconciliation repairs the append-to-inbox gap; no cross-database atomicity is claimed.
 - [ ] Implement and test domain handlers for validator lifecycle, role changes, policy transitions, round-policy binding and membership changes.
 - [ ] Add historical policy/certificate verification and authenticated peer synchronization.
+
+
+### Durable VALIDATOR_REGISTER governance handler — 2026-12-31
+
+- [x] Bind the exact canonical 32-byte Ed25519 public key (standard Base64) into the VALIDATOR_REGISTER certificate payload alongside the derived key ID, validator identity, roles, effective timestamp and registration version.
+- [x] Use one canonical registration-payload builder in both ValidatorRegistry and IdentityDirectory admission.
+- [x] Verify event integrity, action, current network/policy binding, exact certificate payload, event-time certificate validity, canonical public-key encoding, key ID, roles and registration version before applying registration.
+- [x] Persist the registry lifecycle row and immutable event-hash application receipt in one local SQLite transaction.
+- [x] Reject event-hash reuse with a different action or registration payload.
+- [x] Add tests for successful dispatch, tampered key bytes, handler retry after registry commit, and replay after reopening the registry.
+- [x] PR #2 CI run 52925414281: 462 passed, 5 skipped, 0 failed.
+- [x] Main CI run 52925517061: 462 passed, 5 skipped, 0 failed.
+- [x] PR #3 CI run 52926279003: 466 passed, 5 skipped, 0 failed.
+- [x] Main CI run 52926380012: 466 passed, 5 skipped, 0 failed.
+- [~] Registry event receipt and lifecycle row are atomic only within the same local SQLite database. Governance inbox and event log remain separate databases; delivery remains at-least-once.
+- [~] Handler currently verifies certificates against the currently configured governance policy only. Historical-policy certificate verification is not implemented; old-epoch event application must remain blocked until policy-history chain verification and historical approval validation are added.
+- [ ] Implement historical governance policy/certificate verification with authenticated policy-history chain validation.
+- [ ] Implement VALIDATOR_REVOKE, VALIDATOR_ROTATE, VALIDATOR_ROLE_CHANGE, GOVERNANCE_POLICY_TRANSITION, ROUND_POLICY_BIND and MEMBERSHIP_CHANGE handlers.
+- [ ] Add independent-host peer synchronization, partition/replay recovery and distributed finality tests.
