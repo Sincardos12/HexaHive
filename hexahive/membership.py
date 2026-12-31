@@ -92,6 +92,19 @@ class MembershipLedger:
                 CREATE TRIGGER IF NOT EXISTS membership_audit_no_delete
                     BEFORE DELETE ON membership_audit
                     BEGIN SELECT RAISE(ABORT, 'membership audit is append-only'); END;
+                CREATE TABLE IF NOT EXISTS membership_event_applications (
+                    event_hash TEXT PRIMARY KEY,
+                    action TEXT NOT NULL,
+                    payload_hash TEXT NOT NULL,
+                    result_json TEXT NOT NULL,
+                    applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                );
+                CREATE TRIGGER IF NOT EXISTS membership_event_applications_no_update
+                    BEFORE UPDATE ON membership_event_applications
+                    BEGIN SELECT RAISE(ABORT, 'membership event applications are append-only'); END;
+                CREATE TRIGGER IF NOT EXISTS membership_event_applications_no_delete
+                    BEFORE DELETE ON membership_event_applications
+                    BEGIN SELECT RAISE(ABORT, 'membership event applications are append-only'); END;
             """)
 
     def require_governance(self, authority: object) -> None:
@@ -136,6 +149,7 @@ class MembershipLedger:
     def _authorize_governance(
         self, action: str, payload: dict[str, Any],
         certificate: object | None, *, now: int | None = None,
+        historical_time: int | None = None,
     ) -> None:
         if certificate is None:
             if self._governance_required:
@@ -144,11 +158,17 @@ class MembershipLedger:
         if self._governance_authority is None:
             raise MembershipError("no governance authority is configured")
         try:
-            self._governance_authority.verify_certificate(
-                certificate, action=action, payload=payload, now=now
-            )
+            if historical_time is not None:
+                self._governance_authority.verify_historical_certificate(
+                    certificate, action=action, payload=payload, now=historical_time,
+                )
+            else:
+                self._governance_authority.verify_certificate(
+                    certificate, action=action, payload=payload, now=now
+                )
         except Exception as exc:
             raise MembershipError("membership mutation is not authorized by governance") from exc
+
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.database_path, timeout=15, isolation_level=None)
@@ -211,6 +231,9 @@ class MembershipLedger:
         actor: str,
         reason: str,
         governance_certificate: object | None = None,
+        governance_action: str = "MEMBERSHIP_PROPOSE",
+        governance_event_hash: str | None = None,
+        governance_event_time: int | None = None,
     ) -> dict[str, object]:
         if not isinstance(revision_id, str) or not revision_id.strip() or len(revision_id) > 128:
             raise ValueError("revision_id must be a non-empty string of at most 128 characters")
@@ -220,6 +243,26 @@ class MembershipLedger:
             raise ValueError("actor must be a non-empty string of at most 256 characters")
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 2000:
             raise ValueError("reason must be a non-empty string of at most 2000 characters")
+        if governance_action not in {"MEMBERSHIP_PROPOSE", "MEMBERSHIP_CHANGE"}:
+            raise ValueError("unsupported membership governance action")
+        if governance_event_hash is not None and (
+            not isinstance(governance_event_hash, str) or len(governance_event_hash) != 64
+            or any(character not in "0123456789abcdef" for character in governance_event_hash)
+        ):
+            raise ValueError("governance_event_hash must be a lowercase SHA-256 hash")
+        if governance_event_hash is not None and governance_action != "MEMBERSHIP_CHANGE":
+            raise ValueError("governance event receipts are reserved for MEMBERSHIP_CHANGE")
+        if governance_event_hash is not None and (
+            governance_certificate is None or governance_event_time is None
+        ):
+            raise ValueError("governance certificate and event time are required with an event hash")
+        if governance_event_hash is None and governance_event_time is not None:
+            raise ValueError("governance_event_time requires a governance event hash")
+        if governance_event_time is not None and (
+            type(governance_event_time) is not int or governance_event_time < 0
+        ):
+            raise ValueError("governance_event_time must be a non-negative UTC Unix millisecond timestamp")
+
         active = self._ids(active_destinations, "active_destinations")
         fencing = self._ids(fencing_destinations, "fencing_destinations")
         if not active:
@@ -227,20 +270,35 @@ class MembershipLedger:
         if not set(active).issubset(fencing):
             raise ValueError("every active destination must be a fencing participant")
 
+        authorization = {
+            "group_id": self.group_id, "revision_id": revision_id,
+            "coordinator_epoch": coordinator_epoch,
+            "active_destinations": list(active),
+            "fencing_destinations": list(fencing),
+            "actor": actor, "reason": reason,
+        }
         active_json, fencing_json = self._json(active), self._json(fencing)
+        payload_hash = hashlib.sha256(
+            b"HexaHive:MembershipChangeEvent:v1\x00" + self._json(authorization).encode("utf-8")
+        ).hexdigest()
         self._authorize_governance(
-            "MEMBERSHIP_PROPOSE",
-            {
-                "group_id": self.group_id, "revision_id": revision_id,
-                "coordinator_epoch": coordinator_epoch,
-                "active_destinations": list(active),
-                "fencing_destinations": list(fencing),
-                "actor": actor, "reason": reason,
-            },
-            governance_certificate,
+            governance_action, authorization, governance_certificate,
+            historical_time=governance_event_time,
         )
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if governance_event_hash is not None:
+                receipt = conn.execute("""
+                    SELECT action,payload_hash,result_json FROM membership_event_applications
+                    WHERE event_hash=?
+                """, (governance_event_hash,)).fetchone()
+                if receipt is not None:
+                    if receipt["action"] != governance_action or receipt["payload_hash"] != payload_hash:
+                        conn.rollback()
+                        raise MembershipError("governance event hash conflicts with a different membership change")
+                    result = json.loads(receipt["result_json"])
+                    conn.commit()
+                    return self.get_revision_by_id(result["revision_id"])
             pending = conn.execute(
                 "SELECT revision_id FROM membership_revisions WHERE group_id=? "
                 "AND status IN ('PREPARING','READY')", (self.group_id,)
@@ -255,9 +313,6 @@ class MembershipLedger:
             ).fetchone()[0]
             revision = last_number + 1
             previous_hash = latest["revision_hash"] if latest else GENESIS_HASH
-            if latest is not None and coordinator_epoch < 1:
-                conn.rollback()
-                raise MembershipError("invalid coordinator epoch")
             material = {
                 "group_id": self.group_id, "revision": revision, "revision_id": revision_id,
                 "coordinator_epoch": coordinator_epoch, "active": active,
@@ -278,8 +333,19 @@ class MembershipLedger:
                 conn.rollback()
                 raise MembershipError("revision ID already exists or another revision is pending") from exc
             self._append_event(conn, revision, "PROPOSED", material)
+            if governance_event_hash is not None:
+                result_json = json.dumps(
+                    {"revision_id": revision_id, "revision": revision},
+                    sort_keys=True, separators=(",", ":"),
+                )
+                conn.execute("""
+                    INSERT INTO membership_event_applications
+                    (event_hash,action,payload_hash,result_json)
+                    VALUES(?,?,?,?)
+                """, (governance_event_hash, governance_action, payload_hash, result_json))
             conn.commit()
         return self.get_revision(revision)
+
 
     def mark_ready(self, revision_id: str, *, installed_fencing_destinations: Iterable[str]) -> dict[str, object]:
         if self._governance_required:

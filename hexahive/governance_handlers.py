@@ -20,6 +20,7 @@ from hexahive.governance import (
 from hexahive.validation import ValidatorRegistry
 from hexahive.rounds import RoundPolicy
 from hexahive.vote_journal import VoteJournal
+from hexahive.membership import MembershipLedger
 
 
 def validator_register_handler(
@@ -426,9 +427,85 @@ def round_policy_bind_handler(
 
     return apply
 
+
+def membership_change_handler(
+    ledger: MembershipLedger, authority: GovernanceAuthority,
+) -> Callable[[GovernanceEvent], None]:
+    """Create a fail-closed MEMBERSHIP_CHANGE proposal handler."""
+    if not isinstance(ledger, MembershipLedger):
+        raise TypeError("ledger must be a MembershipLedger")
+    if not isinstance(authority, GovernanceAuthority):
+        raise TypeError("authority must be a GovernanceAuthority")
+    ledger.require_governance(authority)
+
+    def apply(event: GovernanceEvent) -> None:
+        if not isinstance(event, GovernanceEvent) or not event.verify_integrity():
+            raise GovernanceError("membership change event integrity is invalid")
+        if event.action != "MEMBERSHIP_CHANGE":
+            raise GovernanceError("membership change handler received another action")
+        if event.network_id != authority.policy.network_id:
+            raise GovernanceError("membership change event belongs to another network")
+        required = {
+            "group_id", "revision_id", "coordinator_epoch",
+            "active_destinations", "fencing_destinations", "actor", "reason",
+        }
+        if set(event.payload) != required:
+            raise GovernanceError("membership change payload fields do not match the schema")
+        if event.payload["group_id"] != ledger.group_id:
+            raise GovernanceError("membership change group does not match the ledger")
+        certificate = GovernanceCertificate.from_dict(event.certificate)
+        if (
+            certificate.network_id != event.network_id
+            or certificate.policy_hash != event.policy_hash
+            or certificate.action != event.action
+            or event.created_at < certificate.issued_at
+            or event.created_at >= certificate.expires_at
+        ):
+            raise GovernanceError("membership change event is outside its certificate binding or validity window")
+        authority.verify_historical_certificate(
+            certificate, action=event.action, payload=event.payload,
+            now=event.created_at,
+        )
+
+        active = event.payload["active_destinations"]
+        fencing = event.payload["fencing_destinations"]
+        if (
+            not isinstance(active, list) or not isinstance(fencing, list)
+            or any(not isinstance(item, str) or not item for item in active + fencing)
+            or active != sorted(set(active)) or fencing != sorted(set(fencing))
+        ):
+            raise GovernanceError("membership destination sets must be sorted unique string lists")
+        if (
+            type(event.payload["coordinator_epoch"]) is not int
+            or event.payload["coordinator_epoch"] < 1
+            or not isinstance(event.payload["revision_id"], str)
+            or not event.payload["revision_id"].strip()
+            or not isinstance(event.payload["actor"], str)
+            or not event.payload["actor"].strip()
+            or not isinstance(event.payload["reason"], str)
+            or not event.payload["reason"].strip()
+        ):
+            raise GovernanceError("membership change metadata is invalid")
+        if not active or not set(active).issubset(fencing):
+            raise GovernanceError("membership change must keep every active destination in the fencing set")
+        ledger.propose(
+            event.payload["revision_id"],
+            coordinator_epoch=event.payload["coordinator_epoch"],
+            active_destinations=active,
+            fencing_destinations=fencing,
+            actor=event.payload["actor"], reason=event.payload["reason"],
+            governance_certificate=certificate,
+            governance_action=event.action,
+            governance_event_hash=event.event_hash,
+            governance_event_time=event.created_at,
+        )
+
+    return apply
+
 def build_governance_handlers(
     registry: ValidatorRegistry, authority: GovernanceAuthority,
     *, vote_journal: VoteJournal | None = None,
+    membership_ledger: MembershipLedger | None = None,
 ) -> dict[str, Callable[[GovernanceEvent], None]]:
     """Return the implemented local governance action handlers."""
     handlers = {
@@ -440,4 +517,6 @@ def build_governance_handlers(
     }
     if vote_journal is not None:
         handlers["ROUND_POLICY_BIND"] = round_policy_bind_handler(vote_journal, authority)
+    if membership_ledger is not None:
+        handlers["MEMBERSHIP_CHANGE"] = membership_change_handler(membership_ledger, authority)
     return handlers
