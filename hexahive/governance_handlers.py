@@ -18,6 +18,8 @@ from hexahive.governance import (
     GovernanceEvent,
 )
 from hexahive.validation import ValidatorRegistry
+from hexahive.rounds import RoundPolicy
+from hexahive.vote_journal import VoteJournal
 
 
 def validator_register_handler(
@@ -352,14 +354,90 @@ def governance_policy_transition_handler(
 
     return apply
 
+
+def round_policy_bind_handler(
+    journal: VoteJournal, authority: GovernanceAuthority,
+) -> Callable[[GovernanceEvent], None]:
+    """Create a fail-closed ROUND_POLICY_BIND handler for an immutable vote journal."""
+    if not isinstance(journal, VoteJournal):
+        raise TypeError("journal must be a VoteJournal")
+    if not isinstance(authority, GovernanceAuthority):
+        raise TypeError("authority must be a GovernanceAuthority")
+    journal.require_governance(authority)
+
+    def apply(event: GovernanceEvent) -> None:
+        if not isinstance(event, GovernanceEvent) or not event.verify_integrity():
+            raise GovernanceError("round policy bind event integrity is invalid")
+        if event.action != "ROUND_POLICY_BIND":
+            raise GovernanceError("round policy bind handler received another action")
+        if event.network_id != authority.policy.network_id:
+            raise GovernanceError("round policy bind event belongs to another network")
+        required = {"network_id", "round_id", "epoch", "policy_hash", "policy_snapshot"}
+        if set(event.payload) != required:
+            raise GovernanceError("round policy bind payload fields do not match the schema")
+        certificate = GovernanceCertificate.from_dict(event.certificate)
+        if (
+            certificate.network_id != event.network_id
+            or certificate.policy_hash != event.policy_hash
+            or certificate.action != event.action
+            or event.created_at < certificate.issued_at
+            or event.created_at >= certificate.expires_at
+        ):
+            raise GovernanceError("round policy bind event is outside its certificate binding or validity window")
+        authority.verify_historical_certificate(
+            certificate, action=event.action, payload=event.payload,
+            now=event.created_at,
+        )
+
+        snapshot = event.payload["policy_snapshot"]
+        expected_snapshot_fields = {
+            "schema_version", "network_id", "round_id", "epoch",
+            "eligible_validator_keys", "quorum",
+        }
+        if not isinstance(snapshot, dict) or set(snapshot) != expected_snapshot_fields:
+            raise GovernanceError("round policy snapshot fields do not match the schema")
+        if (
+            snapshot["schema_version"] != 1
+            or not isinstance(snapshot["eligible_validator_keys"], list)
+            or snapshot["eligible_validator_keys"] != sorted(set(snapshot["eligible_validator_keys"]))
+        ):
+            raise GovernanceError("round policy snapshot is not canonical")
+        try:
+            policy = RoundPolicy(
+                network_id=snapshot["network_id"],
+                round_id=snapshot["round_id"],
+                eligible_validator_keys=frozenset(snapshot["eligible_validator_keys"]),
+                quorum=snapshot["quorum"], epoch=snapshot["epoch"],
+            )
+        except (TypeError, ValueError) as exc:
+            raise GovernanceError("round policy snapshot is invalid") from exc
+        expected_payload = {
+            "network_id": policy.network_id, "round_id": policy.round_id,
+            "epoch": policy.epoch, "policy_hash": policy.policy_hash,
+            "policy_snapshot": policy.snapshot(),
+        }
+        if policy.snapshot() != snapshot or expected_payload != event.payload:
+            raise GovernanceError("round policy event does not match the canonical round policy")
+        journal.bind_round_policy(
+            policy, governance_certificate=certificate,
+            governance_event_hash=event.event_hash,
+            governance_event_time=event.created_at,
+        )
+
+    return apply
+
 def build_governance_handlers(
     registry: ValidatorRegistry, authority: GovernanceAuthority,
+    *, vote_journal: VoteJournal | None = None,
 ) -> dict[str, Callable[[GovernanceEvent], None]]:
     """Return the implemented local governance action handlers."""
-    return {
+    handlers = {
         "VALIDATOR_REGISTER": validator_register_handler(registry, authority),
         "VALIDATOR_REVOKE": validator_revoke_handler(registry, authority),
         "VALIDATOR_ROTATE": validator_rotate_handler(registry, authority),
         "VALIDATOR_ROLE_CHANGE": validator_role_change_handler(registry, authority),
         "GOVERNANCE_POLICY_TRANSITION": governance_policy_transition_handler(authority),
     }
+    if vote_journal is not None:
+        handlers["ROUND_POLICY_BIND"] = round_policy_bind_handler(vote_journal, authority)
+    return handlers
