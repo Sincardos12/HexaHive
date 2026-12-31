@@ -1159,3 +1159,15 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Main CI run 52929358427: 477 passed, 5 skipped, 0 failed.
 - [~] Rotation receipts and lifecycle writes are atomic only in the local SQLite registry; the inbox/event log remain separate and delivery remains at-least-once.
 - [ ] Implement VALIDATOR_ROLE_CHANGE with an atomic lifecycle receipt and historical certificate verification.
+
+
+### Durable VALIDATOR_ROTATE governance handler — 2026-12-31
+
+- [x] Add a canonical rotation certificate payload that binds replacement Ed25519 public-key bytes as well as old/new key IDs, identity, roles, effective time and registration versions.
+- [x] Persist old-key REVOKE, new-key REGISTER and immutable event-hash receipt in one local SQLite transaction.
+- [x] Add transaction-level guards against stale registry projections and conflicting rotation events.
+- [x] Add strict historical-certificate validation and tests for atomic rotation, replacement-key tampering, retry after commit, stale registry conflicts and payload binding.
+- [x] PR #6 CI run 52929251218: 477 passed, 5 skipped, 0 failed.
+- [x] Main CI run 52929358427: 477 passed, 5 skipped, 0 failed.
+- [~] Rotation receipt and lifecycle writes are atomic only in the local SQLite registry; inbox/event log remain separate and delivery remains at-least-once.
+- [ ] Implement VALIDATOR_ROLE_CHANGE with time-aware historical role projection and an atomic event receipt.
