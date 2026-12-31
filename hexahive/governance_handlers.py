@@ -102,8 +102,78 @@ def validator_register_handler(
     return apply
 
 
+
+def validator_revoke_handler(
+    registry: ValidatorRegistry, authority: GovernanceAuthority,
+) -> Callable[[GovernanceEvent], None]:
+    """Create a fail-closed VALIDATOR_REVOKE inbox handler."""
+    if not isinstance(registry, ValidatorRegistry):
+        raise TypeError("registry must be a ValidatorRegistry")
+    if not isinstance(authority, GovernanceAuthority):
+        raise TypeError("authority must be a GovernanceAuthority")
+    if authority.registry is not registry:
+        raise ValueError("governance authority must use the supplied validator registry")
+
+    def apply(event: GovernanceEvent) -> None:
+        if not isinstance(event, GovernanceEvent) or not event.verify_integrity():
+            raise GovernanceError("validator revocation event integrity is invalid")
+        if event.action != "VALIDATOR_REVOKE":
+            raise GovernanceError("validator revoke handler received another action")
+        if event.network_id != authority.policy.network_id:
+            raise GovernanceError("validator revocation event belongs to another network")
+        required = {"key_id", "validator_id", "effective_at", "registration_version"}
+        if set(event.payload) != required:
+            raise GovernanceError("validator revocation payload fields do not match the schema")
+        certificate = GovernanceCertificate.from_dict(event.certificate)
+        if (
+            certificate.network_id != event.network_id
+            or certificate.policy_hash != event.policy_hash
+            or certificate.action != event.action
+            or event.created_at < certificate.issued_at
+            or event.created_at >= certificate.expires_at
+        ):
+            raise GovernanceError("validator revocation event is outside its certificate binding or validity window")
+        authority.verify_historical_certificate(
+            certificate, action=event.action, payload=event.payload,
+            now=event.created_at,
+        )
+
+        key_id = event.payload["key_id"]
+        if (
+            not isinstance(key_id, str) or len(key_id) != 64
+            or any(character not in "0123456789abcdef" for character in key_id)
+        ):
+            raise GovernanceError("validator revocation key_id must be a lowercase SHA-256 hash")
+        identity = registry.resolve(key_id, at_time=event.created_at)
+        if identity is None or not identity.active:
+            raise GovernanceError("validator revocation target was not active at event time")
+        effective_at = event.payload["effective_at"]
+        registration_version = event.payload["registration_version"]
+        if type(effective_at) is not int or effective_at < identity.registered_at:
+            raise GovernanceError("validator revocation effective_at precedes registration")
+        if type(registration_version) is not int or registration_version != identity.registration_version:
+            raise GovernanceError("validator revocation registration version does not match the target")
+        expected_payload = {
+            "key_id": key_id, "validator_id": identity.validator_id,
+            "effective_at": effective_at,
+            "registration_version": identity.registration_version,
+        }
+        if event.payload != expected_payload:
+            raise GovernanceError("validator revocation payload does not match the registered identity")
+
+        registry.revoke(
+            key_id, effective_at=effective_at, governance_certificate=certificate,
+            governance_event_hash=event.event_hash,
+            governance_verification_time=event.created_at,
+        )
+
+    return apply
+
 def build_governance_handlers(
     registry: ValidatorRegistry, authority: GovernanceAuthority,
 ) -> dict[str, Callable[[GovernanceEvent], None]]:
     """Return the implemented local governance action handlers."""
-    return {"VALIDATOR_REGISTER": validator_register_handler(registry, authority)}
+    return {
+        "VALIDATOR_REGISTER": validator_register_handler(registry, authority),
+        "VALIDATOR_REVOKE": validator_revoke_handler(registry, authority),
+    }
