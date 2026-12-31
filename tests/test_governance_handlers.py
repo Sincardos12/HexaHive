@@ -1,0 +1,150 @@
+import sqlite3
+import time
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from hexahive.governance import (
+    GOVERNANCE_EVENT_GENESIS_HASH,
+    GovernanceApproval,
+    GovernanceAuthority,
+    GovernanceError,
+    GovernanceEvent,
+    GovernanceEventLog,
+    GovernancePolicy,
+    GovernanceProposal,
+)
+from hexahive.governance_handlers import (
+    build_governance_handlers,
+    validator_register_handler,
+)
+from hexahive.governance_processor import GovernanceEventProcessor
+from hexahive.validation import ValidatorRegistry
+
+
+def setup_registration(tmp_path):
+    registry_path = str(tmp_path / "validators.db")
+    registry = ValidatorRegistry(registry_path)
+    genesis = Ed25519PrivateKey.generate()
+    genesis_id = registry.register(
+        "genesis", genesis.public_key(), roles={"validator"}, effective_at=0,
+    )
+    approvers = []
+    for index, role in enumerate(("guardian", "coordinator", "assessor")):
+        private = Ed25519PrivateKey.generate()
+        registry.register(
+            f"approver-{index}", private.public_key(),
+            roles={"validator", role}, effective_at=0,
+        )
+        approvers.append((private, role))
+    policy = GovernancePolicy.create(
+        network_id="register-handler-testnet", epoch=1,
+        genesis_key_id=genesis_id,
+        approver_key_ids=[registry.key_id(key.public_key()) for key, _ in approvers],
+        threshold=3, required_roles=["guardian", "coordinator", "assessor"],
+    )
+    authority = GovernanceAuthority(
+        str(tmp_path / "governance.db"), policy, registry,
+        genesis_signature=GovernanceAuthority.sign_genesis_policy(policy, genesis),
+    )
+    registry.require_governance(authority)
+
+    target = Ed25519PrivateKey.generate()
+    now = int(time.time() * 1000)
+    payload = registry.registration_governance_payload(
+        "new-validator", target.public_key(), {"validator"}, now + 10, 1,
+    )
+    proposal = GovernanceProposal.create(
+        policy=policy, action="VALIDATOR_REGISTER", payload=payload,
+        proposer_key_id=genesis_id, private_key=genesis,
+        proposal_id="register-handler-1", created_at=now,
+        expires_at=now + 120_000,
+    )
+    authority.submit_proposal(proposal)
+    for private, role in approvers:
+        authority.approve(
+            GovernanceApproval.create(
+                proposal=proposal, approver_role=role,
+                private_key=private, signed_at=now + 1,
+            ),
+            now=now + 2,
+        )
+    certificate = authority.certificate(proposal.proposal_id, now=now + 3)
+    event = GovernanceEvent.create(
+        network_id=policy.network_id, sequence=1,
+        previous_hash=GOVERNANCE_EVENT_GENESIS_HASH,
+        action="VALIDATOR_REGISTER", payload=payload,
+        policy_hash=policy.policy_hash, certificate=certificate,
+        created_at=now + 4,
+    )
+    event_log = GovernanceEventLog(str(tmp_path / "events.db"))
+    return registry, authority, target, event, event_log
+
+
+def test_validator_register_handler_applies_and_persists_event_receipt(tmp_path):
+    registry, authority, target, event, event_log = setup_registration(tmp_path)
+    processor = GovernanceEventProcessor(
+        str(tmp_path / "inbox.db"), event_log, authority,
+        build_governance_handlers(registry, authority),
+    )
+    event_id = processor.ingest(event)
+    result = processor.process_next(event.network_id)
+    assert result["event_id"] == event_id
+    assert result["status"] == "APPLIED"
+    key_id = registry.key_id(target.public_key())
+    assert registry.resolve(key_id, at_time=event.created_at + 1).active is True
+    assert [item["event_type"] for item in registry.history(key_id)] == ["REGISTER"]
+    with sqlite3.connect(registry.db_path) as conn:
+        rows = conn.execute(
+            "SELECT event_hash,action FROM validator_registry_event_applications"
+        ).fetchall()
+    assert rows == [(event.event_hash, "VALIDATOR_REGISTER")]
+
+
+def test_validator_register_handler_recovers_crash_after_registry_commit(tmp_path):
+    registry, authority, target, event, event_log = setup_registration(tmp_path)
+    apply = validator_register_handler(registry, authority)
+    calls = []
+
+    def crash_once(item):
+        apply(item)
+        calls.append(item.event_hash)
+        if len(calls) == 1:
+            raise RuntimeError("simulated crash after registry transaction committed")
+
+    processor = GovernanceEventProcessor(
+        str(tmp_path / "inbox.db"), event_log, authority,
+        {"VALIDATOR_REGISTER": crash_once},
+    )
+    processor.ingest(event)
+    first = processor.process_next(event.network_id)
+    assert first["status"] == "FAILED_RETRYABLE"
+    second = processor.process_next(event.network_id)
+    assert second["status"] == "APPLIED"
+    assert calls == [event.event_hash, event.event_hash]
+    key_id = registry.key_id(target.public_key())
+    assert [item["event_type"] for item in registry.history(key_id)] == ["REGISTER"]
+    with sqlite3.connect(registry.db_path) as conn:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+    assert count == 1
+
+
+def test_validator_register_handler_rejects_tampered_key_bytes(tmp_path):
+    registry, authority, _, event, _ = setup_registration(tmp_path)
+    changed_payload = dict(event.payload)
+    changed_payload["public_key_b64"] = registry.public_key_b64(
+        Ed25519PrivateKey.generate().public_key()
+    )
+    changed_event = GovernanceEvent.create(
+        network_id=event.network_id, sequence=event.sequence,
+        previous_hash=event.previous_hash, action=event.action,
+        payload=changed_payload, policy_hash=event.policy_hash,
+        certificate=type("Certificate", (), {})() if False else
+            __import__("hexahive.governance", fromlist=["GovernanceCertificate"]).GovernanceCertificate.from_dict(event.certificate),
+        created_at=event.created_at,
+    )
+    with pytest.raises(GovernanceError):
+        validator_register_handler(registry, authority)(changed_event)

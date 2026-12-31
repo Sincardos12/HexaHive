@@ -1,0 +1,112 @@
+"""Governance-certified handlers for local registry projections.
+
+These handlers provide durable, idempotent local application. They do not
+provide distributed consensus or historical-policy certificate verification.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+from typing import Callable
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from hexahive.governance import (
+    GovernanceAuthority,
+    GovernanceCertificate,
+    GovernanceError,
+    GovernanceEvent,
+)
+from hexahive.validation import ValidatorRegistry
+
+
+def validator_register_handler(
+    registry: ValidatorRegistry, authority: GovernanceAuthority,
+) -> Callable[[GovernanceEvent], None]:
+    """Create a fail-closed VALIDATOR_REGISTER inbox handler."""
+    if not isinstance(registry, ValidatorRegistry):
+        raise TypeError("registry must be a ValidatorRegistry")
+    if not isinstance(authority, GovernanceAuthority):
+        raise TypeError("authority must be a GovernanceAuthority")
+    if authority.registry is not registry:
+        raise ValueError("governance authority must use the supplied validator registry")
+
+    def apply(event: GovernanceEvent) -> None:
+        if not isinstance(event, GovernanceEvent) or not event.verify_integrity():
+            raise GovernanceError("validator registration event integrity is invalid")
+        if event.action != "VALIDATOR_REGISTER":
+            raise GovernanceError("validator register handler received another action")
+        if (
+            event.network_id != authority.policy.network_id
+            or event.policy_hash != authority.policy.policy_hash
+        ):
+            raise GovernanceError("validator registration event is not bound to the current network policy")
+        required = {
+            "validator_id", "key_id", "public_key_b64", "roles",
+            "effective_at", "registration_version",
+        }
+        if set(event.payload) != required:
+            raise GovernanceError("validator registration payload fields do not match the schema")
+        certificate = GovernanceCertificate.from_dict(event.certificate)
+        if (
+            certificate.network_id != event.network_id
+            or certificate.policy_hash != event.policy_hash
+            or certificate.action != event.action
+            or event.created_at < certificate.issued_at
+            or event.created_at >= certificate.expires_at
+        ):
+            raise GovernanceError("validator registration event is outside its certificate binding or validity window")
+        authority.verify_certificate(
+            certificate, action=event.action, payload=event.payload,
+            now=event.created_at,
+        )
+
+        encoded_key = event.payload["public_key_b64"]
+        if not isinstance(encoded_key, str):
+            raise GovernanceError("validator public key must use canonical Base64")
+        try:
+            raw_key = base64.b64decode(encoded_key, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise GovernanceError("validator public key Base64 is invalid") from exc
+        if len(raw_key) != 32 or base64.b64encode(raw_key).decode("ascii") != encoded_key:
+            raise GovernanceError("validator public key must be canonical 32-byte Ed25519 Base64")
+        public_key = Ed25519PublicKey.from_public_bytes(raw_key)
+
+        roles = event.payload["roles"]
+        if (
+            not isinstance(roles, list)
+            or not roles
+            or any(not isinstance(role, str) for role in roles)
+            or roles != sorted(set(roles))
+        ):
+            raise GovernanceError("validator roles must be a sorted unique list")
+        effective_at = event.payload["effective_at"]
+        registration_version = event.payload["registration_version"]
+        if type(effective_at) is not int or effective_at < 0:
+            raise GovernanceError("validator effective_at must be a non-negative UTC Unix millisecond timestamp")
+        if type(registration_version) is not int or registration_version < 1:
+            raise GovernanceError("validator registration_version must be a positive integer")
+
+        expected_payload = registry.registration_governance_payload(
+            event.payload["validator_id"], public_key, set(roles),
+            effective_at, registration_version,
+        )
+        if expected_payload != event.payload:
+            raise GovernanceError("validator registration payload does not match the canonical public key and identity")
+
+        registry.register(
+            event.payload["validator_id"], public_key, roles=set(roles),
+            effective_at=effective_at, governance_certificate=certificate,
+            governance_event_hash=event.event_hash,
+            governance_verification_time=event.created_at,
+            governance_registration_version=registration_version,
+        )
+
+    return apply
+
+
+def build_governance_handlers(
+    registry: ValidatorRegistry, authority: GovernanceAuthority,
+) -> dict[str, Callable[[GovernanceEvent], None]]:
+    """Return the implemented local governance action handlers."""
+    return {"VALIDATOR_REGISTER": validator_register_handler(registry, authority)}
