@@ -218,3 +218,85 @@ def test_sync_with_retry_bounds_attempt_count():
     client._sync_lock = threading.Lock()
     with pytest.raises(ValueError, match="max_attempts"):
         client.sync_with_retry("localhost", 443, max_attempts=6)
+
+
+
+def test_live_retry_after_processed_request_response_is_lost(tmp_path, monkeypatch):
+    registry, authority, genesis, genesis_id, approvers, peer_a, peer_b = make_peer_environment(tmp_path)
+    event = make_certified_event(authority, genesis, genesis_id, approvers)
+    peer_a.event_log.append(event, authority)
+
+    ca_key, ca_name, ca_path = make_ca(tmp_path)
+    cert_a, key_a = make_peer_cert(
+        tmp_path, ca_key, ca_name, registry, peer_a.private_key, peer_a.peer_key_id, "peer-a",
+    )
+    cert_b, key_b = make_peer_cert(
+        tmp_path, ca_key, ca_name, registry, peer_b.private_key, peer_b.peer_key_id, "peer-b",
+    )
+    server = GovernancePeerHTTPServer(
+        ("127.0.0.1", 0), peer_a,
+        create_server_context(
+            ca_bundle_path=str(ca_path), certificate_path=str(cert_a), private_key_path=str(key_a),
+        ),
+        timeout=2.0,
+    )
+    requests = []
+    original_serve_request = peer_a.serve_request
+
+    def capture_request(request):
+        requests.append(dict(request))
+        return original_serve_request(request)
+
+    peer_a.serve_request = capture_request
+    handler_class = server.RequestHandlerClass
+    original_reply = handler_class._reply
+    dropped = {"value": False}
+
+    def drop_first_successful_response(handler, status, payload):
+        if status == 200 and not dropped["value"]:
+            # The request has already passed authentication and been processed.
+            # Close the socket before sending any response bytes to simulate loss.
+            dropped["value"] = True
+            handler.close_connection = True
+            handler.connection.close()
+            return
+        return original_reply(handler, status, payload)
+
+    monkeypatch.setattr(handler_class, "_reply", drop_first_successful_response)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = GovernancePeerHTTPClient(
+            peer_b,
+            create_client_context(
+                ca_bundle_path=str(ca_path), certificate_path=str(cert_b), private_key_path=str(key_b),
+            ),
+            server_hostname="localhost", timeout=2.0,
+        )
+        result = client.sync_with_retry(
+            "localhost", server.server_address[1], max_attempts=2, backoff_seconds=0,
+        )
+
+        assert dropped["value"] is True
+        assert len(requests) == 2
+        assert requests[0]["nonce"] != requests[1]["nonce"]
+        assert requests[0]["signature"] != requests[1]["signature"]
+        assert result["events_received"] == 1
+        assert result["inbox_rows_added"] == 1
+        assert peer_b.event_log.head(authority.policy.network_id) == {
+            "sequence": 1, "event_hash": event.event_hash,
+        }
+        inbox_row = peer_b.processor.status(authority.policy.network_id, 1)
+        assert inbox_row is not None
+        assert inbox_row["status"] == "RECEIVED"
+
+        with peer_a._connect() as conn:
+            seen_requests = conn.execute(
+                "SELECT COUNT(*) FROM governance_peer_seen_requests WHERE sender_key_id=?",
+                (peer_b.peer_key_id,),
+            ).fetchone()[0]
+        assert seen_requests == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
