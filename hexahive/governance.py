@@ -625,6 +625,9 @@ class GovernanceAuthority:
             raise GovernanceError("governance policy transition cannot change network_id")
         if new_policy.epoch != self.policy.epoch + 1:
             raise GovernanceError("governance policy transition must advance exactly one epoch")
+        verified_history = self._verified_policy_history()
+        if effective_at < verified_history[-1]["effective_at"]:
+            raise GovernanceError("governance policy transition cannot precede the current policy effective time")
         genesis_identity = self.registry.resolve(
             new_policy.genesis_key_id, at_time=effective_at
         )

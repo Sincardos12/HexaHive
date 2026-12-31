@@ -370,6 +370,8 @@ class ValidatorRegistry:
             raise ValueError("governance_verification_time must be a non-negative UTC Unix millisecond timestamp")
         if governance_event_hash is not None and self.db_path is None:
             raise ValueError("governance event application requires persistent registry storage")
+        if governance_verification_time is not None and governance_event_hash is None:
+            raise ValueError("governance_verification_time requires a governance event hash")
         if governance_event_hash is not None and governance_verification_time is None:
             raise ValueError("governance_verification_time is required with a governance event hash")
         if governance_event_hash is not None and governance_registration_version is None:
