@@ -342,6 +342,25 @@ class GovernanceAuthority:
                 BEFORE DELETE ON governance_policy_history
                 BEGIN SELECT RAISE(ABORT, 'governance policy history is append-only'); END
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS governance_policy_event_applications (
+                    event_hash TEXT PRIMARY KEY,
+                    action TEXT NOT NULL,
+                    payload_hash TEXT NOT NULL,
+                    result_json TEXT NOT NULL,
+                    applied_at INTEGER NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_policy_event_applications_no_update
+                BEFORE UPDATE ON governance_policy_event_applications
+                BEGIN SELECT RAISE(ABORT, 'governance policy event applications are append-only'); END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS governance_policy_event_applications_no_delete
+                BEFORE DELETE ON governance_policy_event_applications
+                BEGIN SELECT RAISE(ABORT, 'governance policy event applications are append-only'); END
+            """)
             history = conn.execute(
                 "SELECT policy_hash,policy_json,effective_at FROM governance_policy_history ORDER BY rowid DESC LIMIT 1"
             ).fetchone()
@@ -607,11 +626,118 @@ class GovernanceAuthority:
             (event_type, serialized, previous, digest),
         )
 
+    def _policy_event_application(self, event_hash: str) -> sqlite3.Row | None:
+        with sqlite3.connect(self.database_path) as conn:
+            conn.row_factory = sqlite3.Row
+            return conn.execute("""
+                SELECT action,payload_hash,result_json
+                FROM governance_policy_event_applications WHERE event_hash=?
+            """, (event_hash,)).fetchone()
+
+    def _reload_policy_from_db(self) -> None:
+        """Refresh the active policy projection after another process commits a transition."""
+        with sqlite3.connect(self.database_path) as conn:
+            binding = conn.execute(
+                "SELECT policy_hash,policy_json FROM governance_policy_binding WHERE singleton=1"
+            ).fetchone()
+            history = conn.execute("""
+                SELECT policy_hash,policy_json,genesis_signature
+                FROM governance_policy_history ORDER BY rowid DESC LIMIT 1
+            """).fetchone()
+        if binding is None or history is None or binding[0] != history[0] or binding[1] != history[1]:
+            raise GovernanceError("governance policy binding and history are inconsistent")
+        policy = self._policy_from_snapshot(json.loads(binding[1]))
+        if policy.policy_hash != binding[0]:
+            raise GovernanceError("stored active governance policy hash is invalid")
+        self.policy = policy
+        self._genesis_signature = history[2]
+        self._verified_policy_history()
+
+    def apply_policy_transition_event(self, event: GovernanceEvent) -> dict[str, Any]:
+        """Apply an event-certified policy transition with a durable idempotency receipt."""
+        self._reload_policy_from_db()
+        if not isinstance(event, GovernanceEvent) or not event.verify_integrity():
+            raise GovernanceError("governance policy transition event integrity is invalid")
+        if event.action != "GOVERNANCE_POLICY_TRANSITION":
+            raise GovernanceError("policy transition handler received another action")
+        required = {
+            "previous_policy_hash", "new_policy_snapshot", "new_policy_hash",
+            "new_genesis_signature", "effective_at",
+        }
+        if set(event.payload) != required:
+            raise GovernanceError("policy transition event payload fields do not match the schema")
+        if (
+            event.network_id != self.policy.network_id
+            or event.policy_hash != event.payload["previous_policy_hash"]
+        ):
+            raise GovernanceError("policy transition event is not bound to the previous policy and network")
+        certificate = GovernanceCertificate.from_dict(event.certificate)
+        if (
+            certificate.network_id != event.network_id
+            or certificate.policy_hash != event.policy_hash
+            or certificate.action != event.action
+            or event.created_at < certificate.issued_at
+            or event.created_at >= certificate.expires_at
+        ):
+            raise GovernanceError("policy transition event is outside its certificate binding or validity window")
+        self.verify_historical_certificate(
+            certificate, action=event.action, payload=event.payload,
+            now=event.created_at,
+        )
+        new_policy = self._policy_from_snapshot(event.payload["new_policy_snapshot"])
+        if (
+            new_policy.policy_hash != event.payload["new_policy_hash"]
+            or new_policy.network_id != event.network_id
+            or type(event.payload["effective_at"]) is not int
+            or event.payload["effective_at"] < event.created_at
+            or not isinstance(event.payload["new_genesis_signature"], str)
+        ):
+            raise GovernanceError("policy transition event contains an invalid new policy binding")
+        return self.transition_policy(
+            new_policy, certificate,
+            new_genesis_signature=event.payload["new_genesis_signature"],
+            effective_at=event.payload["effective_at"],
+            governance_event_hash=event.event_hash,
+            governance_event_payload=event.payload,
+            governance_event_time=event.created_at,
+        )
+
     def transition_policy(
         self, new_policy: GovernancePolicy, certificate: GovernanceCertificate,
         *, new_genesis_signature: str, effective_at: int,
+        governance_event_hash: str | None = None,
+        governance_event_payload: dict[str, Any] | None = None,
+        governance_event_time: int | None = None,
     ) -> dict[str, Any]:
-        """Apply a next-epoch policy only with an old-policy quorum certificate."""
+        """Apply a next-epoch policy with old-policy quorum and optional durable event receipt."""
+        if governance_event_hash is not None and (
+            not isinstance(governance_event_hash, str)
+            or len(governance_event_hash) != 64
+            or any(character not in "0123456789abcdef" for character in governance_event_hash)
+        ):
+            raise GovernanceError("governance_event_hash must be a lowercase SHA-256 hash")
+        if governance_event_hash is not None and (
+            governance_event_payload is None or governance_event_time is None
+        ):
+            raise GovernanceError("policy event payload and event time are required with an event hash")
+        if governance_event_hash is None and (
+            governance_event_payload is not None or governance_event_time is not None
+        ):
+            raise GovernanceError("policy event payload/time require a governance event hash")
+        if governance_event_time is not None and (
+            type(governance_event_time) is not int or governance_event_time < 0
+        ):
+            raise GovernanceError("governance_event_time must be a non-negative UTC Unix millisecond timestamp")
+        payload_hash = None
+        if governance_event_hash is not None:
+            payload_hash = _payload_hash("GOVERNANCE_POLICY_TRANSITION", governance_event_payload)
+            existing = self._policy_event_application(governance_event_hash)
+            if existing is not None:
+                if existing["action"] != "GOVERNANCE_POLICY_TRANSITION" or existing["payload_hash"] != payload_hash:
+                    raise GovernanceError("governance event hash conflicts with a different policy transition")
+                self._reload_policy_from_db()
+                return json.loads(existing["result_json"])
+
         if not isinstance(new_policy, GovernancePolicy):
             raise GovernanceError("new_policy must be a GovernancePolicy")
         if type(effective_at) is not int or effective_at < 0:
@@ -637,7 +763,6 @@ class GovernanceAuthority:
             genesis_identity.public_key, new_genesis_signature,
             GENESIS_DOMAIN, new_policy.snapshot(),
         )
-
         self._validate_policy_membership(new_policy, effective_at)
 
         transition_payload = {
@@ -647,51 +772,84 @@ class GovernanceAuthority:
             "new_genesis_signature": new_genesis_signature,
             "effective_at": effective_at,
         }
+        if governance_event_payload is not None and transition_payload != governance_event_payload:
+            raise GovernanceError("policy transition event payload does not match the active previous policy")
+        if governance_event_time is not None:
+            self.verify_historical_certificate(
+                certificate, action="GOVERNANCE_POLICY_TRANSITION",
+                payload=transition_payload, now=governance_event_time,
+            )
         self.verify_certificate(
             certificate, action="GOVERNANCE_POLICY_TRANSITION",
             payload=transition_payload, now=effective_at,
         )
         serialized_policy = _canonical(new_policy.snapshot()).decode("utf-8")
         serialized_certificate = _canonical(certificate.to_dict()).decode("utf-8")
-        with sqlite3.connect(self.database_path) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            current = conn.execute(
-                "SELECT policy_hash,policy_json FROM governance_policy_binding WHERE singleton=1"
-            ).fetchone()
-            if current is None or current[0] != self.policy.policy_hash:
-                conn.rollback()
-                raise GovernanceError("governance policy binding changed concurrently")
-            conn.execute(
-                "INSERT INTO governance_policy_history "
-                "(policy_hash,policy_json,genesis_key_id,genesis_signature,"
-                "previous_policy_hash,transition_certificate_json,effective_at) "
-                "VALUES(?,?,?,?,?,?,?)",
-                (
-                    new_policy.policy_hash, serialized_policy, new_policy.genesis_key_id,
-                    new_genesis_signature, self.policy.policy_hash,
-                    serialized_certificate, effective_at,
-                ),
-            )
-            conn.execute(
-                "UPDATE governance_policy_binding SET policy_hash=?,policy_json=? WHERE singleton=1",
-                (new_policy.policy_hash, serialized_policy),
-            )
-            self._audit(conn, "POLICY_TRANSITION", {
-                "previous_policy_hash": self.policy.policy_hash,
-                "new_policy_hash": new_policy.policy_hash,
-                "effective_at": effective_at,
-                "certificate_hash": certificate.certificate_hash,
-            })
-            conn.commit()
-        self.policy = new_policy
-        self._genesis_signature = new_genesis_signature
-        self._verified_policy_history()
-        return {
-            "previous_policy_hash": current[0],
+        result = {
+            "previous_policy_hash": self.policy.policy_hash,
             "policy_hash": new_policy.policy_hash,
             "epoch": new_policy.epoch,
             "effective_at": effective_at,
         }
+        result_json = json.dumps(result, sort_keys=True, separators=(",", ":"))
+        replay_result = None
+        with sqlite3.connect(self.database_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if governance_event_hash is not None:
+                existing = conn.execute("""
+                    SELECT action,payload_hash,result_json
+                    FROM governance_policy_event_applications WHERE event_hash=?
+                """, (governance_event_hash,)).fetchone()
+                if existing is not None:
+                    if existing[0] != "GOVERNANCE_POLICY_TRANSITION" or existing[1] != payload_hash:
+                        conn.rollback()
+                        raise GovernanceError("governance event hash conflicts with a different policy transition")
+                    replay_result = existing[2]
+            if replay_result is None:
+                current = conn.execute(
+                    "SELECT policy_hash,policy_json FROM governance_policy_binding WHERE singleton=1"
+                ).fetchone()
+                if current is None or current[0] != self.policy.policy_hash:
+                    conn.rollback()
+                    raise GovernanceError("governance policy binding changed concurrently")
+                conn.execute(
+                    "INSERT INTO governance_policy_history "
+                    "(policy_hash,policy_json,genesis_key_id,genesis_signature,"
+                    "previous_policy_hash,transition_certificate_json,effective_at) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (
+                        new_policy.policy_hash, serialized_policy, new_policy.genesis_key_id,
+                        new_genesis_signature, self.policy.policy_hash,
+                        serialized_certificate, effective_at,
+                    ),
+                )
+                conn.execute(
+                    "UPDATE governance_policy_binding SET policy_hash=?,policy_json=? WHERE singleton=1",
+                    (new_policy.policy_hash, serialized_policy),
+                )
+                self._audit(conn, "POLICY_TRANSITION", {
+                    "previous_policy_hash": self.policy.policy_hash,
+                    "new_policy_hash": new_policy.policy_hash,
+                    "effective_at": effective_at,
+                    "certificate_hash": certificate.certificate_hash,
+                })
+                if governance_event_hash is not None:
+                    conn.execute("""
+                        INSERT INTO governance_policy_event_applications
+                        (event_hash,action,payload_hash,result_json,applied_at)
+                        VALUES(?,?,?,?,?)
+                    """, (
+                        governance_event_hash, "GOVERNANCE_POLICY_TRANSITION",
+                        payload_hash, result_json, int(time.time() * 1000),
+                    ))
+            conn.commit()
+        if replay_result is not None:
+            self._reload_policy_from_db()
+            return json.loads(replay_result)
+        self.policy = new_policy
+        self._genesis_signature = new_genesis_signature
+        self._verified_policy_history()
+        return result
 
     def policy_history(self) -> list[dict[str, Any]]:
         with sqlite3.connect(self.database_path) as conn:

@@ -339,6 +339,19 @@ def validator_role_change_handler(
 
     return apply
 
+
+def governance_policy_transition_handler(
+    authority: GovernanceAuthority,
+) -> Callable[[GovernanceEvent], None]:
+    """Create the authenticated, durable policy transition inbox handler."""
+    if not isinstance(authority, GovernanceAuthority):
+        raise TypeError("authority must be a GovernanceAuthority")
+
+    def apply(event: GovernanceEvent) -> None:
+        authority.apply_policy_transition_event(event)
+
+    return apply
+
 def build_governance_handlers(
     registry: ValidatorRegistry, authority: GovernanceAuthority,
 ) -> dict[str, Callable[[GovernanceEvent], None]]:
@@ -348,4 +361,5 @@ def build_governance_handlers(
         "VALIDATOR_REVOKE": validator_revoke_handler(registry, authority),
         "VALIDATOR_ROTATE": validator_rotate_handler(registry, authority),
         "VALIDATOR_ROLE_CHANGE": validator_role_change_handler(registry, authority),
+        "GOVERNANCE_POLICY_TRANSITION": governance_policy_transition_handler(authority),
     }
