@@ -1082,7 +1082,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Add append-only database guards and paged full-chain verification.
 - [x] Standard CI run 52843048926 on commit a3b33d591b9a19b4e623d92af73030b3d6b73867: 453 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 10.73 seconds; full workflow succeeded.
 - [~] The event log is a local evidence/replica primitive; only VALIDATOR_REGISTER currently has a state-machine handler. Peer transport, global ordering and distributed consensus are not implemented yet.
-- [~] Implement idempotent GovernanceEventProcessor domain handlers: VALIDATOR_REGISTER, VALIDATOR_REVOKE and VALIDATOR_ROTATE are implemented and CI-verified; role changes, policy transitions, round-policy binding and membership commit handlers remain open.
+- [~] Implement idempotent GovernanceEventProcessor domain handlers: VALIDATOR_REGISTER, VALIDATOR_REVOKE, VALIDATOR_ROTATE and VALIDATOR_ROLE_CHANGE are implemented and CI-verified; policy transitions, round-policy binding and membership commit handlers remain open.
 - [ ] Add authenticated peer synchronization and independent multi-host tests, including partitions, replay, divergent heads, delayed delivery and recovery.
 
 
@@ -1170,4 +1170,18 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] PR #6 CI run 52929251218: 477 passed, 5 skipped, 0 failed.
 - [x] Main CI run 52929358427: 477 passed, 5 skipped, 0 failed.
 - [~] Rotation receipt and lifecycle writes are atomic only in the local SQLite registry; inbox/event log remain separate and delivery remains at-least-once.
-- [ ] Implement VALIDATOR_ROLE_CHANGE with time-aware historical role projection and an atomic event receipt.
+- [x] Implement VALIDATOR_ROLE_CHANGE with time-aware historical role projection and an atomic event receipt.
+
+
+### Durable time-aware VALIDATOR_ROLE_CHANGE handler — 2026-12-31
+
+- [x] Add an append-only SQLite role-event ledger separate from key lifecycle events, avoiding destructive migration of the existing lifecycle table.
+- [x] Make ValidatorRegistry.resolve return roles as of the requested UTC Unix millisecond timestamp.
+- [x] Preserve role history across registry restarts and use it for historical governance approval and validation-vote identity resolution.
+- [x] Bind role-change approvals to validator identity, key ID, sorted role set, effective timestamp and registration version.
+- [x] Persist role event and immutable event-hash receipt atomically in the validator registry database.
+- [x] Add strict historical-certificate role-change handler and processor tests for before/after role state, restart recovery, replay after commit, tampering and removal of future role authorization.
+- [x] PR #7 CI run 52930727956: 481 passed, 5 skipped, 0 failed.
+- [x] Main CI run 52930865660: 481 passed, 5 skipped, 0 failed.
+- [~] Role history is durable in local SQLite only; no replicated membership state or distributed consensus claim.
+- [ ] Implement GOVERNANCE_POLICY_TRANSITION event handler with atomic policy-history receipt.
