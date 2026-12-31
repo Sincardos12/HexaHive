@@ -443,28 +443,60 @@ class ValidatorRegistry:
     def revoke(
         self, key_id: str, *, effective_at: int | None = None,
         governance_certificate: Any | None = None,
+        governance_event_hash: str | None = None,
+        governance_verification_time: int | None = None,
     ) -> bool:
         timestamp = self._now_ms() if effective_at is None else effective_at
         if type(timestamp) is not int or timestamp < 0:
             raise ValueError("effective_at must be a non-negative UTC Unix millisecond timestamp")
+        if governance_event_hash is not None and (
+            not isinstance(governance_event_hash, str)
+            or not _HEX_64.fullmatch(governance_event_hash)
+        ):
+            raise ValueError("governance_event_hash must be a lowercase SHA-256 hash")
+        if governance_event_hash is not None and self.db_path is None:
+            raise ValueError("governance event application requires persistent registry storage")
+        if governance_verification_time is not None and governance_event_hash is None:
+            raise ValueError("governance_verification_time requires a governance event hash")
+        if governance_event_hash is not None and governance_verification_time is None:
+            raise ValueError("governance_verification_time is required with a governance event hash")
+        if governance_verification_time is not None and (
+            type(governance_verification_time) is not int or governance_verification_time < 0
+        ):
+            raise ValueError("governance_verification_time must be a non-negative UTC Unix millisecond timestamp")
         with self._lock:
             identity = self._validators.get(key_id)
-            if identity is None or identity.revoked_at is not None:
+            if identity is None:
+                if governance_event_hash is not None:
+                    raise ValueError("validator key does not exist for this governance event")
+                return False
+            payload = {
+                "key_id": key_id, "validator_id": identity.validator_id,
+                "effective_at": timestamp,
+                "registration_version": identity.registration_version,
+            }
+            payload_hash = hashlib.sha256(rfc8785.dumps(payload)).hexdigest()
+            if governance_event_hash is not None:
+                applied = self._applied_event(governance_event_hash)
+                if applied is not None:
+                    if (
+                        applied["action"] != "VALIDATOR_REVOKE"
+                        or applied["payload_hash"] != payload_hash
+                    ):
+                        raise ValueError("governance event hash conflicts with a different revocation payload")
+                    self._reload_events()
+                    return bool(json.loads(applied["result_json"])["revoked"])
+            if identity.revoked_at is not None:
+                if governance_event_hash is not None:
+                    raise ValueError("validator key is revoked without a matching governance event receipt")
                 return False
             if timestamp < identity.registered_at:
                 raise ValueError("A key cannot be revoked before its registration time")
             self._authorize_governance(
-                "VALIDATOR_REVOKE",
-                {
-                    "key_id": key_id, "validator_id": identity.validator_id,
-                    "effective_at": timestamp,
-                    "registration_version": identity.registration_version,
-                },
-                governance_certificate,
+                "VALIDATOR_REVOKE", payload, governance_certificate,
+                verification_time=governance_verification_time,
             )
-            public_b64 = base64.b64encode(identity.public_key.public_bytes(
-                serialization.Encoding.Raw, serialization.PublicFormat.Raw
-            )).decode("ascii")
+            public_b64 = self.public_key_b64(identity.public_key)
             event = {
                 "event_type": "REVOKE", "validator_id": identity.validator_id,
                 "key_id": key_id, "public_key_b64": public_b64,
@@ -472,7 +504,16 @@ class ValidatorRegistry:
                 "registration_version": identity.registration_version,
                 "effective_at": timestamp,
             }
-            self._persist_events([event])
+            application = None
+            if governance_event_hash is not None:
+                application = (
+                    governance_event_hash, "VALIDATOR_REVOKE", payload_hash,
+                    json.dumps({"revoked": True}, sort_keys=True, separators=(",", ":")),
+                )
+            replay_result = self._persist_events([event], applied_event=application)
+            if replay_result is not None:
+                self._reload_events()
+                return bool(json.loads(replay_result)["revoked"])
             self._validators[key_id] = self._identity_at(
                 ValidatorIdentity(
                     identity.validator_id, identity.public_key, identity.roles, False,
