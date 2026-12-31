@@ -1,0 +1,147 @@
+import datetime as dt
+import threading
+import time
+import ssl
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.x509.oid import NameOID
+
+from hexahive.governance_peer_http import (
+    GovernancePeerHTTPClient,
+    GovernancePeerHTTPServer,
+    PeerHTTPTransportError,
+)
+from hexahive.governance_peer_tls import create_client_context, create_server_context
+from test_governance_peer import make_certified_event, make_peer_environment
+
+
+def make_ca(tmp_path):
+    key = Ed25519PrivateKey.generate()
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "HexaHive HTTP Test CA")])
+    now = dt.datetime.now(dt.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(minutes=1))
+        .not_valid_after(now + dt.timedelta(days=2))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .sign(key, algorithm=None)
+    )
+    path = tmp_path / "http-ca.pem"
+    path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    return key, name, path
+
+
+def make_peer_cert(tmp_path, ca_key, ca_name, registry, private_key, key_id, label):
+    now = dt.datetime.now(dt.timezone.utc)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name).issuer_name(ca_name)
+        .public_key(private_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(minutes=1))
+        .not_valid_after(now + dt.timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName([
+                x509.DNSName("localhost"),
+                x509.UniformResourceIdentifier(f"urn:hexahive:validator:{key_id}"),
+            ]), critical=False,
+        )
+        .sign(ca_key, algorithm=None)
+    )
+    cert_path = tmp_path / f"{label}.pem"
+    key_path = tmp_path / f"{label}-key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(private_key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ))
+    return cert_path, key_path
+
+
+def test_live_mutual_tls_http_sync_between_two_peer_process_threads(tmp_path):
+    registry, authority, genesis, genesis_id, approvers, peer_a, peer_b = make_peer_environment(tmp_path)
+    event = make_certified_event(authority, genesis, genesis_id, approvers)
+    peer_a.event_log.append(event, authority)
+
+    ca_key, ca_name, ca_path = make_ca(tmp_path)
+    cert_a, key_a = make_peer_cert(
+        tmp_path, ca_key, ca_name, registry, peer_a.private_key, peer_a.peer_key_id, "peer-a",
+    )
+    cert_b, key_b = make_peer_cert(
+        tmp_path, ca_key, ca_name, registry, peer_b.private_key, peer_b.peer_key_id, "peer-b",
+    )
+    server_context = create_server_context(
+        ca_bundle_path=str(ca_path), certificate_path=str(cert_a), private_key_path=str(key_a),
+    )
+    client_context = create_client_context(
+        ca_bundle_path=str(ca_path), certificate_path=str(cert_b), private_key_path=str(key_b),
+    )
+    server = GovernancePeerHTTPServer(
+        ("127.0.0.1", 0), peer_a, server_context, timeout=2.0,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = GovernancePeerHTTPClient(
+            peer_b, client_context, server_hostname="localhost", timeout=2.0,
+        )
+        result = client.sync_once("localhost", server.server_address[1])
+        assert result["events_received"] == 1
+        assert result["inbox_rows_added"] == 1
+        assert peer_b.event_log.head(authority.policy.network_id) == {
+            "sequence": 1, "event_hash": event.event_hash,
+        }
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_live_transport_rejects_non_tls_contexts(tmp_path):
+    registry, _, _, _, _, peer_a, _ = make_peer_environment(tmp_path)
+    with pytest.raises(ValueError, match="TLS 1.3"):
+        GovernancePeerHTTPServer(
+            ("127.0.0.1", 0), peer_a, ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER),
+        )
+
+
+def test_live_transport_enforces_message_size_limit(tmp_path):
+    registry, authority, genesis, genesis_id, approvers, peer_a, peer_b = make_peer_environment(tmp_path)
+    ca_key, ca_name, ca_path = make_ca(tmp_path)
+    cert_a, key_a = make_peer_cert(
+        tmp_path, ca_key, ca_name, registry, peer_a.private_key, peer_a.peer_key_id, "peer-a",
+    )
+    cert_b, key_b = make_peer_cert(
+        tmp_path, ca_key, ca_name, registry, peer_b.private_key, peer_b.peer_key_id, "peer-b",
+    )
+    server = GovernancePeerHTTPServer(
+        ("127.0.0.1", 0), peer_a,
+        create_server_context(
+            ca_bundle_path=str(ca_path), certificate_path=str(cert_a), private_key_path=str(key_a),
+        ),
+        max_message_bytes=1024,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = GovernancePeerHTTPClient(
+            peer_b,
+            create_client_context(
+                ca_bundle_path=str(ca_path), certificate_path=str(cert_b), private_key_path=str(key_b),
+            ),
+            server_hostname="localhost", max_message_bytes=1024,
+        )
+        # Simulate an oversized locally generated envelope; it must never be sent.
+        peer_b.create_request = lambda *args, **kwargs: {"padding": "x" * 2048}
+        with pytest.raises(PeerHTTPTransportError, match="request exceeds"):
+            client.sync_once("localhost", server.server_address[1])
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
