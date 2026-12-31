@@ -198,6 +198,7 @@ class GovernancePeerSync:
         now = int(time.time() * 1000)
         self._require_local_identity(now)
         known_head = self.event_log.head_at(self.network_id, after_sequence)
+        local_head = self.event_log.head(self.network_id)
         payload = {
             "schema_version": 1,
             "network_id": self.network_id,
@@ -208,6 +209,8 @@ class GovernancePeerSync:
             "after_sequence": after_sequence,
             "limit": limit,
             "known_head_hash": known_head["event_hash"],
+            "requester_head_sequence": local_head["sequence"],
+            "requester_head_hash": local_head["event_hash"],
         }
         signature = self.private_key.sign(_REQUEST_DOMAIN + self._canonical(payload))
         return {**payload, "signature": base64.b64encode(signature).decode("ascii")}
@@ -216,6 +219,7 @@ class GovernancePeerSync:
         fields = {
             "schema_version", "network_id", "sender_key_id", "recipient_key_id",
             "nonce", "issued_at", "after_sequence", "limit", "known_head_hash",
+            "requester_head_sequence", "requester_head_hash",
         }
         payload = self._verify_envelope(
             request, domain=_REQUEST_DOMAIN, expected_fields=fields,
@@ -277,6 +281,7 @@ class GovernancePeerSync:
         request_fields = {
             "schema_version", "network_id", "sender_key_id", "recipient_key_id",
             "nonce", "issued_at", "after_sequence", "limit", "known_head_hash",
+            "requester_head_sequence", "requester_head_hash",
         }
         request_payload = self._verify_envelope(
             request, domain=_REQUEST_DOMAIN, expected_fields=request_fields,
@@ -315,7 +320,16 @@ class GovernancePeerSync:
         local_known = self.event_log.head_at(
             self.network_id, request_payload["after_sequence"],
         )
-        if local_known["event_hash"] != request_payload["known_head_hash"]:
+        current_head = self.event_log.head(self.network_id)
+        if (
+            local_known["event_hash"] != request_payload["known_head_hash"]
+            or type(request_payload["requester_head_sequence"]) is not int
+            or request_payload["requester_head_sequence"] < request_payload["after_sequence"]
+            or not isinstance(request_payload["requester_head_hash"], str)
+            or len(request_payload["requester_head_hash"]) != 64
+            or current_head["sequence"] != request_payload["requester_head_sequence"]
+            or current_head["event_hash"] != request_payload["requester_head_hash"]
+        ):
             raise GovernancePeerSyncError("local governance chain changed since request creation")
         expected_sequence = request_payload["after_sequence"] + 1
         expected_previous = request_payload["known_head_hash"]
