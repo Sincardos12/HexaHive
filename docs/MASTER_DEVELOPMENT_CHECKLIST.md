@@ -1082,7 +1082,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Add append-only database guards and paged full-chain verification.
 - [x] Standard CI run 52843048926 on commit a3b33d591b9a19b4e623d92af73030b3d6b73867: 453 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 10.73 seconds; full workflow succeeded.
 - [~] The event log is a local evidence/replica primitive; only VALIDATOR_REGISTER currently has a state-machine handler. Peer transport, global ordering and distributed consensus are not implemented yet.
-- [~] Implement idempotent GovernanceEventProcessor domain handlers: VALIDATOR_REGISTER, VALIDATOR_REVOKE, VALIDATOR_ROTATE and VALIDATOR_ROLE_CHANGE are implemented and CI-verified; policy transitions, round-policy binding and membership commit handlers remain open.
+- [~] Implement idempotent GovernanceEventProcessor domain handlers: VALIDATOR_REGISTER, VALIDATOR_REVOKE, VALIDATOR_ROTATE and VALIDATOR_ROLE_CHANGE are implemented and CI-verified; round-policy binding and membership commit handlers remain open; GOVERNANCE_POLICY_TRANSITION is now implemented and CI-verified.
 - [ ] Add authenticated peer synchronization and independent multi-host tests, including partitions, replay, divergent heads, delayed delivery and recovery.
 
 
@@ -1184,4 +1184,18 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] PR #7 CI run 52930727956: 481 passed, 5 skipped, 0 failed.
 - [x] Main CI run 52930865660: 481 passed, 5 skipped, 0 failed.
 - [~] Role history is durable in local SQLite only; no replicated membership state or distributed consensus claim.
-- [ ] Implement GOVERNANCE_POLICY_TRANSITION event handler with atomic policy-history receipt.
+- [x] Implement GOVERNANCE_POLICY_TRANSITION event handler with atomic policy-history receipt.
+
+
+### Durable GOVERNANCE_POLICY_TRANSITION event handler — 2026-12-31
+
+- [x] Add an append-only event receipt table in the governance database.
+- [x] Verify event integrity, previous-policy binding, historical certificate at event time, canonical new policy snapshot/hash, new genesis signature and transition effective time.
+- [x] Persist policy history row, active policy binding, audit evidence and event-hash receipt in one governance SQLite transaction.
+- [x] Make duplicate event delivery idempotent after crash, restart or policy advancement; reject event-hash/payload conflicts.
+- [x] Refresh stale GovernanceAuthority policy projections from the durable binding/history before applying or replaying a transition event.
+- [x] Add processor tests for successful transition, retry after commit, restart replay and tampered policy snapshot.
+- [x] PR #8 CI run 52931833342: 484 passed, 5 skipped, 0 failed.
+- [x] Main CI run 52931952736: 484 passed, 5 skipped, 0 failed.
+- [~] Policy binding/history/receipt are atomic within the governance SQLite database only. Validator registry is a separate database; cross-database atomicity is not claimed.
+- [ ] Implement ROUND_POLICY_BIND and MEMBERSHIP_CHANGE handlers, then authenticated peer synchronization and multi-host consensus/finality tests.
