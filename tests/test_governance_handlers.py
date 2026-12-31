@@ -93,7 +93,7 @@ def test_validator_register_handler_applies_and_persists_event_receipt(tmp_path)
     assert result["event_id"] == event_id
     assert result["status"] == "APPLIED"
     key_id = registry.key_id(target.public_key())
-    assert registry.resolve(key_id, at_time=event.created_at + 1).active is True
+    assert registry.resolve(key_id, at_time=event.payload["effective_at"] + 1).active is True
     assert [item["event_type"] for item in registry.history(key_id)] == ["REGISTER"]
     with sqlite3.connect(registry.db_path) as conn:
         rows = conn.execute(
@@ -148,3 +148,25 @@ def test_validator_register_handler_rejects_tampered_key_bytes(tmp_path):
     )
     with pytest.raises(GovernanceError):
         validator_register_handler(registry, authority)(changed_event)
+
+
+def test_validator_register_event_receipt_survives_registry_restart(tmp_path):
+    registry, authority, target, event, _ = setup_registration(tmp_path)
+    validator_register_handler(registry, authority)(event)
+
+    reopened_registry = ValidatorRegistry(registry.db_path)
+    reopened_authority = GovernanceAuthority(
+        authority.database_path, authority.policy, reopened_registry,
+        genesis_signature=authority._genesis_signature,
+    )
+    reopened_registry.require_governance(reopened_authority)
+    validator_register_handler(reopened_registry, reopened_authority)(event)
+
+    key_id = reopened_registry.key_id(target.public_key())
+    assert [item["event_type"] for item in reopened_registry.history(key_id)] == ["REGISTER"]
+    with sqlite3.connect(reopened_registry.db_path) as conn:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+    assert count == 1
