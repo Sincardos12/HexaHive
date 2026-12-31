@@ -56,6 +56,7 @@ class ValidatorRegistry:
             raise ValueError("Use ValidatorRegistry() for in-memory operation; SQLite registry requires a file path")
         self.db_path = db_path
         self._validators: dict[str, ValidatorIdentity] = {}
+        self._role_history: dict[str, list[tuple[int, frozenset[str]]]] = {}
         self._events: list[dict[str, Any]] = []
         self._lock = threading.RLock()
         self._governance_authority: Any | None = None
@@ -94,6 +95,28 @@ class ValidatorRegistry:
                         result_json TEXT NOT NULL,
                         applied_at INTEGER NOT NULL
                     )
+                """)
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS validator_registry_role_events (
+                        role_event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        validator_id TEXT NOT NULL,
+                        key_id TEXT NOT NULL,
+                        roles_json TEXT NOT NULL,
+                        registration_version INTEGER NOT NULL,
+                        effective_at INTEGER NOT NULL,
+                        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                        UNIQUE(key_id, effective_at)
+                    )
+                """)
+                conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS validator_registry_role_events_no_update
+                    BEFORE UPDATE ON validator_registry_role_events
+                    BEGIN SELECT RAISE(ABORT, 'validator role audit is append-only'); END
+                """)
+                conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS validator_registry_role_events_no_delete
+                    BEFORE DELETE ON validator_registry_role_events
+                    BEGIN SELECT RAISE(ABORT, 'validator role audit is append-only'); END
                 """)
                 conn.execute("""
                     CREATE TRIGGER IF NOT EXISTS validator_registry_event_applications_no_update
@@ -192,6 +215,36 @@ class ValidatorRegistry:
             "new_registration_version": new_registration_version,
         }
 
+    @classmethod
+    def role_change_governance_payload(
+        cls, validator_id: str, key_id: str,
+        roles: set[str] | frozenset[str], effective_at: int,
+        registration_version: int,
+    ) -> dict[str, Any]:
+        """Build the exact certificate payload for a validator role change."""
+        if not isinstance(validator_id, str) or not validator_id or len(validator_id) > 128:
+            raise ValueError("validator_id must contain 1..128 characters")
+        if (
+            not isinstance(key_id, str) or len(key_id) != 64
+            or any(character not in "0123456789abcdef" for character in key_id)
+        ):
+            raise ValueError("key_id must be a lowercase SHA-256 hash")
+        if not isinstance(roles, (set, frozenset)) or not roles:
+            raise ValueError("roles must be a non-empty set of allowed roles")
+        if any(not isinstance(role, str) for role in roles) or not roles.issubset(cls.ALLOWED_ROLES):
+            raise ValueError("roles must be a non-empty subset of allowed roles")
+        if type(effective_at) is not int or effective_at < 0:
+            raise ValueError("effective_at must be a non-negative UTC Unix millisecond timestamp")
+        if type(registration_version) is not int or registration_version < 1:
+            raise ValueError("registration_version must be a positive integer")
+        return {
+            "validator_id": validator_id,
+            "key_id": key_id,
+            "roles": sorted(roles),
+            "effective_at": effective_at,
+            "registration_version": registration_version,
+        }
+
     def _connect(self) -> sqlite3.Connection:
         if self.db_path is None:
             raise RuntimeError("Persistent registry storage is not configured")
@@ -200,15 +253,28 @@ class ValidatorRegistry:
         return conn
 
     @staticmethod
-    def _identity_at(identity: ValidatorIdentity, at_time: int) -> ValidatorIdentity:
+    def _identity_at(
+        identity: ValidatorIdentity, at_time: int,
+        roles: frozenset[str] | None = None,
+    ) -> ValidatorIdentity:
         active = (
             identity.registered_at <= at_time
             and (identity.revoked_at is None or at_time < identity.revoked_at)
         )
         return ValidatorIdentity(
-            identity.validator_id, identity.public_key, identity.roles, active,
+            identity.validator_id, identity.public_key,
+            identity.roles if roles is None else roles, active,
             identity.registered_at, identity.revoked_at, identity.registration_version,
         )
+
+    def _roles_at(self, key_id: str, at_time: int) -> frozenset[str]:
+        history = self._role_history.get(key_id, [])
+        roles: frozenset[str] = frozenset()
+        for effective_at, candidate in history:
+            if effective_at > at_time:
+                break
+            roles = candidate
+        return roles
 
     def _load_events(self) -> None:
         with self._connect() as conn:
@@ -216,6 +282,10 @@ class ValidatorRegistry:
                 SELECT event_type, validator_id, key_id, public_key_b64,
                        roles_json, registration_version, effective_at, created_at
                 FROM validator_registry_events ORDER BY event_id
+            """).fetchall()
+            role_rows = conn.execute("""
+                SELECT validator_id,key_id,roles_json,registration_version,effective_at,created_at
+                FROM validator_registry_role_events ORDER BY role_event_id
             """).fetchall()
         for row in rows:
             public_bytes = base64.b64decode(row["public_key_b64"], validate=True)
@@ -243,6 +313,7 @@ class ValidatorRegistry:
                     row["validator_id"], public_key, roles, True,
                     row["effective_at"], None, row["registration_version"],
                 )
+                self._role_history[key_id] = [(row["effective_at"], roles)]
             else:
                 previous = self._validators.get(key_id)
                 if previous is None or previous.validator_id != row["validator_id"]:
@@ -253,6 +324,35 @@ class ValidatorRegistry:
                     previous.validator_id, previous.public_key, previous.roles, False,
                     previous.registered_at, row["effective_at"], previous.registration_version,
                 )
+        for row in role_rows:
+            previous = self._validators.get(row["key_id"])
+            if (
+                previous is None
+                or previous.validator_id != row["validator_id"]
+                or previous.registration_version != row["registration_version"]
+            ):
+                raise ValueError("Validator role audit references an unknown or mismatched key version")
+            roles = frozenset(json.loads(row["roles_json"]))
+            if not roles or not roles.issubset(self.ALLOWED_ROLES):
+                raise ValueError("Validator role audit contains invalid roles")
+            history = self._role_history.setdefault(row["key_id"], [])
+            last_effective = history[-1][0] if history else previous.registered_at
+            if row["effective_at"] <= last_effective:
+                raise ValueError("Validator role audit effective times are not strictly increasing")
+            if previous.revoked_at is not None and row["effective_at"] >= previous.revoked_at:
+                raise ValueError("Validator role audit changes a key after revocation")
+            history.append((row["effective_at"], roles))
+            self._validators[row["key_id"]] = ValidatorIdentity(
+                previous.validator_id, previous.public_key, roles,
+                previous.active, previous.registered_at, previous.revoked_at,
+                previous.registration_version,
+            )
+            self._events.append({
+                "event_type": "ROLE_CHANGE", "validator_id": row["validator_id"],
+                "key_id": row["key_id"], "roles": sorted(roles),
+                "registration_version": row["registration_version"],
+                "effective_at": row["effective_at"], "created_at": row["created_at"],
+            })
 
     def _persist_events(
         self, events: list[dict[str, Any]], *,
@@ -356,9 +456,74 @@ class ValidatorRegistry:
         } for event in events)
         return None
 
+    def _persist_role_change(
+        self, event: dict[str, Any], *,
+        applied_event: tuple[str, str, str, str] | None = None,
+    ) -> str | None:
+        """Persist a time-aware role change and its receipt atomically."""
+        if self.db_path is None:
+            if applied_event is not None:
+                raise ValueError("governance role event requires persistent registry storage")
+            self._events.append(dict(event))
+            return None
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if applied_event is not None:
+                event_hash, action, payload_hash, result_json = applied_event
+                existing = conn.execute("""
+                    SELECT action,payload_hash,result_json
+                    FROM validator_registry_event_applications WHERE event_hash=?
+                """, (event_hash,)).fetchone()
+                if existing is not None:
+                    if (
+                        existing["action"] != action
+                        or existing["payload_hash"] != payload_hash
+                    ):
+                        raise ValueError("governance event hash conflicts with a different role mutation")
+                    return existing["result_json"]
+            latest = conn.execute("""
+                SELECT event_type,registration_version,effective_at
+                FROM validator_registry_events WHERE key_id=?
+                ORDER BY event_id DESC LIMIT 1
+            """, (event["key_id"],)).fetchone()
+            last_role = conn.execute("""
+                SELECT effective_at FROM validator_registry_role_events
+                WHERE key_id=? ORDER BY role_event_id DESC LIMIT 1
+            """, (event["key_id"],)).fetchone()
+            last_effective = (
+                last_role["effective_at"] if last_role is not None
+                else (latest["effective_at"] if latest is not None else -1)
+            )
+            if (
+                latest is None
+                or latest["event_type"] != "REGISTER"
+                or latest["registration_version"] != event["registration_version"]
+                or event["effective_at"] <= last_effective
+            ):
+                raise ValueError("validator role change conflicts with durable registry lifecycle state")
+            conn.execute("""
+                INSERT INTO validator_registry_role_events
+                (validator_id,key_id,roles_json,registration_version,effective_at)
+                VALUES(?,?,?,?,?)
+            """, (
+                event["validator_id"], event["key_id"],
+                json.dumps(event["roles"], separators=(",", ":")),
+                event["registration_version"], event["effective_at"],
+            ))
+            if applied_event is not None:
+                event_hash, action, payload_hash, result_json = applied_event
+                conn.execute("""
+                    INSERT INTO validator_registry_event_applications
+                    (event_hash,action,payload_hash,result_json,applied_at)
+                    VALUES(?,?,?,?,?)
+                """, (event_hash, action, payload_hash, result_json, self._now_ms()))
+        self._events.append(dict(event))
+        return None
+
     def _reload_events(self) -> None:
-        """Rebuild the in-memory projection from the durable lifecycle log."""
+        """Rebuild the in-memory projection from the durable lifecycle and role logs."""
         self._validators.clear()
+        self._role_history.clear()
         self._events.clear()
         self._load_events()
 
@@ -523,6 +688,7 @@ class ValidatorRegistry:
                 ValidatorIdentity(validator_id, public_key, roles_frozen, True, timestamp, None, version),
                 self._now_ms(),
             )
+            self._role_history[key_id] = [(timestamp, roles_frozen)]
         return key_id
 
     def revoke(
@@ -733,7 +899,99 @@ class ValidatorRegistry:
                 ),
                 self._now_ms(),
             )
+            self._role_history[new_key_id] = [(timestamp, new_roles)]
             return new_key_id
+
+    def change_roles(
+        self, key_id: str, roles: set[str] | frozenset[str], *,
+        effective_at: int | None = None,
+        governance_certificate: Any | None = None,
+        governance_event_hash: str | None = None,
+        governance_verification_time: int | None = None,
+    ) -> bool:
+        """Apply a governance-authorized, time-aware validator role change."""
+        if not isinstance(roles, (set, frozenset)) or not roles:
+            raise ValueError("roles must be a non-empty set of allowed roles")
+        if any(not isinstance(role, str) for role in roles) or not roles.issubset(self.ALLOWED_ROLES):
+            raise ValueError("roles must be a non-empty subset of allowed roles")
+        timestamp = self._now_ms() if effective_at is None else effective_at
+        if type(timestamp) is not int or timestamp < 0:
+            raise ValueError("effective_at must be a non-negative UTC Unix millisecond timestamp")
+        if governance_event_hash is not None and (
+            not isinstance(governance_event_hash, str)
+            or not _HEX_64.fullmatch(governance_event_hash)
+        ):
+            raise ValueError("governance_event_hash must be a lowercase SHA-256 hash")
+        if governance_event_hash is not None and self.db_path is None:
+            raise ValueError("governance event application requires persistent registry storage")
+        if governance_verification_time is not None and governance_event_hash is None:
+            raise ValueError("governance_verification_time requires a governance event hash")
+        if governance_event_hash is not None and governance_verification_time is None:
+            raise ValueError("governance_verification_time is required with a governance event hash")
+        if governance_verification_time is not None and (
+            type(governance_verification_time) is not int or governance_verification_time < 0
+        ):
+            raise ValueError("governance_verification_time must be a non-negative UTC Unix millisecond timestamp")
+        roles_frozen = frozenset(roles)
+        with self._lock:
+            identity = self._validators.get(key_id)
+            if identity is None:
+                raise ValueError("validator key is not registered")
+            payload = self.role_change_governance_payload(
+                identity.validator_id, key_id, roles_frozen, timestamp,
+                identity.registration_version,
+            )
+            payload_hash = hashlib.sha256(rfc8785.dumps(payload)).hexdigest()
+            if governance_event_hash is not None:
+                applied = self._applied_event(governance_event_hash)
+                if applied is not None:
+                    if (
+                        applied["action"] != "VALIDATOR_ROLE_CHANGE"
+                        or applied["payload_hash"] != payload_hash
+                    ):
+                        raise ValueError("governance event hash conflicts with a different role-change payload")
+                    self._reload_events()
+                    return bool(json.loads(applied["result_json"])["changed"])
+            if identity.revoked_at is not None and timestamp >= identity.revoked_at:
+                raise ValueError("validator roles cannot change at or after key revocation")
+            if timestamp < identity.registered_at:
+                raise ValueError("validator roles cannot change before key registration")
+            current_roles = self._roles_at(key_id, timestamp)
+            if roles_frozen == current_roles:
+                raise ValueError("validator role change must alter the effective role set")
+            role_history = self._role_history.get(key_id, [])
+            last_effective = role_history[-1][0] if role_history else identity.registered_at
+            if timestamp <= last_effective:
+                raise ValueError("validator role changes must have strictly increasing effective timestamps")
+            self._authorize_governance(
+                "VALIDATOR_ROLE_CHANGE", payload, governance_certificate,
+                verification_time=governance_verification_time,
+            )
+            event = {
+                "event_type": "ROLE_CHANGE", "validator_id": identity.validator_id,
+                "key_id": key_id, "roles": sorted(roles_frozen),
+                "registration_version": identity.registration_version,
+                "effective_at": timestamp, "created_at": self._now_ms(),
+            }
+            application = None
+            if governance_event_hash is not None:
+                application = (
+                    governance_event_hash, "VALIDATOR_ROLE_CHANGE", payload_hash,
+                    json.dumps({"changed": True}, sort_keys=True, separators=(",", ":")),
+                )
+            replay_result = self._persist_role_change(event, applied_event=application)
+            if replay_result is not None:
+                self._reload_events()
+                return bool(json.loads(replay_result)["changed"])
+            history = self._role_history.setdefault(key_id, [])
+            history.append((timestamp, roles_frozen))
+            self._validators[key_id] = ValidatorIdentity(
+                identity.validator_id, identity.public_key, roles_frozen,
+                identity.active, identity.registered_at, identity.revoked_at,
+                identity.registration_version,
+            )
+            return True
+
 
     def resolve(self, key_id: str, *, at_time: int | None = None) -> ValidatorIdentity | None:
         timestamp = self._now_ms() if at_time is None else at_time
@@ -743,18 +1001,23 @@ class ValidatorRegistry:
             identity = self._validators.get(key_id)
             if identity is None:
                 return None
-            return self._identity_at(identity, timestamp)
+            roles = self._roles_at(key_id, timestamp)
+            return self._identity_at(identity, timestamp, roles)
 
     def history(self, key_id: str) -> list[dict[str, Any]]:
-        """Return append-only lifecycle audit events for one public-key identifier."""
+        """Return append-only lifecycle and time-aware role audit events for one key."""
         if self.db_path is not None:
             with self._connect() as conn:
                 rows = conn.execute("""
                     SELECT event_type, validator_id, key_id, roles_json,
                            registration_version, effective_at, created_at
-                    FROM validator_registry_events WHERE key_id=? ORDER BY event_id
+                    FROM validator_registry_events WHERE key_id=?
                 """, (key_id,)).fetchall()
-            return [{
+                role_rows = conn.execute("""
+                    SELECT validator_id,key_id,roles_json,registration_version,effective_at,created_at
+                    FROM validator_registry_role_events WHERE key_id=?
+                """, (key_id,)).fetchall()
+            events = [{
                 "event_type": row["event_type"],
                 "validator_id": row["validator_id"],
                 "key_id": row["key_id"],
@@ -763,7 +1026,20 @@ class ValidatorRegistry:
                 "effective_at": row["effective_at"],
                 "created_at": row["created_at"],
             } for row in rows]
+            events.extend({
+                "event_type": "ROLE_CHANGE",
+                "validator_id": row["validator_id"],
+                "key_id": row["key_id"],
+                "roles": json.loads(row["roles_json"]),
+                "registration_version": row["registration_version"],
+                "effective_at": row["effective_at"],
+                "created_at": row["created_at"],
+            } for row in role_rows)
+            return sorted(events, key=lambda event: (
+                event["effective_at"], str(event["created_at"]), event["event_type"],
+            ))
         return [dict(event) for event in self._events if event["key_id"] == key_id]
+
 
 def _vote_body(vote: dict[str, Any]) -> bytes:
     try:
