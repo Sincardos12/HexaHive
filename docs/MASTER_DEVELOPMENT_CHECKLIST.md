@@ -76,7 +76,7 @@ Legend:
 ## 6. Network and deployment
 
 - [ ] Define peer discovery, authenticated peer identity, membership changes, and trust bootstrap.
-- [ ] Implement TLS/mTLS, certificate lifecycle, and transport authorization.
+- [~] Implement TLS 1.3 mutual-authentication contexts and certificate-to-validator binding; live listener/client integration, PKI lifecycle, and transport authorization remain open.
 - [ ] Add per-peer quotas, rate limits, backpressure, bounded queues, and abuse controls.
 - [ ] Build multi-host integration environment in independent failure domains.
 - [ ] Select cloud/platform after cost, security, portability, and operational comparison.
@@ -1259,3 +1259,15 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [~] The protocol authenticates signed messages but does not encrypt transport; TLS/mTLS and production transport integration remain open.
 - [~] Peer tests use separate SQLite files in one CI host; independent-host/network-partition and distributed consensus/finality tests remain open.
 - [~] Event-log append and inbox reconciliation are separate SQLite transactions; recovery is retryable, but no cross-database atomicity is claimed.
+
+
+### Mutual-TLS governance peer transport primitives — 2026-12-31
+
+- [x] Add TLS 1.3 server context requiring client certificates and trusted CA validation.
+- [x] Add TLS 1.3 client context with CA-chain and hostname verification, client certificate and key.
+- [x] Bind the peer certificate Ed25519 public key to the SAN URI validator key ID.
+- [x] Enforce certificate validity time, active ValidatorRegistry membership and required role.
+- [x] Add tests for TLS context requirements, valid registry binding, SAN/key mismatch, revoked identity and missing credentials.
+- [x] PR #12 CI run 53013327794: 501 passed, 5 skipped, 0 failed.
+- [x] Main CI run 53013446378: 501 passed, 5 skipped, 0 failed.
+- [~] These are TLS configuration and certificate-binding primitives only; no live peer listener/client, production CA operations or independent-host TLS handshake test is implemented yet.
