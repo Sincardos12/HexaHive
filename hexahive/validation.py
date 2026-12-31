@@ -93,11 +93,49 @@ class ValidatorRegistry:
         return int(time.time() * 1000)
 
     @staticmethod
-    def key_id(public_key: Ed25519PublicKey) -> str:
-        raw = public_key.public_bytes(
+    def public_key_bytes(public_key: Ed25519PublicKey) -> bytes:
+        """Return the canonical 32-byte Ed25519 public-key representation."""
+        if not isinstance(public_key, Ed25519PublicKey):
+            raise TypeError("public_key must be an Ed25519 public key")
+        return public_key.public_bytes(
             serialization.Encoding.Raw, serialization.PublicFormat.Raw
         )
-        return hashlib.sha256(b"HexaHive:ValidatorKey:v1\x00" + raw).hexdigest()
+
+    @classmethod
+    def public_key_b64(cls, public_key: Ed25519PublicKey) -> str:
+        """Return canonical standard Base64 of the raw Ed25519 public key."""
+        return base64.b64encode(cls.public_key_bytes(public_key)).decode("ascii")
+
+    @classmethod
+    def key_id(cls, public_key: Ed25519PublicKey) -> str:
+        raw = cls.public_key_bytes(public_key)
+        return hashlib.sha256(b"HexaHive:ValidatorKey:v1\\x00" + raw).hexdigest()
+
+    @classmethod
+    def registration_governance_payload(
+        cls, validator_id: str, public_key: Ed25519PublicKey,
+        roles: set[str] | frozenset[str], effective_at: int,
+        registration_version: int,
+    ) -> dict[str, Any]:
+        """Build the exact certificate payload for a validator registration."""
+        if not isinstance(validator_id, str) or not validator_id or len(validator_id) > 128:
+            raise ValueError("validator_id must contain 1..128 characters")
+        if not isinstance(roles, (set, frozenset)) or not roles:
+            raise ValueError("roles must be a non-empty set of allowed roles")
+        if any(not isinstance(role, str) for role in roles) or not roles.issubset(cls.ALLOWED_ROLES):
+            raise ValueError("roles must be a non-empty subset of allowed roles")
+        if type(effective_at) is not int or effective_at < 0:
+            raise ValueError("effective_at must be a non-negative UTC Unix millisecond timestamp")
+        if type(registration_version) is not int or registration_version < 1:
+            raise ValueError("registration_version must be a positive integer")
+        return {
+            "validator_id": validator_id,
+            "key_id": cls.key_id(public_key),
+            "public_key_b64": cls.public_key_b64(public_key),
+            "roles": sorted(roles),
+            "effective_at": effective_at,
+            "registration_version": registration_version,
+        }
 
     def _connect(self) -> sqlite3.Connection:
         if self.db_path is None:
@@ -259,21 +297,18 @@ class ValidatorRegistry:
                     raise ValueError("Changing validator roles requires an authorized lifecycle event")
                 return key_id
             version = self._next_version(validator_id)
+            public_key_b64 = self.public_key_b64(public_key)
             self._authorize_governance(
                 "VALIDATOR_REGISTER",
-                {
-                    "validator_id": validator_id, "key_id": key_id,
-                    "roles": sorted(roles_frozen), "effective_at": timestamp,
-                    "registration_version": version,
-                },
+                self.registration_governance_payload(
+                    validator_id, public_key, roles_frozen, timestamp, version,
+                ),
                 governance_certificate,
             )
             event = {
                 "event_type": "REGISTER", "validator_id": validator_id,
                 "key_id": key_id,
-                "public_key_b64": base64.b64encode(public_key.public_bytes(
-                    serialization.Encoding.Raw, serialization.PublicFormat.Raw
-                )).decode("ascii"),
+                "public_key_b64": public_key_b64,
                 "roles": sorted(roles_frozen),
                 "registration_version": version, "effective_at": timestamp,
             }

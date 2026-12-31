@@ -213,3 +213,22 @@ def test_persistent_registry_audit_events_reject_update_and_delete(tmp_path):
             )
         with pytest.raises(sqlite3.IntegrityError, match="append-only"):
             conn.execute("DELETE FROM validator_registry_events WHERE key_id=?", (key_id,))
+
+
+def test_registration_governance_payload_binds_canonical_public_key_bytes():
+    first = Ed25519PrivateKey.generate().public_key()
+    second = Ed25519PrivateKey.generate().public_key()
+    payload = ValidatorRegistry.registration_governance_payload(
+        "validator-payload", first, {"validator", "guardian"}, 1234, 1,
+    )
+    assert payload["public_key_b64"] == ValidatorRegistry.public_key_b64(first)
+    assert payload["key_id"] == ValidatorRegistry.key_id(first)
+    assert payload["public_key_b64"] != ValidatorRegistry.public_key_b64(second)
+    assert payload["key_id"] != ValidatorRegistry.key_id(second)
+
+
+def test_registration_governance_payload_rejects_noncanonical_key_input():
+    with pytest.raises(TypeError, match="Ed25519 public key"):
+        ValidatorRegistry.registration_governance_payload(
+            "validator-payload", b"not-a-key", {"validator"}, 1234, 1,
+        )
