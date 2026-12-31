@@ -1082,7 +1082,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Add append-only database guards and paged full-chain verification.
 - [x] Standard CI run 52843048926 on commit a3b33d591b9a19b4e623d92af73030b3d6b73867: 453 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 10.73 seconds; full workflow succeeded.
 - [~] The event log is a local evidence/replica primitive; only VALIDATOR_REGISTER currently has a state-machine handler. Peer transport, global ordering and distributed consensus are not implemented yet.
-- [~] Implement idempotent GovernanceEventProcessor domain handlers: VALIDATOR_REGISTER is implemented and CI-verified; revocation, rotation, role changes, policy transitions, round-policy binding and membership commit handlers remain open.
+- [~] Implement idempotent GovernanceEventProcessor domain handlers: VALIDATOR_REGISTER and VALIDATOR_REVOKE are implemented and CI-verified; rotation, role changes, policy transitions, round-policy binding and membership commit handlers remain open.
 - [ ] Add authenticated peer synchronization and independent multi-host tests, including partitions, replay, divergent heads, delayed delivery and recovery.
 
 
@@ -1115,7 +1115,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Main CI run 52926380012: 466 passed, 5 skipped, 0 failed.
 - [~] Registry event receipt and lifecycle row are atomic only within the same local SQLite database. Governance inbox and event log remain separate databases; delivery remains at-least-once.
 - [x] Historical event certificates are verified against their exact policy snapshot; all policy-history rows are checked for canonical snapshots, hashes, genesis signatures at historical effective times, sequential epochs, previous-policy links, and transition certificates under the previous policy.
-- [ ] Implement VALIDATOR_REVOKE, VALIDATOR_ROTATE, VALIDATOR_ROLE_CHANGE, GOVERNANCE_POLICY_TRANSITION, ROUND_POLICY_BIND and MEMBERSHIP_CHANGE handlers.
+- [~] Implement VALIDATOR_REVOKE, VALIDATOR_ROTATE, VALIDATOR_ROLE_CHANGE, GOVERNANCE_POLICY_TRANSITION, ROUND_POLICY_BIND and MEMBERSHIP_CHANGE handlers: VALIDATOR_REVOKE is now implemented and CI-verified; the remaining actions are open.
 - [ ] Add independent-host peer synchronization, partition/replay recovery and distributed finality tests.
 
 
@@ -1131,3 +1131,17 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Main CI run 52927647048: 468 passed, 5 skipped, 0 failed.
 - [~] Policy history and historical identity resolution remain local SQLite evidence. This does not provide replicated trust state, peer synchronization or distributed consensus.
 - [ ] Add authenticated peer synchronization and independent multi-host policy-history verification tests.
+
+
+### Durable VALIDATOR_REVOKE governance handler — 2026-12-31
+
+- [x] Add strict event/action/network/policy-certificate and event-time target-identity verification for VALIDATOR_REVOKE.
+- [x] Bind revocation to the exact key ID, validator identity, effective timestamp and registration version.
+- [x] Persist the REVOKE lifecycle row and immutable event-hash receipt in one local SQLite transaction.
+- [x] Make duplicate event delivery idempotent and reject event-hash/payload conflicts.
+- [x] Add transaction-level guards so stale registry instances cannot persist a second revocation for an already-revoked key.
+- [x] Add tests for successful dispatch, tampered certificate payloads, retry after commit and stale registry conflict rejection.
+- [x] PR #5 CI run 52928414449: 472 passed, 5 skipped, 0 failed.
+- [x] Main CI run 52928546453: 472 passed, 5 skipped, 0 failed.
+- [~] Revocation receipts and lifecycle state are atomic only in the same local SQLite registry; inbox/event log remain separate and delivery remains at-least-once.
+- [ ] Implement durable VALIDATOR_ROTATE handler with explicit public-key binding for the replacement key and atomic old-key revocation/new-key registration.
