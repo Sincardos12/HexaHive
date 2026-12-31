@@ -1243,3 +1243,19 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Main CI run 52933451828: 490 passed, 5 skipped, 0 failed.
 - [~] Membership proposal receipt is atomic only in the membership SQLite database; governance DB, inbox/event log and fenced command journal remain separate stores.
 - [ ] Authenticated peer synchronization, multi-host state replication, network-partition tests and distributed consensus/finality remain unimplemented.
+
+
+### Authenticated governance peer synchronization — 2026-12-31
+
+- [x] Add Ed25519-signed canonical request and response envelopes with domain separation and network binding.
+- [x] Authenticate peers against active ValidatorRegistry identities and required validator role at message time.
+- [x] Add durable append-only request/response nonce ledgers to reject replayed messages.
+- [x] Bind responses to the exact outstanding request and detect chain divergence or requester-head changes while a request is in flight.
+- [x] Validate event sequence/hash continuity and governance certificates before accepting events into the local append-only log.
+- [x] Reconcile the receiver's durable processor inbox from the verified local event log after import.
+- [x] Add two-peer integration tests for successful import, request replay, response replay, signature tampering, request binding and divergent histories.
+- [x] PR #11 CI run 53012777074: 496 passed, 5 skipped, 0 failed.
+- [x] Main CI run 53012875411: 496 passed, 5 skipped, 0 failed.
+- [~] The protocol authenticates signed messages but does not encrypt transport; TLS/mTLS and production transport integration remain open.
+- [~] Peer tests use separate SQLite files in one CI host; independent-host/network-partition and distributed consensus/finality tests remain open.
+- [~] Event-log append and inbox reconciliation are separate SQLite transactions; recovery is retryable, but no cross-database atomicity is claimed.
