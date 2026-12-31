@@ -10,6 +10,7 @@ import http.client
 import json
 import socket
 import ssl
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -160,8 +161,18 @@ class GovernancePeerHTTPClient:
         self.server_hostname = server_hostname
         self.timeout = float(timeout)
         self.max_message_bytes = max_message_bytes
+        self._sync_lock = threading.Lock()
 
     def sync_once(
+        self, host: str, port: int, *, after_sequence: int = 0, limit: int = 1000,
+    ) -> dict[str, Any]:
+        """Serialize sync attempts so each request observes a stable local head."""
+        with self._sync_lock:
+            return self._sync_once(
+                host, port, after_sequence=after_sequence, limit=limit,
+            )
+
+    def _sync_once(
         self, host: str, port: int, *, after_sequence: int = 0, limit: int = 1000,
     ) -> dict[str, Any]:
         if not isinstance(host, str) or not host:

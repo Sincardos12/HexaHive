@@ -2,6 +2,7 @@ import datetime as dt
 import threading
 import time
 import ssl
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from cryptography import x509
@@ -145,3 +146,29 @@ def test_live_transport_enforces_message_size_limit(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2.0)
+
+
+def test_client_serializes_concurrent_sync_attempts():
+    client = object.__new__(GovernancePeerHTTPClient)
+    client._sync_lock = threading.Lock()
+    active = 0
+    maximum_active = 0
+    state_lock = threading.Lock()
+
+    def controlled_sync(host, port, *, after_sequence=0, limit=1000):
+        nonlocal active, maximum_active
+        with state_lock:
+            active += 1
+            maximum_active = max(maximum_active, active)
+        time.sleep(0.03)
+        with state_lock:
+            active -= 1
+        return {"host": host, "port": port}
+
+    client._sync_once = controlled_sync
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(client.sync_once, "localhost", 443) for _ in range(2)]
+        results = [future.result(timeout=2) for future in futures]
+
+    assert len(results) == 2
+    assert maximum_active == 1
