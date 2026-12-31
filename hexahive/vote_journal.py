@@ -84,6 +84,25 @@ class VoteJournal:
                 BEFORE DELETE ON validation_round_policies
                 BEGIN SELECT RAISE(ABORT, 'round policies are immutable'); END
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS validation_round_policy_event_applications (
+                    event_hash TEXT PRIMARY KEY,
+                    action TEXT NOT NULL,
+                    payload_hash TEXT NOT NULL,
+                    result_json TEXT NOT NULL,
+                    applied_at INTEGER NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS validation_round_policy_event_applications_no_update
+                BEFORE UPDATE ON validation_round_policy_event_applications
+                BEGIN SELECT RAISE(ABORT, 'round policy event applications are append-only'); END
+            """)
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS validation_round_policy_event_applications_no_delete
+                BEFORE DELETE ON validation_round_policy_event_applications
+                BEGIN SELECT RAISE(ABORT, 'round policy event applications are append-only'); END
+            """)
 
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_vote_events_round
@@ -106,7 +125,7 @@ class VoteJournal:
 
     def _verify_governance(
         self, certificate: object | None, payload: dict[str, Any], *,
-        now: int | None = None,
+        now: int | None = None, historical_time: int | None = None,
     ) -> None:
         if certificate is None:
             if self._governance_required:
@@ -115,14 +134,24 @@ class VoteJournal:
         if self._governance_authority is None:
             raise ValueError("no governance authority is configured")
         try:
-            self._governance_authority.verify_certificate(
-                certificate, action="ROUND_POLICY_BIND", payload=payload, now=now
-            )
+            if historical_time is not None:
+                self._governance_authority.verify_historical_certificate(
+                    certificate, action="ROUND_POLICY_BIND",
+                    payload=payload, now=historical_time,
+                )
+            else:
+                self._governance_authority.verify_certificate(
+                    certificate, action="ROUND_POLICY_BIND", payload=payload, now=now,
+                )
         except Exception as exc:
             raise ValueError("round policy binding is not authorized by governance") from exc
 
-    def bind_round_policy(self, policy, *, governance_certificate: object | None = None) -> str:
-        """Persist the first immutable policy snapshot and its governance proof."""
+    def bind_round_policy(
+        self, policy, *, governance_certificate: object | None = None,
+        governance_event_hash: str | None = None,
+        governance_event_time: int | None = None,
+    ) -> str:
+        """Persist the first immutable policy snapshot and optional event receipt."""
         snapshot = policy.snapshot()
         serialized = rfc8785.dumps(snapshot).decode("utf-8")
         policy_hash = hashlib.sha256(
@@ -130,13 +159,50 @@ class VoteJournal:
         ).hexdigest()
         if policy_hash != policy.policy_hash:
             raise ValueError("Round policy hash calculation mismatch")
+        if governance_event_hash is not None and (
+            not isinstance(governance_event_hash, str)
+            or len(governance_event_hash) != 64
+            or any(character not in "0123456789abcdef" for character in governance_event_hash)
+        ):
+            raise ValueError("governance_event_hash must be a lowercase SHA-256 hash")
+        if governance_event_hash is not None and self.db_path == ":memory:":
+            raise ValueError("round policy event application requires persistent journal storage")
+        if governance_event_hash is not None and governance_event_time is None:
+            raise ValueError("governance_event_time is required with a governance event hash")
+        if governance_event_hash is None and governance_event_time is not None:
+            raise ValueError("governance_event_time requires a governance event hash")
+        if governance_event_time is not None and (
+            type(governance_event_time) is not int or governance_event_time < 0
+        ):
+            raise ValueError("governance_event_time must be a non-negative UTC Unix millisecond timestamp")
+        if governance_event_hash is not None and governance_certificate is None:
+            raise ValueError("governance certificate is required with a governance event hash")
+
         authorization = {
             "network_id": policy.network_id, "round_id": policy.round_id,
             "epoch": policy.epoch, "policy_hash": policy_hash,
             "policy_snapshot": snapshot,
         }
+        payload_hash = hashlib.sha256(
+            b"HexaHive:RoundPolicyBindEvent:v1\x00" + rfc8785.dumps(authorization)
+        ).hexdigest()
+        certificate_json = None
+        if governance_certificate is not None:
+            certificate_json = rfc8785.dumps(
+                governance_certificate.to_dict()
+            ).decode("utf-8")
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if governance_event_hash is not None:
+                receipt = conn.execute("""
+                    SELECT action,payload_hash,result_json
+                    FROM validation_round_policy_event_applications WHERE event_hash=?
+                """, (governance_event_hash,)).fetchone()
+                if receipt is not None:
+                    if receipt["action"] != "ROUND_POLICY_BIND" or receipt["payload_hash"] != payload_hash:
+                        raise ValueError("governance event hash conflicts with a different round policy binding")
+                    return json.loads(receipt["result_json"])["policy_hash"]
+
             stored = conn.execute("""
                 SELECT epoch, policy_hash, policy_json, governance_certificate_json
                 FROM validation_round_policies
@@ -155,18 +221,39 @@ class VoteJournal:
                     stored_certificate = GovernanceCertificate.from_dict(
                         json.loads(stored["governance_certificate_json"])
                     )
-                self._verify_governance(
-                    stored_certificate, authorization,
-                    now=stored_certificate.issued_at if stored_certificate is not None else None,
-                )
+                if governance_event_hash is not None:
+                    if (
+                        stored_certificate is None
+                        or stored_certificate.to_dict() != governance_certificate.to_dict()
+                    ):
+                        raise ValueError("stored round policy is not bound to this exact governance certificate")
+                    self._verify_governance(
+                        stored_certificate, authorization,
+                        historical_time=governance_event_time,
+                    )
+                else:
+                    self._verify_governance(
+                        stored_certificate, authorization,
+                        now=stored_certificate.issued_at if stored_certificate is not None else None,
+                    )
+                if governance_event_hash is not None:
+                    result_json = json.dumps(
+                        {"policy_hash": policy_hash}, sort_keys=True, separators=(",", ":")
+                    )
+                    conn.execute("""
+                        INSERT INTO validation_round_policy_event_applications
+                        (event_hash,action,payload_hash,result_json,applied_at)
+                        VALUES(?,?,?,?,?)
+                    """, (
+                        governance_event_hash, "ROUND_POLICY_BIND", payload_hash,
+                        result_json, int(time.time() * 1000),
+                    ))
                 return policy_hash
 
-            self._verify_governance(governance_certificate, authorization)
-            certificate_json = None
-            if governance_certificate is not None:
-                certificate_json = rfc8785.dumps(
-                    governance_certificate.to_dict()
-                ).decode("utf-8")
+            self._verify_governance(
+                governance_certificate, authorization,
+                historical_time=governance_event_time,
+            )
             conn.execute("""
                 INSERT INTO validation_round_policies
                     (network_id, round_id, epoch, policy_hash, policy_json,
@@ -176,7 +263,20 @@ class VoteJournal:
                 policy.network_id, policy.round_id, policy.epoch,
                 policy_hash, serialized, certificate_json,
             ))
+            if governance_event_hash is not None:
+                result_json = json.dumps(
+                    {"policy_hash": policy_hash}, sort_keys=True, separators=(",", ":")
+                )
+                conn.execute("""
+                    INSERT INTO validation_round_policy_event_applications
+                    (event_hash,action,payload_hash,result_json,applied_at)
+                    VALUES(?,?,?,?,?)
+                """, (
+                    governance_event_hash, "ROUND_POLICY_BIND", payload_hash,
+                    result_json, int(time.time() * 1000),
+                ))
         return policy_hash
+
 
     def round_policy(self, network_id: str, round_id: str) -> dict[str, Any] | None:
         """Return the persisted policy snapshot and hash for audit/recovery."""
