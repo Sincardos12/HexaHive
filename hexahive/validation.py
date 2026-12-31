@@ -86,6 +86,25 @@ class ValidatorRegistry:
                     BEFORE DELETE ON validator_registry_events
                     BEGIN SELECT RAISE(ABORT, 'validator registry audit is append-only'); END
                 """)
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS validator_registry_event_applications (
+                        event_hash TEXT PRIMARY KEY,
+                        action TEXT NOT NULL,
+                        payload_hash TEXT NOT NULL,
+                        result_json TEXT NOT NULL,
+                        applied_at INTEGER NOT NULL
+                    )
+                """)
+                conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS validator_registry_event_applications_no_update
+                    BEFORE UPDATE ON validator_registry_event_applications
+                    BEGIN SELECT RAISE(ABORT, 'validator event applications are append-only'); END
+                """)
+                conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS validator_registry_event_applications_no_delete
+                    BEFORE DELETE ON validator_registry_event_applications
+                    BEGIN SELECT RAISE(ABORT, 'validator event applications are append-only'); END
+                """)
             self._load_events()
 
     @staticmethod
@@ -199,14 +218,36 @@ class ValidatorRegistry:
                     previous.registered_at, row["effective_at"], previous.registration_version,
                 )
 
-    def _persist_events(self, events: list[dict[str, Any]]) -> None:
+    def _persist_events(
+        self, events: list[dict[str, Any]], *,
+        applied_event: tuple[str, str, str, str] | None = None,
+    ) -> str | None:
+        """Persist lifecycle rows and an optional event receipt in one transaction.
+
+        Returns the previously stored result JSON for an identical event replay.
+        """
         if self.db_path is None:
+            if applied_event is not None:
+                raise ValueError("governance event application requires persistent registry storage")
             self._events.extend({
                 key: value for key, value in event.items() if key != "public_key_b64"
             } for event in events)
-            return
+            return None
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if applied_event is not None:
+                event_hash, action, payload_hash, result_json = applied_event
+                existing = conn.execute("""
+                    SELECT action,payload_hash,result_json
+                    FROM validator_registry_event_applications WHERE event_hash=?
+                """, (event_hash,)).fetchone()
+                if existing is not None:
+                    if (
+                        existing["action"] != action
+                        or existing["payload_hash"] != payload_hash
+                    ):
+                        raise ValueError("governance event hash conflicts with a different registry mutation")
+                    return existing["result_json"]
             for event in events:
                 conn.execute("""
                     INSERT INTO validator_registry_events
@@ -218,9 +259,32 @@ class ValidatorRegistry:
                     event["public_key_b64"], json.dumps(event["roles"], separators=(",", ":")),
                     event["registration_version"], event["effective_at"],
                 ))
+            if applied_event is not None:
+                event_hash, action, payload_hash, result_json = applied_event
+                conn.execute("""
+                    INSERT INTO validator_registry_event_applications
+                    (event_hash,action,payload_hash,result_json,applied_at)
+                    VALUES(?,?,?,?,?)
+                """, (event_hash, action, payload_hash, result_json, self._now_ms()))
         self._events.extend({
             key: value for key, value in event.items() if key != "public_key_b64"
         } for event in events)
+        return None
+
+    def _reload_events(self) -> None:
+        """Rebuild the in-memory projection from the durable lifecycle log."""
+        self._validators.clear()
+        self._events.clear()
+        self._load_events()
+
+    def _applied_event(self, event_hash: str) -> sqlite3.Row | None:
+        if self.db_path is None:
+            return None
+        with self._connect() as conn:
+            return conn.execute("""
+                SELECT action,payload_hash,result_json
+                FROM validator_registry_event_applications WHERE event_hash=?
+            """, (event_hash,)).fetchone()
 
     def _next_version(self, validator_id: str) -> int:
         versions = [
@@ -249,7 +313,8 @@ class ValidatorRegistry:
             self._governance_required = True
 
     def _authorize_governance(
-        self, action: str, payload: dict[str, Any], certificate: Any | None
+        self, action: str, payload: dict[str, Any], certificate: Any | None,
+        *, verification_time: int | None = None,
     ) -> None:
         if certificate is None:
             if self._governance_required:
@@ -259,7 +324,7 @@ class ValidatorRegistry:
             raise VoteError("No governance authority is configured for certificate verification")
         try:
             self._governance_authority.verify_certificate(
-                certificate, action=action, payload=payload
+                certificate, action=action, payload=payload, now=verification_time
             )
         except Exception as exc:
             raise VoteError("Validator mutation is not authorized by governance") from exc
@@ -272,6 +337,8 @@ class ValidatorRegistry:
         roles: set[str] | frozenset[str] = frozenset({"validator"}),
         effective_at: int | None = None,
         governance_certificate: Any | None = None,
+        governance_event_hash: str | None = None,
+        governance_verification_time: int | None = None,
     ) -> str:
         if not isinstance(validator_id, str) or not validator_id or len(validator_id) > 128:
             raise ValueError("validator_id must contain 1..128 characters")
@@ -286,7 +353,33 @@ class ValidatorRegistry:
             raise ValueError("effective_at must be a non-negative UTC Unix millisecond timestamp")
         key_id = self.key_id(public_key)
         roles_frozen = frozenset(roles)
+        if governance_event_hash is not None and (
+            not isinstance(governance_event_hash, str)
+            or not _HEX_64.fullmatch(governance_event_hash)
+        ):
+            raise ValueError("governance_event_hash must be a lowercase SHA-256 hash")
+        if governance_verification_time is not None and (
+            type(governance_verification_time) is not int or governance_verification_time < 0
+        ):
+            raise ValueError("governance_verification_time must be a non-negative UTC Unix millisecond timestamp")
+        if governance_event_hash is not None and self.db_path is None:
+            raise ValueError("governance event application requires persistent registry storage")
         with self._lock:
+            version = self._next_version(validator_id)
+            registration_payload = self.registration_governance_payload(
+                validator_id, public_key, roles_frozen, timestamp, version,
+            )
+            payload_hash = hashlib.sha256(rfc8785.dumps(registration_payload)).hexdigest()
+            if governance_event_hash is not None:
+                applied = self._applied_event(governance_event_hash)
+                if applied is not None:
+                    if (
+                        applied["action"] != "VALIDATOR_REGISTER"
+                        or applied["payload_hash"] != payload_hash
+                    ):
+                        raise ValueError("governance event hash conflicts with a different registration payload")
+                    self._reload_events()
+                    return json.loads(applied["result_json"])["key_id"]
             existing = self._validators.get(key_id)
             if existing is not None:
                 if existing.validator_id != validator_id:
@@ -295,16 +388,14 @@ class ValidatorRegistry:
                     raise ValueError("A revoked validator key cannot be registered again")
                 if existing.roles != roles_frozen:
                     raise ValueError("Changing validator roles requires an authorized lifecycle event")
+                if governance_event_hash is not None:
+                    raise ValueError("validator key exists without a matching governance event receipt")
                 return key_id
-            version = self._next_version(validator_id)
-            public_key_b64 = self.public_key_b64(public_key)
             self._authorize_governance(
-                "VALIDATOR_REGISTER",
-                self.registration_governance_payload(
-                    validator_id, public_key, roles_frozen, timestamp, version,
-                ),
-                governance_certificate,
+                "VALIDATOR_REGISTER", registration_payload, governance_certificate,
+                verification_time=governance_verification_time,
             )
+            public_key_b64 = self.public_key_b64(public_key)
             event = {
                 "event_type": "REGISTER", "validator_id": validator_id,
                 "key_id": key_id,
@@ -312,7 +403,16 @@ class ValidatorRegistry:
                 "roles": sorted(roles_frozen),
                 "registration_version": version, "effective_at": timestamp,
             }
-            self._persist_events([event])
+            application = None
+            if governance_event_hash is not None:
+                application = (
+                    governance_event_hash, "VALIDATOR_REGISTER", payload_hash,
+                    json.dumps({"key_id": key_id}, sort_keys=True, separators=(",", ":")),
+                )
+            replay_result = self._persist_events([event], applied_event=application)
+            if replay_result is not None:
+                self._reload_events()
+                return json.loads(replay_result)["key_id"]
             self._validators[key_id] = self._identity_at(
                 ValidatorIdentity(validator_id, public_key, roles_frozen, True, timestamp, None, version),
                 self._now_ms(),
