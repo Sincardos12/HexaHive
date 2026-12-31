@@ -65,9 +65,9 @@ def make_peer_environment(tmp_path):
     return registry, authority, genesis, genesis_id, approvers, peer_a, peer_b
 
 
-def make_certified_event(authority, genesis, genesis_id, approvers):
+def make_certified_event(authority, genesis, genesis_id, approvers, *, payload=None):
     now = int(time.time() * 1000)
-    payload = {"proposal": "peer-sync-test", "decision": "ACCEPT"}
+    payload = payload or {"proposal": "peer-sync-test", "decision": "ACCEPT"}
     proposal = GovernanceProposal.create(
         policy=authority.policy, action="TEST_EVENT", payload=payload,
         proposer_key_id=genesis_id, private_key=genesis,
@@ -154,7 +154,11 @@ def test_peer_sync_rejects_divergent_known_chain_head(tmp_path):
     peer_a.event_log.append(event, authority)
     request = peer_b.create_request(peer_a.peer_key_id)
     response = peer_a.serve_request(request)
-    peer_b.event_log.append(event, authority)
+    conflicting_event = make_certified_event(
+        authority, genesis, genesis_id, approvers,
+        payload={"proposal": "peer-b-different-history", "decision": "REJECT"},
+    )
+    peer_b.event_log.append(conflicting_event, authority)
     with pytest.raises(GovernancePeerSyncError, match="local governance chain changed"):
         peer_b.accept_response(response, request)
 
