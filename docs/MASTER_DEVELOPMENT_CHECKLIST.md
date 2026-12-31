@@ -1081,7 +1081,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Add independent local-log replication tests proving identical certified events produce matching chain heads.
 - [x] Add append-only database guards and paged full-chain verification.
 - [x] Standard CI run 52843048926 on commit a3b33d591b9a19b4e623d92af73030b3d6b73867: 453 passed, 5 skipped, 1 existing Starlette/httpx deprecation warning in 10.73 seconds; full workflow succeeded.
-- [~] The event log is a local evidence/replica primitive; no peer transport, state-machine applier, global ordering, or distributed consensus is implemented yet.
+- [~] The event log is a local evidence/replica primitive; only VALIDATOR_REGISTER currently has a state-machine handler. Peer transport, global ordering and distributed consensus are not implemented yet.
 - [~] Implement idempotent GovernanceEventProcessor domain handlers: VALIDATOR_REGISTER is implemented and CI-verified; revocation, rotation, role changes, policy transitions, round-policy binding and membership commit handlers remain open.
 - [ ] Add authenticated peer synchronization and independent multi-host tests, including partitions, replay, divergent heads, delayed delivery and recovery.
 
@@ -1097,7 +1097,8 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [~] Handler dispatch is at-least-once, not exactly-once. Each state-mutating handler must be idempotent by event_hash; a crash after a side effect and before APPLIED can cause replay.
 - [~] The inbox and governance event log are separate SQLite databases. Reconciliation repairs the append-to-inbox gap; no cross-database atomicity is claimed.
 - [ ] Implement and test domain handlers for validator lifecycle, role changes, policy transitions, round-policy binding and membership changes.
-- [ ] Add historical policy/certificate verification and authenticated peer synchronization.
+- [x] Add historical policy/certificate verification against the exact policy snapshot and authenticated transition chain.
+- [ ] Add authenticated peer synchronization.
 
 
 ### Durable VALIDATOR_REGISTER governance handler — 2026-12-31
@@ -1113,7 +1114,20 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] PR #3 CI run 52926279003: 466 passed, 5 skipped, 0 failed.
 - [x] Main CI run 52926380012: 466 passed, 5 skipped, 0 failed.
 - [~] Registry event receipt and lifecycle row are atomic only within the same local SQLite database. Governance inbox and event log remain separate databases; delivery remains at-least-once.
-- [~] Handler currently verifies certificates against the currently configured governance policy only. Historical-policy certificate verification is not implemented; old-epoch event application must remain blocked until policy-history chain verification and historical approval validation are added.
-- [ ] Implement historical governance policy/certificate verification with authenticated policy-history chain validation.
+- [x] Historical event certificates are verified against their exact policy snapshot; all policy-history rows are checked for canonical snapshots, hashes, genesis signatures at historical effective times, sequential epochs, previous-policy links, and transition certificates under the previous policy.
 - [ ] Implement VALIDATOR_REVOKE, VALIDATOR_ROTATE, VALIDATOR_ROLE_CHANGE, GOVERNANCE_POLICY_TRANSITION, ROUND_POLICY_BIND and MEMBERSHIP_CHANGE handlers.
 - [ ] Add independent-host peer synchronization, partition/replay recovery and distributed finality tests.
+
+
+### Authenticated historical governance policy verification — 2026-12-31
+
+- [x] Refactor certificate verification to run against an explicit policy snapshot without weakening threshold, role, identity, signature or payload checks.
+- [x] Validate the full policy history from genesis through the active epoch, including canonical policy JSON, policy hashes, genesis signatures at effective time, approver membership at historical time, strict epoch increments and previous-policy hash continuity.
+- [x] Verify every policy-transition certificate using the previous policy and the transition's effective timestamp.
+- [x] Verify governance event certificates at event creation time and permit authenticated events from prior policy epochs to be appended and applied after a policy transition.
+- [x] Validate policy history during GovernanceAuthority startup and after policy transitions; reject transitions predating the current policy effective time.
+- [x] Add tests for historical VALIDATOR_REGISTER application after a policy transition and rejection of a broken policy-history link.
+- [x] PR #4 CI run 52927542463: 468 passed, 5 skipped, 0 failed.
+- [x] Main CI run 52927647048: 468 passed, 5 skipped, 0 failed.
+- [~] Policy history and historical identity resolution remain local SQLite evidence. This does not provide replicated trust state, peer synchronization or distributed consensus.
+- [ ] Add authenticated peer synchronization and independent multi-host policy-history verification tests.
