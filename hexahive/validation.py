@@ -323,9 +323,14 @@ class ValidatorRegistry:
         if self._governance_authority is None:
             raise VoteError("No governance authority is configured for certificate verification")
         try:
-            self._governance_authority.verify_certificate(
-                certificate, action=action, payload=payload, now=verification_time
-            )
+            if verification_time is not None:
+                self._governance_authority.verify_historical_certificate(
+                    certificate, action=action, payload=payload, now=verification_time,
+                )
+            else:
+                self._governance_authority.verify_certificate(
+                    certificate, action=action, payload=payload,
+                )
         except Exception as exc:
             raise VoteError("Validator mutation is not authorized by governance") from exc
 
@@ -365,6 +370,10 @@ class ValidatorRegistry:
             raise ValueError("governance_verification_time must be a non-negative UTC Unix millisecond timestamp")
         if governance_event_hash is not None and self.db_path is None:
             raise ValueError("governance event application requires persistent registry storage")
+        if governance_verification_time is not None and governance_event_hash is None:
+            raise ValueError("governance_verification_time requires a governance event hash")
+        if governance_event_hash is not None and governance_verification_time is None:
+            raise ValueError("governance_verification_time is required with a governance event hash")
         if governance_event_hash is not None and governance_registration_version is None:
             raise ValueError("governance_registration_version is required with a governance event hash")
         if governance_event_hash is None and governance_registration_version is not None:

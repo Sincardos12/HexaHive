@@ -116,7 +116,7 @@ def test_governance_event_log_rejects_tampering_and_wrong_policy(tmp_path):
     wrong_policy = make_event(
         authority, certificate, payload, policy_hash="f" * 64,
     )
-    with pytest.raises(GovernanceError, match="not bound to the current policy"):
+    with pytest.raises(GovernanceError, match="certificate bindings"):
         log.append(wrong_policy, authority)
 
 
