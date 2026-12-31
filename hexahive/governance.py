@@ -1638,6 +1638,23 @@ class GovernanceEventLog:
             return {"sequence": 0, "event_hash": GOVERNANCE_EVENT_GENESIS_HASH}
         return {"sequence": row["sequence"], "event_hash": row["event_hash"]}
 
+    def head_at(self, network_id: str, sequence: int) -> dict[str, Any]:
+        """Return the exact hash-chain head at a sequence, including genesis."""
+        if not isinstance(network_id, str) or not network_id:
+            raise GovernanceError("network_id is required")
+        if type(sequence) is not int or sequence < 0:
+            raise GovernanceError("sequence must be a non-negative integer")
+        if sequence == 0:
+            return {"sequence": 0, "event_hash": GOVERNANCE_EVENT_GENESIS_HASH}
+        with self._connect() as conn:
+            row = conn.execute("""
+                SELECT event_hash FROM governance_events
+                WHERE network_id=? AND sequence=?
+            """, (network_id, sequence)).fetchone()
+        if row is None:
+            raise GovernanceError("requested sequence is not present in the local governance log")
+        return {"sequence": sequence, "event_hash": row["event_hash"]}
+
     def verify_chain(self, network_id: str) -> bool:
         expected_previous = GOVERNANCE_EVENT_GENESIS_HASH
         expected_sequence = 1
