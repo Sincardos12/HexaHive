@@ -91,7 +91,7 @@ def test_live_mutual_tls_http_sync_between_two_peer_process_threads(tmp_path):
         client = GovernancePeerHTTPClient(
             peer_b, client_context, server_hostname="localhost", timeout=2.0,
         )
-        result = client.sync_once("127.0.0.1", server.server_address[1])
+        result = client.sync_once("localhost", server.server_address[1])
         assert result["events_received"] == 1
         assert result["inbox_rows_added"] == 1
         assert peer_b.event_log.head(authority.policy.network_id) == {
@@ -140,7 +140,7 @@ def test_live_transport_enforces_message_size_limit(tmp_path):
         # Simulate an oversized locally generated envelope; it must never be sent.
         peer_b.create_request = lambda *args, **kwargs: {"padding": "x" * 2048}
         with pytest.raises(PeerHTTPTransportError, match="request exceeds"):
-            client.sync_once("127.0.0.1", server.server_address[1])
+            client.sync_once("localhost", server.server_address[1])
     finally:
         server.shutdown()
         server.server_close()
