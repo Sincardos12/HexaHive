@@ -279,7 +279,7 @@ class MembershipLedger:
         }
         active_json, fencing_json = self._json(active), self._json(fencing)
         payload_hash = hashlib.sha256(
-            b"HexaHive:MembershipChangeEvent:v1\\x00" + self._json(authorization).encode("utf-8")
+            b"HexaHive:MembershipChangeEvent:v1\x00" + self._json(authorization).encode("utf-8")
         ).hexdigest()
         self._authorize_governance(
             governance_action, authorization, governance_certificate,
