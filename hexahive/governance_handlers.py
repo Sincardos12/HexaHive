@@ -264,6 +264,81 @@ def validator_rotate_handler(
 
     return apply
 
+
+def validator_role_change_handler(
+    registry: ValidatorRegistry, authority: GovernanceAuthority,
+) -> Callable[[GovernanceEvent], None]:
+    """Create a fail-closed VALIDATOR_ROLE_CHANGE inbox handler."""
+    if not isinstance(registry, ValidatorRegistry):
+        raise TypeError("registry must be a ValidatorRegistry")
+    if not isinstance(authority, GovernanceAuthority):
+        raise TypeError("authority must be a GovernanceAuthority")
+    if authority.registry is not registry:
+        raise ValueError("governance authority must use the supplied validator registry")
+
+    def apply(event: GovernanceEvent) -> None:
+        if not isinstance(event, GovernanceEvent) or not event.verify_integrity():
+            raise GovernanceError("validator role-change event integrity is invalid")
+        if event.action != "VALIDATOR_ROLE_CHANGE":
+            raise GovernanceError("validator role-change handler received another action")
+        if event.network_id != authority.policy.network_id:
+            raise GovernanceError("validator role-change event belongs to another network")
+        required = {"validator_id", "key_id", "roles", "effective_at", "registration_version"}
+        if set(event.payload) != required:
+            raise GovernanceError("validator role-change payload fields do not match the schema")
+        certificate = GovernanceCertificate.from_dict(event.certificate)
+        if (
+            certificate.network_id != event.network_id
+            or certificate.policy_hash != event.policy_hash
+            or certificate.action != event.action
+            or event.created_at < certificate.issued_at
+            or event.created_at >= certificate.expires_at
+        ):
+            raise GovernanceError("validator role-change event is outside its certificate binding or validity window")
+        authority.verify_historical_certificate(
+            certificate, action=event.action, payload=event.payload,
+            now=event.created_at,
+        )
+
+        key_id = event.payload["key_id"]
+        if (
+            not isinstance(key_id, str) or len(key_id) != 64
+            or any(character not in "0123456789abcdef" for character in key_id)
+        ):
+            raise GovernanceError("validator role-change key ID must be a lowercase SHA-256 hash")
+        identity = registry.resolve(key_id)
+        if identity is None:
+            raise GovernanceError("validator role-change target is not registered")
+        roles = event.payload["roles"]
+        if (
+            not isinstance(roles, list)
+            or not roles
+            or any(not isinstance(role, str) for role in roles)
+            or roles != sorted(set(roles))
+        ):
+            raise GovernanceError("validator role-change roles must be a sorted unique list")
+        effective_at = event.payload["effective_at"]
+        registration_version = event.payload["registration_version"]
+        if type(effective_at) is not int or effective_at < identity.registered_at:
+            raise GovernanceError("validator role-change effective_at precedes key registration")
+        if type(registration_version) is not int or registration_version != identity.registration_version:
+            raise GovernanceError("validator role-change registration version does not match the target")
+        expected_payload = registry.role_change_governance_payload(
+            identity.validator_id, key_id, set(roles), effective_at,
+            registration_version,
+        )
+        if expected_payload != event.payload:
+            raise GovernanceError("validator role-change payload does not match the registered identity")
+
+        registry.change_roles(
+            key_id, set(roles), effective_at=effective_at,
+            governance_certificate=certificate,
+            governance_event_hash=event.event_hash,
+            governance_verification_time=event.created_at,
+        )
+
+    return apply
+
 def build_governance_handlers(
     registry: ValidatorRegistry, authority: GovernanceAuthority,
 ) -> dict[str, Callable[[GovernanceEvent], None]]:
@@ -272,4 +347,5 @@ def build_governance_handlers(
         "VALIDATOR_REGISTER": validator_register_handler(registry, authority),
         "VALIDATOR_REVOKE": validator_revoke_handler(registry, authority),
         "VALIDATOR_ROTATE": validator_rotate_handler(registry, authority),
+        "VALIDATOR_ROLE_CHANGE": validator_role_change_handler(registry, authority),
     }
