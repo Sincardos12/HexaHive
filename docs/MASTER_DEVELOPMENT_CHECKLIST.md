@@ -1256,7 +1256,7 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Add two-peer integration tests for successful import, request replay, response replay, signature tampering, request binding and divergent histories.
 - [x] PR #11 CI run 53012777074: 496 passed, 5 skipped, 0 failed.
 - [x] Main CI run 53012875411: 496 passed, 5 skipped, 0 failed.
-- [~] The protocol authenticates signed messages but does not encrypt transport; TLS/mTLS and production transport integration remain open.
+- [x] Signed peer synchronization is now carried over the TLS 1.3 mutual-authenticated HTTP transport added in PR #13; production PKI lifecycle and independent-host deployment remain open.
 - [~] Peer tests use separate SQLite files in one CI host; independent-host/network-partition and distributed consensus/finality tests remain open.
 - [~] Event-log append and inbox reconciliation are separate SQLite transactions; recovery is retryable, but no cross-database atomicity is claimed.
 
@@ -1270,4 +1270,20 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [x] Add tests for TLS context requirements, valid registry binding, SAN/key mismatch, revoked identity and missing credentials.
 - [x] PR #12 CI run 53013327794: 501 passed, 5 skipped, 0 failed.
 - [x] Main CI run 53013446378: 501 passed, 5 skipped, 0 failed.
-- [~] These are TLS configuration and certificate-binding primitives only; no live peer listener/client, production CA operations or independent-host TLS handshake test is implemented yet.
+- [x] Live peer listener/client transport, TLS handshake, certificate-to-validator binding and governance sync integration are now implemented and tested in PR #13; production CA lifecycle and independent-host deployment remain open.
+
+
+### Live mutual-TLS governance peer HTTP transport — 2026-12-31
+
+- [x] Add an HTTP/1.1 peer server wrapped in TLS 1.3 with mandatory client certificates.
+- [x] Add an HTTPS peer client with CA-chain and hostname validation.
+- [x] Bind both TLS peer certificates to active ValidatorRegistry identities and required validator roles.
+- [x] Require the TLS client identity to match the sender identity in the signed governance sync request.
+- [x] Bind the server TLS identity to the remote identity before creating the signed request and validate the signed response through GovernancePeerSync.
+- [x] Enforce request/response size caps, Content-Length framing, reject Transfer-Encoding and apply connection timeouts.
+- [x] Add end-to-end local TLS handshake and governance event synchronization test between two peers.
+- [x] Add transport policy and oversized-message tests.
+- [x] PR #13 CI run 53038872039: 504 passed, 5 skipped, 0 failed.
+- [x] Main CI run 53039020300: 504 passed, 5 skipped, 0 failed.
+- [~] Integration test uses two peer instances in separate SQLite files on one CI host; independent-host, network partition, latency/loss and reconnect/restart tests remain open.
+- [~] Production PKI issuance, rotation, revocation distribution, observability and peer discovery remain open.
