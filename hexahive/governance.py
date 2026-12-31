@@ -634,8 +634,28 @@ class GovernanceAuthority:
                 FROM governance_policy_event_applications WHERE event_hash=?
             """, (event_hash,)).fetchone()
 
+    def _reload_policy_from_db(self) -> None:
+        """Refresh the active policy projection after another process commits a transition."""
+        with sqlite3.connect(self.database_path) as conn:
+            binding = conn.execute(
+                "SELECT policy_hash,policy_json FROM governance_policy_binding WHERE singleton=1"
+            ).fetchone()
+            history = conn.execute("""
+                SELECT policy_hash,policy_json,genesis_signature
+                FROM governance_policy_history ORDER BY rowid DESC LIMIT 1
+            """).fetchone()
+        if binding is None or history is None or binding[0] != history[0] or binding[1] != history[1]:
+            raise GovernanceError("governance policy binding and history are inconsistent")
+        policy = self._policy_from_snapshot(json.loads(binding[1]))
+        if policy.policy_hash != binding[0]:
+            raise GovernanceError("stored active governance policy hash is invalid")
+        self.policy = policy
+        self._genesis_signature = history[2]
+        self._verified_policy_history()
+
     def apply_policy_transition_event(self, event: GovernanceEvent) -> dict[str, Any]:
         """Apply an event-certified policy transition with a durable idempotency receipt."""
+        self._reload_policy_from_db()
         if not isinstance(event, GovernanceEvent) or not event.verify_integrity():
             raise GovernanceError("governance policy transition event integrity is invalid")
         if event.action != "GOVERNANCE_POLICY_TRANSITION":
@@ -715,6 +735,7 @@ class GovernanceAuthority:
             if existing is not None:
                 if existing["action"] != "GOVERNANCE_POLICY_TRANSITION" or existing["payload_hash"] != payload_hash:
                     raise GovernanceError("governance event hash conflicts with a different policy transition")
+                self._reload_policy_from_db()
                 return json.loads(existing["result_json"])
 
         if not isinstance(new_policy, GovernancePolicy):
@@ -823,6 +844,7 @@ class GovernanceAuthority:
                     ))
             conn.commit()
         if replay_result is not None:
+            self._reload_policy_from_db()
             return json.loads(replay_result)
         self.policy = new_policy
         self._genesis_signature = new_genesis_signature

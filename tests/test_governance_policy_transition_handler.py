@@ -143,11 +143,12 @@ def test_policy_transition_handler_retry_after_commit_and_restart_is_idempotent(
         ).fetchone()[0]
     assert count == 1
 
+    reopened_registry = ValidatorRegistry(registry.db_path)
     reopened = GovernanceAuthority(
-        governance_path, new_policy, registry,
+        governance_path, new_policy, reopened_registry,
         genesis_signature=new_signature,
     )
-    registry.require_governance(reopened)
+    reopened_registry.require_governance(reopened)
     reopened.apply_policy_transition_event(event)
     assert reopened.policy.policy_hash == new_policy.policy_hash
 
