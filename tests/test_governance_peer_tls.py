@@ -118,10 +118,13 @@ def test_tls_peer_certificate_rejects_mismatched_san_key_id(tmp_path):
 def test_tls_peer_certificate_rejects_revoked_validator(tmp_path):
     peer_key = Ed25519PrivateKey.generate()
     registry, key_id, certificate, _, _, _ = make_certificates(tmp_path, peer_key)
-    registry.revoke(key_id, effective_at=1)
+    import time
+    revoked_at = int(time.time() * 1000)
+    registry.revoke(key_id, effective_at=revoked_at)
     with pytest.raises(PeerTLSError, match="active authorized validator"):
         verify_peer_certificate(
-            certificate.public_bytes(serialization.Encoding.DER), registry, at_time=2,
+            certificate.public_bytes(serialization.Encoding.DER),
+            registry, at_time=revoked_at + 1,
         )
 
 
