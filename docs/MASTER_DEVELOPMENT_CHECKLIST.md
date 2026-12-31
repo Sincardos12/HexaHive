@@ -1084,3 +1084,17 @@ independent-runner section. It does **not** claim independent-host recovery.
 - [~] The event log is a local evidence/replica primitive; no peer transport, state-machine applier, global ordering, or distributed consensus is implemented yet.
 - [ ] Implement idempotent GovernanceEventProcessor handlers for validator registration/revocation/rotation, policy transitions, round-policy binding and membership commit events.
 - [ ] Add authenticated peer synchronization and independent multi-host tests, including partitions, replay, divergent heads, delayed delivery and recovery.
+
+
+### Durable governance event inbox and processor foundation
+
+- [x] Add a persistent SQLite inbox keyed by deterministic event ID, with unique network/sequence and network/event-hash constraints.
+- [x] Verify and append incoming events through the existing GovernanceEventLog before inbox insertion.
+- [x] Add recovery reconciliation from the append-only event log if the process stops between log append and inbox insertion.
+- [x] Add durable RECEIVED/APPLYING/APPLIED/FAILED_RETRYABLE/FAILED_PERMANENT states and retry counters.
+- [x] Recover interrupted APPLYING rows after restart and dispatch registered handlers at least once.
+- [x] Add tests for duplicate ingestion, restart recovery, log-to-inbox reconciliation, conflicting inbox records, missing handlers and retryable handler failures.
+- [~] Handler dispatch is at-least-once, not exactly-once. Each state-mutating handler must be idempotent by event_hash; a crash after a side effect and before APPLIED can cause replay.
+- [~] The inbox and governance event log are separate SQLite databases. Reconciliation repairs the append-to-inbox gap; no cross-database atomicity is claimed.
+- [ ] Implement and test domain handlers for validator lifecycle, role changes, policy transitions, round-policy binding and membership changes.
+- [ ] Add historical policy/certificate verification and authenticated peer synchronization.
