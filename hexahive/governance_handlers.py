@@ -471,10 +471,21 @@ def membership_change_handler(
         fencing = event.payload["fencing_destinations"]
         if (
             not isinstance(active, list) or not isinstance(fencing, list)
+            or any(not isinstance(item, str) or not item for item in active + fencing)
             or active != sorted(set(active)) or fencing != sorted(set(fencing))
-            or any(not isinstance(item, str) for item in active + fencing)
         ):
             raise GovernanceError("membership destination sets must be sorted unique string lists")
+        if (
+            type(event.payload["coordinator_epoch"]) is not int
+            or event.payload["coordinator_epoch"] < 1
+            or not isinstance(event.payload["revision_id"], str)
+            or not event.payload["revision_id"].strip()
+            or not isinstance(event.payload["actor"], str)
+            or not event.payload["actor"].strip()
+            or not isinstance(event.payload["reason"], str)
+            or not event.payload["reason"].strip()
+        ):
+            raise GovernanceError("membership change metadata is invalid")
         if not active or not set(active).issubset(fencing):
             raise GovernanceError("membership change must keep every active destination in the fencing set")
         ledger.propose(
