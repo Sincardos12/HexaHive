@@ -113,11 +113,10 @@ def test_governance_required_registry_rejects_direct_rotation_and_accepts_certif
     new_key = Ed25519PrivateKey.generate()
     new_id = registry.key_id(new_key.public_key())
     effective_at = int(time.time() * 1000)
-    payload = {
-        "validator_id": "target", "old_key_id": old_id, "new_key_id": new_id,
-        "roles": ["assessor", "validator"], "effective_at": effective_at,
-        "old_registration_version": 1, "new_registration_version": 2,
-    }
+    payload = registry.rotation_governance_payload(
+        "target", old_id, 1, new_key.public_key(),
+        {"assessor", "validator"}, effective_at, 2,
+    )
     with pytest.raises(VoteError, match="governance certificate is required"):
         registry.rotate(
             old_id, new_key.public_key(), roles={"validator", "assessor"},
@@ -169,5 +168,30 @@ def test_registration_certificate_rejects_mismatched_public_key_bytes(tmp_path):
     with pytest.raises(VoteError, match="not authorized by governance"):
         registry.register(
             "approved-validator", approved_key.public_key(), roles={"validator"},
+            effective_at=effective_at, governance_certificate=certificate,
+        )
+
+
+def test_rotation_certificate_binds_replacement_public_key_bytes(tmp_path):
+    registry = ValidatorRegistry()
+    old_key = Ed25519PrivateKey.generate()
+    old_id = registry.register(
+        "target", old_key.public_key(), roles={"validator"}, effective_at=0,
+    )
+    authority, genesis, genesis_id, approvers = setup_authority(registry, tmp_path)
+    approved_new_key = Ed25519PrivateKey.generate()
+    substituted_key = Ed25519PrivateKey.generate()
+    effective_at = int(time.time() * 1000)
+    payload = registry.rotation_governance_payload(
+        "target", old_id, 1, approved_new_key.public_key(),
+        {"validator", "assessor"}, effective_at, 2,
+    )
+    payload["new_public_key_b64"] = registry.public_key_b64(substituted_key.public_key())
+    certificate = issue_certificate(
+        authority, genesis, genesis_id, approvers, "VALIDATOR_ROTATE", payload,
+    )
+    with pytest.raises(VoteError, match="not authorized by governance"):
+        registry.rotate(
+            old_id, approved_new_key.public_key(), roles={"validator", "assessor"},
             effective_at=effective_at, governance_certificate=certificate,
         )

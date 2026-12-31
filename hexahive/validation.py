@@ -156,6 +156,42 @@ class ValidatorRegistry:
             "registration_version": registration_version,
         }
 
+    @classmethod
+    def rotation_governance_payload(
+        cls, validator_id: str, old_key_id: str,
+        old_registration_version: int, new_public_key: Ed25519PublicKey,
+        roles: set[str] | frozenset[str], effective_at: int,
+        new_registration_version: int,
+    ) -> dict[str, Any]:
+        """Build the exact certificate payload for a validator key rotation."""
+        if not isinstance(validator_id, str) or not validator_id or len(validator_id) > 128:
+            raise ValueError("validator_id must contain 1..128 characters")
+        if (
+            not isinstance(old_key_id, str) or len(old_key_id) != 64
+            or any(character not in "0123456789abcdef" for character in old_key_id)
+        ):
+            raise ValueError("old_key_id must be a lowercase SHA-256 hash")
+        if type(old_registration_version) is not int or old_registration_version < 1:
+            raise ValueError("old_registration_version must be a positive integer")
+        if not isinstance(roles, (set, frozenset)) or not roles:
+            raise ValueError("roles must be a non-empty set of allowed roles")
+        if any(not isinstance(role, str) for role in roles) or not roles.issubset(cls.ALLOWED_ROLES):
+            raise ValueError("roles must be a non-empty subset of allowed roles")
+        if type(effective_at) is not int or effective_at < 0:
+            raise ValueError("effective_at must be a non-negative UTC Unix millisecond timestamp")
+        if type(new_registration_version) is not int or new_registration_version < 1:
+            raise ValueError("new_registration_version must be a positive integer")
+        return {
+            "validator_id": validator_id,
+            "old_key_id": old_key_id,
+            "new_key_id": cls.key_id(new_public_key),
+            "new_public_key_b64": cls.public_key_b64(new_public_key),
+            "roles": sorted(roles),
+            "effective_at": effective_at,
+            "old_registration_version": old_registration_version,
+            "new_registration_version": new_registration_version,
+        }
+
     def _connect(self) -> sqlite3.Connection:
         if self.db_path is None:
             raise RuntimeError("Persistent registry storage is not configured")
@@ -271,6 +307,32 @@ class ValidatorRegistry:
                         or latest["registration_version"] != events[0]["registration_version"]
                     ):
                         raise ValueError("validator key is no longer active in the durable registry")
+                elif action == "VALIDATOR_ROTATE":
+                    if (
+                        len(events) != 2
+                        or events[0].get("event_type") != "REVOKE"
+                        or events[1].get("event_type") != "REGISTER"
+                    ):
+                        raise ValueError("validator rotation must contain one REVOKE and one REGISTER lifecycle row")
+                    old_event, new_event = events
+                    latest = conn.execute("""
+                        SELECT event_type,registration_version
+                        FROM validator_registry_events WHERE key_id=?
+                        ORDER BY event_id DESC LIMIT 1
+                    """, (old_event["key_id"],)).fetchone()
+                    new_exists = conn.execute(
+                        "SELECT event_id FROM validator_registry_events WHERE key_id=? LIMIT 1",
+                        (new_event["key_id"],),
+                    ).fetchone()
+                    if (
+                        latest is None
+                        or latest["event_type"] != "REGISTER"
+                        or latest["registration_version"] != old_event["registration_version"]
+                        or new_exists is not None
+                        or old_event["validator_id"] != new_event["validator_id"]
+                        or old_event["effective_at"] != new_event["effective_at"]
+                    ):
+                        raise ValueError("validator rotation conflicts with durable registry lifecycle state")
             for event in events:
                 conn.execute("""
                     INSERT INTO validator_registry_events
@@ -554,6 +616,9 @@ class ValidatorRegistry:
         roles: set[str] | frozenset[str] | None = None,
         effective_at: int | None = None,
         governance_certificate: Any | None = None,
+        governance_event_hash: str | None = None,
+        governance_verification_time: int | None = None,
+        governance_new_registration_version: int | None = None,
     ) -> str:
         """Atomically revoke one key and register its successor for the same identity."""
         if not isinstance(new_public_key, Ed25519PublicKey):
@@ -561,38 +626,74 @@ class ValidatorRegistry:
         timestamp = self._now_ms() if effective_at is None else effective_at
         if type(timestamp) is not int or timestamp < 0:
             raise ValueError("effective_at must be a non-negative UTC Unix millisecond timestamp")
+        if governance_event_hash is not None and (
+            not isinstance(governance_event_hash, str)
+            or not _HEX_64.fullmatch(governance_event_hash)
+        ):
+            raise ValueError("governance_event_hash must be a lowercase SHA-256 hash")
+        if governance_event_hash is not None and self.db_path is None:
+            raise ValueError("governance event application requires persistent registry storage")
+        if governance_verification_time is not None and governance_event_hash is None:
+            raise ValueError("governance_verification_time requires a governance event hash")
+        if governance_event_hash is not None and governance_verification_time is None:
+            raise ValueError("governance_verification_time is required with a governance event hash")
+        if governance_new_registration_version is not None and governance_event_hash is None:
+            raise ValueError("governance_new_registration_version requires a governance event hash")
+        if governance_event_hash is not None and governance_new_registration_version is None:
+            raise ValueError("governance_new_registration_version is required with a governance event hash")
+        if governance_new_registration_version is not None and (
+            type(governance_new_registration_version) is not int
+            or governance_new_registration_version < 1
+        ):
+            raise ValueError("governance_new_registration_version must be a positive integer")
+        if governance_verification_time is not None and (
+            type(governance_verification_time) is not int or governance_verification_time < 0
+        ):
+            raise ValueError("governance_verification_time must be a non-negative UTC Unix millisecond timestamp")
         with self._lock:
             old = self._validators.get(old_key_id)
-            if old is None or old.revoked_at is not None:
-                raise ValueError("The old validator key must be active")
-            if timestamp < old.registered_at:
-                raise ValueError("Rotation cannot precede the old key registration")
-            new_key_id = self.key_id(new_public_key)
-            if new_key_id == old_key_id or new_key_id in self._validators:
-                raise ValueError("The replacement validator key must be new")
+            if old is None:
+                raise ValueError("The old validator key must exist")
             if roles is not None and not isinstance(roles, (set, frozenset)):
                 raise ValueError("roles must be a set or frozenset")
             new_roles = old.roles if roles is None else frozenset(roles)
             if not new_roles or not new_roles.issubset(self.ALLOWED_ROLES):
                 raise ValueError("roles must be a non-empty subset of allowed roles")
-            version = self._next_version(old.validator_id)
-            self._authorize_governance(
-                "VALIDATOR_ROTATE",
-                {
-                    "validator_id": old.validator_id,
-                    "old_key_id": old_key_id, "new_key_id": new_key_id,
-                    "roles": sorted(new_roles), "effective_at": timestamp,
-                    "old_registration_version": old.registration_version,
-                    "new_registration_version": version,
-                },
-                governance_certificate,
+            next_version = self._next_version(old.validator_id)
+            version = (
+                next_version if governance_new_registration_version is None
+                else governance_new_registration_version
             )
-            old_public_b64 = base64.b64encode(old.public_key.public_bytes(
-                serialization.Encoding.Raw, serialization.PublicFormat.Raw
-            )).decode("ascii")
-            new_public_b64 = base64.b64encode(new_public_key.public_bytes(
-                serialization.Encoding.Raw, serialization.PublicFormat.Raw
-            )).decode("ascii")
+            payload = self.rotation_governance_payload(
+                old.validator_id, old_key_id, old.registration_version,
+                new_public_key, new_roles, timestamp, version,
+            )
+            payload_hash = hashlib.sha256(rfc8785.dumps(payload)).hexdigest()
+            new_key_id = payload["new_key_id"]
+            if governance_event_hash is not None:
+                applied = self._applied_event(governance_event_hash)
+                if applied is not None:
+                    if (
+                        applied["action"] != "VALIDATOR_ROTATE"
+                        or applied["payload_hash"] != payload_hash
+                    ):
+                        raise ValueError("governance event hash conflicts with a different rotation payload")
+                    self._reload_events()
+                    return json.loads(applied["result_json"])["new_key_id"]
+            if governance_event_hash is not None and version != next_version:
+                raise ValueError("governance rotation registration version does not match the next registry version")
+            if old.revoked_at is not None:
+                raise ValueError("The old validator key must be active")
+            if timestamp < old.registered_at:
+                raise ValueError("Rotation cannot precede the old key registration")
+            if new_key_id == old_key_id or new_key_id in self._validators:
+                raise ValueError("The replacement validator key must be new")
+            self._authorize_governance(
+                "VALIDATOR_ROTATE", payload, governance_certificate,
+                verification_time=governance_verification_time,
+            )
+            old_public_b64 = self.public_key_b64(old.public_key)
+            new_public_b64 = self.public_key_b64(new_public_key)
             events = [
                 {
                     "event_type": "REVOKE", "validator_id": old.validator_id,
@@ -608,7 +709,16 @@ class ValidatorRegistry:
                     "registration_version": version, "effective_at": timestamp,
                 },
             ]
-            self._persist_events(events)
+            application = None
+            if governance_event_hash is not None:
+                application = (
+                    governance_event_hash, "VALIDATOR_ROTATE", payload_hash,
+                    json.dumps({"new_key_id": new_key_id}, sort_keys=True, separators=(",", ":")),
+                )
+            replay_result = self._persist_events(events, applied_event=application)
+            if replay_result is not None:
+                self._reload_events()
+                return json.loads(replay_result)["new_key_id"]
             self._validators[old_key_id] = self._identity_at(
                 ValidatorIdentity(
                     old.validator_id, old.public_key, old.roles, False,
