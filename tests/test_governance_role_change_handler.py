@@ -107,11 +107,11 @@ def setup_role_change(tmp_path):
         created_at=now + 8,
     )
     event_log = GovernanceEventLog(str(tmp_path / "events.db"))
-    return registry, authority, target_id, event, proof_payload, proof_certificate, event_log, effective_at
+    return registry, authority, target_id, event, proof_payload, proof_certificate, event_log, effective_at, genesis, target
 
 
 def test_validator_role_change_is_time_aware_and_persistent(tmp_path):
-    registry, authority, key_id, event, proof_payload, proof_certificate, event_log, effective_at = setup_role_change(tmp_path)
+    registry, authority, key_id, event, proof_payload, proof_certificate, event_log, effective_at, _, _ = setup_role_change(tmp_path)
     processor = GovernanceEventProcessor(
         str(tmp_path / "inbox.db"), event_log, authority,
         build_governance_handlers(registry, authority),
@@ -142,22 +142,22 @@ def test_validator_role_change_is_time_aware_and_persistent(tmp_path):
 
 
 def test_removed_role_cannot_authorize_future_governance_approval(tmp_path):
-    registry, authority, key_id, event, _, _, event_log, effective_at = setup_role_change(tmp_path)
+    registry, authority, key_id, event, _, _, event_log, effective_at, genesis, target = setup_role_change(tmp_path)
     validator_role_change_handler(registry, authority)(event)
     future_payload = {"purpose": "post-role-change"}
     future_proposal = GovernanceProposal.create(
         policy=authority.policy, action="TEST_AFTER_ROLE_CHANGE",
         payload=future_payload, proposer_key_id=authority.policy.genesis_key_id,
-        private_key=None if False else Ed25519PrivateKey.generate(),
+        private_key=genesis,
         proposal_id="post-role-change-proposal",
         created_at=effective_at + 1, expires_at=effective_at + 120_000,
     )
-    # The proposal's proposer signature is not relevant to the approver-role check.
+    authority.submit_proposal(future_proposal)
     with pytest.raises(GovernanceError):
         authority.approve(
             GovernanceApproval.create(
                 proposal=future_proposal, approver_role="guardian",
-                private_key=Ed25519PrivateKey.from_private_bytes(b"\x00" * 32),
+                private_key=target,
                 signed_at=effective_at + 2,
             ),
             now=effective_at + 3,
@@ -165,7 +165,7 @@ def test_removed_role_cannot_authorize_future_governance_approval(tmp_path):
 
 
 def test_validator_role_change_retry_after_commit_is_idempotent(tmp_path):
-    registry, authority, key_id, event, _, _, event_log, effective_at = setup_role_change(tmp_path)
+    registry, authority, key_id, event, _, _, event_log, effective_at, _, _ = setup_role_change(tmp_path)
     apply = validator_role_change_handler(registry, authority)
     calls = []
 
@@ -194,7 +194,7 @@ def test_validator_role_change_retry_after_commit_is_idempotent(tmp_path):
 
 
 def test_validator_role_change_rejects_certificate_payload_tampering(tmp_path):
-    registry, authority, _, event, _, _, _, _ = setup_role_change(tmp_path)
+    registry, authority, _, event, _, _, _, _, _, _ = setup_role_change(tmp_path)
     changed_payload = dict(event.payload)
     changed_payload["roles"] = ["assessor", "validator"]
     tampered = GovernanceEvent.create(
