@@ -168,9 +168,6 @@ class GovernancePeerHTTPClient:
             raise ValueError("host must be a non-empty string")
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError("port must be between 1 and 65535")
-        request = self.sync.create_request(
-            self._remote_key_id, after_sequence=after_sequence, limit=limit,
-        ) if hasattr(self, "_remote_key_id") else None
         # The remote key ID is learned from the authenticated TLS certificate
         # only after the handshake. Connect first, then construct the signed request.
         connection = http.client.HTTPSConnection(

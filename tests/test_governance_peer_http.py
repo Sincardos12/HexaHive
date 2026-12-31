@@ -137,7 +137,8 @@ def test_live_transport_enforces_message_size_limit(tmp_path):
             ),
             server_hostname="localhost", max_message_bytes=1024,
         )
-        # The signed request exceeds this deliberately small transport cap.
+        # Simulate an oversized locally generated envelope; it must never be sent.
+        peer_b.create_request = lambda *args, **kwargs: {"padding": "x" * 2048}
         with pytest.raises(PeerHTTPTransportError, match="request exceeds"):
             client.sync_once("127.0.0.1", server.server_address[1])
     finally:
