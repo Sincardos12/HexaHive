@@ -317,6 +317,14 @@ class GovernancePeerSync:
         ):
             raise GovernancePeerSyncError("peer sync response event page or head is invalid")
 
+        with self._connect() as conn:
+            seen = conn.execute("""
+                SELECT 1 FROM governance_peer_seen_responses
+                WHERE sender_key_id=? AND nonce=?
+            """, (payload["sender_key_id"], payload["nonce"])).fetchone()
+        if seen is not None:
+            raise GovernancePeerSyncError("peer sync response nonce was already processed")
+
         local_known = self.event_log.head_at(
             self.network_id, request_payload["after_sequence"],
         )
