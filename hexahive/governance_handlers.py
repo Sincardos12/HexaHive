@@ -144,9 +144,9 @@ def validator_revoke_handler(
             or any(character not in "0123456789abcdef" for character in key_id)
         ):
             raise GovernanceError("validator revocation key_id must be a lowercase SHA-256 hash")
-        identity = registry.resolve(key_id, at_time=event.created_at)
-        if identity is None or not identity.active:
-            raise GovernanceError("validator revocation target was not active at event time")
+        identity = registry.resolve(key_id)
+        if identity is None:
+            raise GovernanceError("validator revocation target identity is not registered")
         effective_at = event.payload["effective_at"]
         registration_version = event.payload["registration_version"]
         if type(effective_at) is not int or effective_at < identity.registered_at:
