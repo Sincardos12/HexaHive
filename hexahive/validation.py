@@ -959,6 +959,10 @@ class ValidatorRegistry:
             current_roles = self._roles_at(key_id, timestamp)
             if roles_frozen == current_roles:
                 raise ValueError("validator role change must alter the effective role set")
+            role_history = self._role_history.get(key_id, [])
+            last_effective = role_history[-1][0] if role_history else identity.registered_at
+            if timestamp <= last_effective:
+                raise ValueError("validator role changes must have strictly increasing effective timestamps")
             self._authorize_governance(
                 "VALIDATOR_ROLE_CHANGE", payload, governance_certificate,
                 verification_time=governance_verification_time,
@@ -1001,15 +1005,19 @@ class ValidatorRegistry:
             return self._identity_at(identity, timestamp, roles)
 
     def history(self, key_id: str) -> list[dict[str, Any]]:
-        """Return append-only lifecycle audit events for one public-key identifier."""
+        """Return append-only lifecycle and time-aware role audit events for one key."""
         if self.db_path is not None:
             with self._connect() as conn:
                 rows = conn.execute("""
                     SELECT event_type, validator_id, key_id, roles_json,
                            registration_version, effective_at, created_at
-                    FROM validator_registry_events WHERE key_id=? ORDER BY event_id
+                    FROM validator_registry_events WHERE key_id=?
                 """, (key_id,)).fetchall()
-            return [{
+                role_rows = conn.execute("""
+                    SELECT validator_id,key_id,roles_json,registration_version,effective_at,created_at
+                    FROM validator_registry_role_events WHERE key_id=?
+                """, (key_id,)).fetchall()
+            events = [{
                 "event_type": row["event_type"],
                 "validator_id": row["validator_id"],
                 "key_id": row["key_id"],
@@ -1018,7 +1026,20 @@ class ValidatorRegistry:
                 "effective_at": row["effective_at"],
                 "created_at": row["created_at"],
             } for row in rows]
+            events.extend({
+                "event_type": "ROLE_CHANGE",
+                "validator_id": row["validator_id"],
+                "key_id": row["key_id"],
+                "roles": json.loads(row["roles_json"]),
+                "registration_version": row["registration_version"],
+                "effective_at": row["effective_at"],
+                "created_at": row["created_at"],
+            } for row in role_rows)
+            return sorted(events, key=lambda event: (
+                event["effective_at"], str(event["created_at"]), event["event_type"],
+            ))
         return [dict(event) for event in self._events if event["key_id"] == key_id]
+
 
 def _vote_body(vote: dict[str, Any]) -> bytes:
     try:
