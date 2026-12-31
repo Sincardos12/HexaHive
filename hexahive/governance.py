@@ -300,10 +300,6 @@ class GovernanceAuthority:
         ).hexdigest()
         if expected_policy_hash != policy.policy_hash:
             raise GovernanceError("governance policy hash does not match its canonical snapshot")
-        genesis_identity = registry.resolve(policy.genesis_key_id)
-        if genesis_identity is None or not genesis_identity.active:
-            raise GovernanceError("genesis trust anchor is not an active registered key")
-        _verify(genesis_identity.public_key, genesis_signature, GENESIS_DOMAIN, policy.snapshot())
         with sqlite3.connect(database_path) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("""
@@ -372,6 +368,15 @@ class GovernanceAuthority:
                             raise GovernanceError("legacy governance policy references an unknown approver")
                         registration_times.append(identity.registered_at)
                     policy_effective_at = max(registration_times, default=0)
+            genesis_identity = registry.resolve(
+                policy.genesis_key_id, at_time=policy_effective_at,
+            )
+            if genesis_identity is None or not genesis_identity.active:
+                raise GovernanceError("genesis trust anchor was not active at policy effective time")
+            _verify(
+                genesis_identity.public_key, genesis_signature,
+                GENESIS_DOMAIN, policy.snapshot(),
+            )
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS governance_proposals (
                     proposal_id TEXT PRIMARY KEY, proposal_json TEXT NOT NULL,
@@ -921,23 +926,22 @@ class GovernanceAuthority:
             timestamp, proposal.expires_at, cert_hash,
         )
 
-    def verify_certificate(
-        self, certificate: GovernanceCertificate, *, action: str,
-        payload: dict[str, Any], now: int | None = None,
+    def _verify_certificate_for_policy(
+        self, certificate: GovernanceCertificate, policy: GovernancePolicy, *,
+        action: str, payload: dict[str, Any], now: int,
     ) -> None:
         if not isinstance(certificate, GovernanceCertificate):
             raise GovernanceError("a GovernanceCertificate is required")
-        timestamp = int(time.time() * 1000) if now is None else now
-        if type(timestamp) is not int or timestamp < 0:
+        if type(now) is not int or now < 0:
             raise GovernanceError("now must be a non-negative UTC Unix millisecond timestamp")
         if (
-            certificate.network_id != self.policy.network_id
-            or certificate.governance_epoch != self.policy.epoch
-            or certificate.policy_hash != self.policy.policy_hash
+            certificate.network_id != policy.network_id
+            or certificate.governance_epoch != policy.epoch
+            or certificate.policy_hash != policy.policy_hash
             or certificate.action != action
             or certificate.payload_hash != _payload_hash(action, payload)
-            or certificate.issued_at > timestamp
-            or timestamp >= certificate.expires_at
+            or certificate.issued_at > now
+            or now >= certificate.expires_at
             or certificate.expires_at <= certificate.issued_at
         ):
             raise GovernanceError("governance certificate does not authorize this exact action and payload")
@@ -966,8 +970,8 @@ class GovernanceAuthority:
                 or approval.get("policy_hash") != certificate.policy_hash
                 or approval.get("payload_hash") != certificate.payload_hash
                 or approval.get("decision") != "APPROVE"
-                or approval.get("approver_role") not in self.policy.required_roles
-                or approval.get("approver_key_id") not in self.policy.approver_key_ids
+                or approval.get("approver_role") not in policy.required_roles
+                or approval.get("approver_key_id") not in policy.approver_key_ids
                 or type(approval.get("accepted_at")) is not int
                 or approval.get("signed_at") > approval.get("accepted_at")
                 or approval.get("accepted_at") > certificate.issued_at
@@ -988,11 +992,143 @@ class GovernanceAuthority:
             roles.add(approval["approver_role"])
         if len(set(certificate_identity_ids)) != len(certificate_identity_ids):
             raise GovernanceError("certificate repeats a validator identity")
-        if len(certificate.approvals) < self.policy.threshold or not set(self.policy.required_roles).issubset(roles):
+        if len(certificate.approvals) < policy.threshold or not set(policy.required_roles).issubset(roles):
             raise GovernanceError("certificate does not meet threshold and role coverage")
         expected = hashlib.sha256(CERTIFICATE_DOMAIN + _canonical(body)).hexdigest()
         if expected != certificate.certificate_hash:
             raise GovernanceError("governance certificate hash is invalid")
+
+    def verify_certificate(
+        self, certificate: GovernanceCertificate, *, action: str,
+        payload: dict[str, Any], now: int | None = None,
+    ) -> None:
+        timestamp = int(time.time() * 1000) if now is None else now
+        self._verify_certificate_for_policy(
+            certificate, self.policy, action=action, payload=payload, now=timestamp,
+        )
+
+    @staticmethod
+    def _policy_from_snapshot(snapshot: dict[str, Any]) -> GovernancePolicy:
+        required = {
+            "schema_version", "network_id", "epoch", "genesis_key_id",
+            "approver_key_ids", "threshold", "required_roles",
+        }
+        if not isinstance(snapshot, dict) or set(snapshot) != required or snapshot.get("schema_version") != 1:
+            raise GovernanceError("governance policy history contains an invalid policy snapshot")
+        if not isinstance(snapshot["approver_key_ids"], list) or not isinstance(snapshot["required_roles"], list):
+            raise GovernanceError("governance policy history contains invalid policy collections")
+        policy = GovernancePolicy.create(
+            network_id=snapshot["network_id"], epoch=snapshot["epoch"],
+            genesis_key_id=snapshot["genesis_key_id"],
+            approver_key_ids=snapshot["approver_key_ids"],
+            threshold=snapshot["threshold"], required_roles=snapshot["required_roles"],
+        )
+        if policy.snapshot() != snapshot:
+            raise GovernanceError("governance policy history snapshot is not canonical")
+        return policy
+
+    def _verified_policy_history(self) -> list[dict[str, Any]]:
+        with sqlite3.connect(self.database_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT policy_hash,policy_json,genesis_key_id,genesis_signature,
+                       previous_policy_hash,transition_certificate_json,effective_at
+                FROM governance_policy_history ORDER BY rowid
+            """).fetchall()
+        if not rows:
+            raise GovernanceError("governance policy history is empty")
+        verified: list[dict[str, Any]] = []
+        for index, row in enumerate(rows):
+            try:
+                snapshot = json.loads(row["policy_json"])
+            except (TypeError, ValueError) as exc:
+                raise GovernanceError("governance policy history JSON is invalid") from exc
+            if _canonical(snapshot).decode("utf-8") != row["policy_json"]:
+                raise GovernanceError("governance policy history JSON is not canonical")
+            policy = self._policy_from_snapshot(snapshot)
+            if row["policy_hash"] != policy.policy_hash or row["genesis_key_id"] != policy.genesis_key_id:
+                raise GovernanceError("governance policy history hash or genesis binding is invalid")
+            raw_effective_at = row["effective_at"]
+            if type(raw_effective_at) is not int or raw_effective_at < 0:
+                raise GovernanceError("governance policy history effective timestamp is invalid")
+            effective_at = raw_effective_at
+            if effective_at == 0:
+                registration_times = []
+                for key_id in policy.approver_key_ids:
+                    identity = self.registry.resolve(key_id)
+                    if identity is None:
+                        raise GovernanceError("legacy governance policy references an unknown approver")
+                    registration_times.append(identity.registered_at)
+                effective_at = max(registration_times, default=0)
+            genesis_identity = self.registry.resolve(
+                policy.genesis_key_id, at_time=effective_at,
+            )
+            if genesis_identity is None or not genesis_identity.active:
+                raise GovernanceError("historical policy genesis key was not active at its effective time")
+            _verify(
+                genesis_identity.public_key, row["genesis_signature"],
+                GENESIS_DOMAIN, policy.snapshot(),
+            )
+            self._validate_policy_membership(policy, effective_at)
+
+            if index == 0:
+                if row["previous_policy_hash"] is not None or row["transition_certificate_json"] is not None:
+                    raise GovernanceError("genesis policy history row must not contain a transition")
+            else:
+                previous = verified[-1]
+                if (
+                    row["previous_policy_hash"] != previous["policy"].policy_hash
+                    or policy.network_id != previous["policy"].network_id
+                    or policy.epoch != previous["policy"].epoch + 1
+                    or effective_at < previous["effective_at"]
+                    or not isinstance(row["transition_certificate_json"], str)
+                ):
+                    raise GovernanceError("governance policy history chain is broken")
+                try:
+                    certificate_data = json.loads(row["transition_certificate_json"])
+                    certificate = GovernanceCertificate.from_dict(certificate_data)
+                except (TypeError, ValueError, KeyError) as exc:
+                    raise GovernanceError("historical policy transition certificate is invalid") from exc
+                if _canonical(certificate.to_dict()).decode("utf-8") != row["transition_certificate_json"]:
+                    raise GovernanceError("historical policy transition certificate is not canonical")
+                transition_payload = {
+                    "previous_policy_hash": previous["policy"].policy_hash,
+                    "new_policy_snapshot": policy.snapshot(),
+                    "new_policy_hash": policy.policy_hash,
+                    "new_genesis_signature": row["genesis_signature"],
+                    "effective_at": effective_at,
+                }
+                self._verify_certificate_for_policy(
+                    certificate, previous["policy"],
+                    action="GOVERNANCE_POLICY_TRANSITION",
+                    payload=transition_payload, now=effective_at,
+                )
+            verified.append({
+                "policy": policy, "effective_at": effective_at,
+                "previous_policy_hash": row["previous_policy_hash"],
+            })
+        if verified[-1]["policy"].policy_hash != self.policy.policy_hash:
+            raise GovernanceError("governance policy history does not terminate at the active policy")
+        return verified
+
+    def verify_historical_certificate(
+        self, certificate: GovernanceCertificate, *, action: str,
+        payload: dict[str, Any], now: int,
+    ) -> None:
+        """Verify a certificate against its historically authorized policy snapshot."""
+        history = self._verified_policy_history()
+        if not isinstance(certificate, GovernanceCertificate):
+            raise GovernanceError("a GovernanceCertificate is required")
+        for entry in history:
+            policy = entry["policy"]
+            if policy.policy_hash == certificate.policy_hash:
+                if policy.network_id != self.policy.network_id:
+                    raise GovernanceError("historical certificate belongs to another network")
+                self._verify_certificate_for_policy(
+                    certificate, policy, action=action, payload=payload, now=now,
+                )
+                return
+        raise GovernanceError("certificate policy hash is absent from verified governance history")
 
     def verify_audit_chain(self) -> bool:
         with sqlite3.connect(self.database_path) as conn:
@@ -1223,7 +1359,7 @@ class GovernanceEventLog:
     """Append-only, hash-linked local replica of governance-certified events.
 
     Each instance is an independent local log. Replication requires peers to
-    exchange events and verify them against the same currently trusted policy.
+    exchange events and verify them against the authenticated policy history.
     This class does not provide global ordering or distributed consensus.
     """
 
@@ -1266,19 +1402,18 @@ class GovernanceEventLog:
             raise GovernanceError("governance event integrity check failed")
         if event.network_id != authority.policy.network_id:
             raise GovernanceError("governance event belongs to another network")
-        if event.policy_hash != authority.policy.policy_hash:
-            raise GovernanceError("governance event is not bound to the current policy")
         certificate = GovernanceCertificate.from_dict(event.certificate)
         if (
             certificate.network_id != event.network_id
             or certificate.policy_hash != event.policy_hash
             or certificate.action != event.action
             or event.created_at < certificate.issued_at
+            or event.created_at >= certificate.expires_at
         ):
-            raise GovernanceError("governance event and certificate bindings do not match")
-        authority.verify_certificate(
+            raise GovernanceError("governance event and certificate bindings or validity window do not match")
+        authority.verify_historical_certificate(
             certificate, action=event.action, payload=event.payload,
-            now=certificate.issued_at,
+            now=event.created_at,
         )
         serialized = _canonical(event.to_dict()).decode("utf-8")
         with self._connect() as conn:

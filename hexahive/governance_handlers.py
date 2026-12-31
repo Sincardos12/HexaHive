@@ -36,11 +36,8 @@ def validator_register_handler(
             raise GovernanceError("validator registration event integrity is invalid")
         if event.action != "VALIDATOR_REGISTER":
             raise GovernanceError("validator register handler received another action")
-        if (
-            event.network_id != authority.policy.network_id
-            or event.policy_hash != authority.policy.policy_hash
-        ):
-            raise GovernanceError("validator registration event is not bound to the current network policy")
+        if event.network_id != authority.policy.network_id:
+            raise GovernanceError("validator registration event belongs to another network")
         required = {
             "validator_id", "key_id", "public_key_b64", "roles",
             "effective_at", "registration_version",
@@ -56,7 +53,7 @@ def validator_register_handler(
             or event.created_at >= certificate.expires_at
         ):
             raise GovernanceError("validator registration event is outside its certificate binding or validity window")
-        authority.verify_certificate(
+        authority.verify_historical_certificate(
             certificate, action=event.action, payload=event.payload,
             now=event.created_at,
         )
