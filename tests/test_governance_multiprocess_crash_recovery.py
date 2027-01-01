@@ -45,6 +45,10 @@ def _revocation_process(
     processor = GovernanceEventProcessor(
         inbox_path, GovernanceEventLog(event_log_path), authority, handlers,
     )
+    processor.ingest(event)
+    ready_queue.put("ready")
+    if not start_event.wait(timeout=15):
+        raise RuntimeError("crash-recovery start barrier timed out")
     if not crash_after_durable_apply:
         status = processor.status(event.network_id, event.sequence)
         result_queue.put({
@@ -58,10 +62,6 @@ def _revocation_process(
             "last_error": result["last_error"] if result else None,
         })
     else:
-        processor.ingest(event)
-        ready_queue.put("ready")
-        if not start_event.wait(timeout=15):
-            raise RuntimeError("crash-recovery start barrier timed out")
         processor.process_next(event.network_id)
         result_queue.put({"unexpected": "crashing worker returned"})
 
@@ -160,8 +160,8 @@ def test_concurrent_revocation_crash_and_process_restart_recover_one_durable_eff
     # crash worker signals readiness only after its own inbox is durable.
     normal.start()
     crashing.start()
-    ready = [ready_queue.get(timeout=20) for _ in range(1)]
-    assert ready == ["ready"]
+    ready = [ready_queue.get(timeout=20) for _ in range(2)]
+    assert ready == ["ready", "ready"]
     start_event.set()
 
     crashing.join(timeout=20)
@@ -185,15 +185,19 @@ def test_concurrent_revocation_crash_and_process_restart_recover_one_durable_eff
     # Restart the crashed processor in a fresh OS process using the same
     # inbox/event-log databases. Its APPLYING row must become retryable.
     restarted_results = ctx.Queue()
+    restart_ready = ctx.Queue()
+    restart_start = ctx.Event()
+    restart_start.set()
     restarted = ctx.Process(
         target=_revocation_process,
         args=(
             registry_path, governance_path, policy, genesis_signature, event,
-            crash_inbox, crash_event_log, ctx.Queue(), ctx.Event(),
+            crash_inbox, crash_event_log, restart_ready, restart_start,
             restarted_results, False,
         ),
     )
     restarted.start()
+    assert restart_ready.get(timeout=20) == "ready"
     recovered = [restarted_results.get(timeout=20) for _ in range(2)]
     restarted.join(timeout=20)
     if restarted.is_alive():
