@@ -535,7 +535,7 @@ def _crash_during_receipt_replay_worker(
     registry.require_governance(authority)
     processor = GovernanceEventProcessor(
         inbox_path, GovernanceEventLog(event_log_path), authority,
-        build_governance_handlers(registry, authority),
+        build_governance_handlers(registry, authority), claim_lease_ms=300,
     )
     handler = processor.handlers[event.action]
 
