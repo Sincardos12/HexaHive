@@ -196,11 +196,11 @@ def test_processor_recovers_crash_after_idempotent_handler_side_effect(tmp_path,
     with sqlite3.connect(processor.db_path) as conn:
         conn.execute(
             "UPDATE governance_event_inbox SET lease_expires_at=0 WHERE event_id=?",
-            (event_id,),
+            (interrupted["event_id"],),
         )
     assert handler_invocations == [event.event_hash]
 
-    # Restart recovers APPLYING as retryable. The handler is invoked again,
+    # Restart can reclaim the expired APPLYING lease. The handler is invoked again,
     # while its durable idempotency key prevents a duplicate external effect.
     restarted = GovernanceEventProcessor(
         processor.db_path, event_log, authority,
