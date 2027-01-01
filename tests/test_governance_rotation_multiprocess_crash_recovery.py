@@ -19,7 +19,7 @@ from hexahive.governance_processor import GovernanceEventProcessor
 from hexahive.validation import ValidatorRegistry
 
 
-def _registration_process(
+def _rotation_process(
     registry_path, governance_path, policy, genesis_signature, event,
     inbox_path, event_log_path, ready_queue, start_event, result_queue,
     crash_after_durable_apply=False,
@@ -32,15 +32,15 @@ def _registration_process(
     registry.require_governance(authority)
     handlers = build_governance_handlers(registry, authority)
     if crash_after_durable_apply:
-        apply = handlers["VALIDATOR_REGISTER"]
+        apply = handlers["VALIDATOR_ROTATE"]
 
         def crash_after_apply(item):
             apply(item)
-            # The registration row and governance receipt are already committed.
-            # Exit before GovernanceEventProcessor can persist APPLIED.
+            # Rotation's REVOKE+REGISTER rows and event receipt are durable.
+            # Exit before the processor can persist inbox status APPLIED.
             os._exit(23)
 
-        handlers["VALIDATOR_REGISTER"] = crash_after_apply
+        handlers["VALIDATOR_ROTATE"] = crash_after_apply
 
     processor = GovernanceEventProcessor(
         inbox_path, GovernanceEventLog(event_log_path), authority, handlers,
@@ -48,7 +48,7 @@ def _registration_process(
     processor.ingest(event)
     ready_queue.put("ready")
     if not start_event.wait(timeout=15):
-        raise RuntimeError("registration crash-recovery start barrier timed out")
+        raise RuntimeError("rotation crash-recovery start barrier timed out")
     if not crash_after_durable_apply:
         status = processor.status(event.network_id, event.sequence)
         result_queue.put({
@@ -66,7 +66,7 @@ def _registration_process(
         result_queue.put({"unexpected": "crashing worker returned"})
 
 
-def test_concurrent_registration_crash_and_process_restart_recover_one_durable_effect(tmp_path):
+def test_concurrent_rotation_crash_and_process_restart_recover_one_durable_effect(tmp_path):
     ctx = multiprocessing.get_context("spawn")
     registry_path = str(tmp_path / "validators.db")
     governance_path = str(tmp_path / "governance.db")
@@ -84,9 +84,15 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
             roles={"validator", role}, effective_at=0,
         )
         approvers.append((private, role, key_id))
+    old_private = Ed25519PrivateKey.generate()
+    old_key_id = registry.register(
+        "target-validator", old_private.public_key(),
+        roles={"validator", "assessor"}, effective_at=0,
+    )
+    new_private = Ed25519PrivateKey.generate()
 
     policy = GovernancePolicy.create(
-        network_id="governance-register-crash-multiprocess-testnet",
+        network_id="governance-rotate-crash-multiprocess-testnet",
         epoch=1,
         genesis_key_id=genesis_id,
         approver_key_ids=[key_id for _, _, key_id in approvers],
@@ -100,20 +106,19 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
     )
     registry.require_governance(authority)
 
-    target = Ed25519PrivateKey.generate()
     now = int(time.time() * 1000)
     effective_at = now + 1_000
-    payload = registry.registration_governance_payload(
-        "new-validator", target.public_key(),
-        {"validator", "assessor"}, effective_at, 1,
+    payload = registry.rotation_governance_payload(
+        "target-validator", old_key_id, 1, new_private.public_key(),
+        {"validator", "guardian"}, effective_at, 2,
     )
     proposal = GovernanceProposal.create(
         policy=policy,
-        action="VALIDATOR_REGISTER",
+        action="VALIDATOR_ROTATE",
         payload=payload,
         proposer_key_id=genesis_id,
         private_key=genesis,
-        proposal_id="crash-recovered-concurrent-validator-registration",
+        proposal_id="crash-recovered-concurrent-validator-rotation",
         created_at=now,
         expires_at=now + 120_000,
     )
@@ -133,7 +138,7 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
         network_id=policy.network_id,
         sequence=1,
         previous_hash=GOVERNANCE_EVENT_GENESIS_HASH,
-        action="VALIDATOR_REGISTER",
+        action="VALIDATOR_ROTATE",
         payload=payload,
         policy_hash=policy.policy_hash,
         certificate=certificate,
@@ -148,7 +153,7 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
     normal_event_log = str(tmp_path / "normal-event-log.db")
 
     crashing = ctx.Process(
-        target=_registration_process,
+        target=_rotation_process,
         args=(
             registry_path, governance_path, policy, genesis_signature, event,
             crash_inbox, crash_event_log, ready_queue, start_event,
@@ -156,7 +161,7 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
         ),
     )
     normal = ctx.Process(
-        target=_registration_process,
+        target=_rotation_process,
         args=(
             registry_path, governance_path, policy, genesis_signature, event,
             normal_inbox, normal_event_log, ready_queue, start_event,
@@ -191,7 +196,7 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
     restart_start = ctx.Event()
     restart_start.set()
     restarted = ctx.Process(
-        target=_registration_process,
+        target=_rotation_process,
         args=(
             registry_path, governance_path, policy, genesis_signature, event,
             crash_inbox, crash_event_log, restart_ready, restart_start,
@@ -211,15 +216,20 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
         {"status": "APPLIED", "attempts": 2, "last_error": None},
     ]
 
-    target_key_id = ValidatorRegistry.key_id(target.public_key())
+    new_key_id = ValidatorRegistry.key_id(new_private.public_key())
     durable_registry = ValidatorRegistry(registry_path)
-    identity = durable_registry.resolve(target_key_id, at_time=effective_at + 1)
-    assert identity is not None
-    assert identity.active is True
-    assert identity.roles == frozenset({"validator", "assessor"})
-    assert [item["event_type"] for item in durable_registry.history(target_key_id)] == [
+    old_identity = durable_registry.resolve(old_key_id, at_time=effective_at + 1)
+    new_identity = durable_registry.resolve(new_key_id, at_time=effective_at + 1)
+    assert old_identity is not None and old_identity.active is False
+    assert new_identity is not None and new_identity.active is True
+    assert new_identity.roles == frozenset({"validator", "guardian"})
+    assert [item["event_type"] for item in durable_registry.history(old_key_id)] == [
+        "REGISTER", "REVOKE",
+    ]
+    assert [item["event_type"] for item in durable_registry.history(new_key_id)] == [
         "REGISTER",
     ]
+
     with sqlite3.connect(registry_path) as conn:
         receipt_rows = conn.execute(
             """
@@ -228,12 +238,20 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
             """,
             (event.event_hash,),
         ).fetchall()
-        registration_count = conn.execute(
+        old_revoke_count = conn.execute(
+            """
+            SELECT COUNT(*) FROM validator_registry_events
+            WHERE event_type='REVOKE' AND key_id=?
+            """,
+            (old_key_id,),
+        ).fetchone()[0]
+        new_register_count = conn.execute(
             """
             SELECT COUNT(*) FROM validator_registry_events
             WHERE event_type='REGISTER' AND key_id=?
             """,
-            (target_key_id,),
+            (new_key_id,),
         ).fetchone()[0]
-    assert receipt_rows == [(event.event_hash, "VALIDATOR_REGISTER")]
-    assert registration_count == 1
+    assert receipt_rows == [(event.event_hash, "VALIDATOR_ROTATE")]
+    assert old_revoke_count == 1
+    assert new_register_count == 1
