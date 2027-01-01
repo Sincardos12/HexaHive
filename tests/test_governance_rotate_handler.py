@@ -193,3 +193,19 @@ def test_stale_registry_instance_cannot_apply_a_second_rotation(tmp_path):
             (new_key_id,),
         ).fetchone()[0]
     assert count == 1
+
+
+def test_validator_rotate_rejects_reused_event_hash_with_different_payload(tmp_path):
+    registry, authority, _, _, old_key_id, event, _ = setup_rotation(tmp_path)
+    validator_rotate_handler(registry, authority)(event)
+
+    with pytest.raises(ValueError, match="event hash conflicts with a different rotation payload"):
+        registry.rotate(
+            old_key_id, Ed25519PrivateKey.generate().public_key(),
+            roles={"validator", "guardian"},
+            effective_at=event.payload["effective_at"],
+            governance_certificate=GovernanceCertificate.from_dict(event.certificate),
+            governance_event_hash=event.event_hash,
+            governance_verification_time=event.created_at,
+            governance_new_registration_version=event.payload["new_registration_version"],
+        )
