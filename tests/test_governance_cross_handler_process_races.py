@@ -1,4 +1,5 @@
 import multiprocessing
+import random
 import sqlite3
 import time
 
@@ -103,6 +104,7 @@ def _certified_event(context, action, payload, proposal_id, now):
 def _cross_handler_processor_worker(
     registry_path, governance_path, policy, genesis_signature, event,
     inbox_path, event_log_path, ready_queue, start_event, result_queue,
+    start_delay=0.0,
 ):
     try:
         # Each worker owns a distinct registry projection, authority and processor.
@@ -120,6 +122,8 @@ def _cross_handler_processor_worker(
         ready_queue.put(event.action)
         if not start_event.wait(timeout=30):
             raise RuntimeError("cross-handler race start barrier timed out")
+        if start_delay:
+            time.sleep(start_delay)
         result = processor.process_next(event.network_id)
         result_queue.put({
             "action": event.action,
@@ -132,13 +136,20 @@ def _cross_handler_processor_worker(
         result_queue.put({"error": f"{type(exc).__name__}: {exc}"})
 
 
-def _run_cross_handler_race(tmp_path, context, events):
+def _run_cross_handler_race(tmp_path, context, events, *, seed=None):
     ctx = multiprocessing.get_context("spawn")
     ready_queue = ctx.Queue()
     result_queue = ctx.Queue()
     start_event = ctx.Event()
     processes = []
-    for index, event in enumerate(events):
+    process_order = list(range(len(events)))
+    start_delays = {event.action: 0.0 for event in events}
+    if seed is not None:
+        rng = random.Random(seed)
+        rng.shuffle(process_order)
+        start_delays = {event.action: rng.uniform(0.0, 0.03) for event in events}
+    for index in process_order:
+        event = events[index]
         process = ctx.Process(
             target=_cross_handler_processor_worker,
             args=(
@@ -147,6 +158,7 @@ def _run_cross_handler_race(tmp_path, context, events):
                 str(tmp_path / f"inbox-{index}.db"),
                 str(tmp_path / f"event-log-{index}.db"),
                 ready_queue, start_event, result_queue,
+                start_delays[event.action],
             ),
         )
         process.start()
@@ -625,3 +637,216 @@ def test_cross_handler_conflict_and_crash_after_commit_replay_once(tmp_path):
     assert receipts == [(revoke_event.event_hash, "VALIDATOR_REVOKE")]
     assert old_revoke_count == 1
     assert replacement_count == 0
+
+
+def test_repeated_cross_handler_races_are_reproducible_and_leave_reloadable_state(tmp_path):
+    """Repeat each lifecycle race with seeded process order and post-barrier jitter."""
+    seed = 20270101
+    rng = random.Random(seed)
+    scenarios = [
+        "revoke_rotate", "role_revoke", "role_rotate", "register_rotate",
+    ] * 2
+    rng.shuffle(scenarios)
+
+    for iteration, scenario in enumerate(scenarios):
+        iteration_dir = tmp_path / f"iteration-{iteration:02d}-{scenario}"
+        iteration_dir.mkdir()
+        context = _setup_governance(
+            iteration_dir, f"cross-handler-stress-{seed}-{iteration}-{scenario}",
+        )
+        registry = context["registry"]
+        old_key_id = context["target_key_id"]
+        now = int(time.time() * 1000)
+        first_effective = now + 5_000
+        later_effective = now + 10_000
+        events = []
+        rotation_key_id = None
+        registration_key_id = None
+
+        if scenario == "revoke_rotate":
+            replacement = Ed25519PrivateKey.generate()
+            revoke_payload = {
+                "key_id": old_key_id, "validator_id": "target-validator",
+                "effective_at": later_effective, "registration_version": 1,
+            }
+            rotate_payload = registry.rotation_governance_payload(
+                "target-validator", old_key_id, 1, replacement.public_key(),
+                {"validator", "guardian"}, later_effective, 2,
+            )
+            events = [
+                _certified_event(
+                    context, "VALIDATOR_REVOKE", revoke_payload,
+                    f"stress-{iteration}-revoke", now,
+                ),
+                _certified_event(
+                    context, "VALIDATOR_ROTATE", rotate_payload,
+                    f"stress-{iteration}-rotate", now,
+                ),
+            ]
+            rotation_key_id = registry.key_id(replacement.public_key())
+            expected_applied = 1
+        elif scenario == "role_revoke":
+            role_payload = registry.role_change_governance_payload(
+                "target-validator", old_key_id, {"validator"},
+                first_effective, 1,
+            )
+            revoke_payload = {
+                "key_id": old_key_id, "validator_id": "target-validator",
+                "effective_at": later_effective, "registration_version": 1,
+            }
+            events = [
+                _certified_event(
+                    context, "VALIDATOR_ROLE_CHANGE", role_payload,
+                    f"stress-{iteration}-role", now,
+                ),
+                _certified_event(
+                    context, "VALIDATOR_REVOKE", revoke_payload,
+                    f"stress-{iteration}-revoke", now,
+                ),
+            ]
+            expected_applied = 2
+        elif scenario == "role_rotate":
+            replacement = Ed25519PrivateKey.generate()
+            role_payload = registry.role_change_governance_payload(
+                "target-validator", old_key_id, {"validator"},
+                first_effective, 1,
+            )
+            rotate_payload = registry.rotation_governance_payload(
+                "target-validator", old_key_id, 1, replacement.public_key(),
+                {"validator"}, later_effective, 2,
+            )
+            events = [
+                _certified_event(
+                    context, "VALIDATOR_ROLE_CHANGE", role_payload,
+                    f"stress-{iteration}-role", now,
+                ),
+                _certified_event(
+                    context, "VALIDATOR_ROTATE", rotate_payload,
+                    f"stress-{iteration}-rotate", now,
+                ),
+            ]
+            rotation_key_id = registry.key_id(replacement.public_key())
+            expected_applied = 2
+        else:
+            replacement_for_rotation = Ed25519PrivateKey.generate()
+            replacement_for_registration = Ed25519PrivateKey.generate()
+            registration_payload = registry.registration_governance_payload(
+                "target-validator", replacement_for_registration.public_key(),
+                {"validator", "guardian"}, later_effective, 2,
+            )
+            rotate_payload = registry.rotation_governance_payload(
+                "target-validator", old_key_id, 1,
+                replacement_for_rotation.public_key(),
+                {"validator", "guardian"}, later_effective, 2,
+            )
+            events = [
+                _certified_event(
+                    context, "VALIDATOR_REGISTER", registration_payload,
+                    f"stress-{iteration}-register", now,
+                ),
+                _certified_event(
+                    context, "VALIDATOR_ROTATE", rotate_payload,
+                    f"stress-{iteration}-rotate", now,
+                ),
+            ]
+            rotation_key_id = registry.key_id(replacement_for_rotation.public_key())
+            registration_key_id = registry.key_id(replacement_for_registration.public_key())
+            expected_applied = 1
+
+        results = _run_cross_handler_race(
+            iteration_dir, context, events, seed=seed + iteration,
+        )
+        applied = [item for item in results if item["status"] == "APPLIED"]
+        rejected = [item for item in results if item["status"] == "FAILED_PERMANENT"]
+        assert len(applied) == expected_applied, (
+            f"seed={seed} iteration={iteration} scenario={scenario} "
+            f"unexpected applied results: {results!r}"
+        )
+        assert len(rejected) == 2 - expected_applied, (
+            f"seed={seed} iteration={iteration} scenario={scenario} "
+            f"unexpected rejected results: {results!r}"
+        )
+
+        reopened = ValidatorRegistry(context["registry_path"])
+        # Force full lifecycle reconstruction for every identity touched by the race.
+        touched_keys = {old_key_id}
+        if rotation_key_id:
+            touched_keys.add(rotation_key_id)
+        if registration_key_id:
+            touched_keys.add(registration_key_id)
+        for key_id in touched_keys:
+            reopened.history(key_id)
+
+        with sqlite3.connect(context["registry_path"]) as conn:
+            receipts = conn.execute(
+                "SELECT event_hash,action FROM validator_registry_event_applications "
+                "WHERE action IN ('VALIDATOR_REVOKE','VALIDATOR_ROTATE',"
+                "'VALIDATOR_ROLE_CHANGE','VALIDATOR_REGISTER')",
+            ).fetchall()
+            duplicate_versions = conn.execute(
+                "SELECT validator_id,registration_version,COUNT(*) "
+                "FROM validator_registry_events "
+                "WHERE validator_id='target-validator' AND event_type='REGISTER' "
+                "GROUP BY validator_id,registration_version HAVING COUNT(*) > 1",
+            ).fetchall()
+            old_revokes = conn.execute(
+                "SELECT COUNT(*) FROM validator_registry_events "
+                "WHERE key_id=? AND event_type='REVOKE'", (old_key_id,),
+            ).fetchone()[0]
+            rotation_rows = (
+                conn.execute(
+                    "SELECT COUNT(*) FROM validator_registry_events WHERE key_id=?",
+                    (rotation_key_id,),
+                ).fetchone()[0] if rotation_key_id else 0
+            )
+            registration_rows = (
+                conn.execute(
+                    "SELECT COUNT(*) FROM validator_registry_events WHERE key_id=?",
+                    (registration_key_id,),
+                ).fetchone()[0] if registration_key_id else 0
+            )
+
+        expected_receipts = {(item["event_hash"], item["action"]) for item in applied}
+        assert set(receipts) == expected_receipts, (
+            f"seed={seed} iteration={iteration} scenario={scenario} "
+            f"receipt mismatch: {receipts!r} vs {expected_receipts!r}"
+        )
+        assert len(receipts) == expected_applied
+        assert duplicate_versions == [], (
+            f"seed={seed} iteration={iteration} scenario={scenario} "
+            f"duplicate validator versions: {duplicate_versions!r}"
+        )
+        assert old_revokes == sum(
+            item["action"] == "VALIDATOR_ROTATE" for item in applied
+        ) + sum(
+            item["action"] == "VALIDATOR_REVOKE" for item in applied
+        )
+        assert rotation_rows == sum(
+            item["action"] == "VALIDATOR_ROTATE" for item in applied
+        )
+        assert registration_rows == sum(
+            item["action"] == "VALIDATOR_REGISTER" for item in applied
+        )
+
+        if scenario == "role_revoke":
+            assert [item["event_type"] for item in reopened.history(old_key_id)] == [
+                "REGISTER", "ROLE_CHANGE", "REVOKE",
+            ]
+        elif scenario == "role_rotate":
+            assert [item["event_type"] for item in reopened.history(old_key_id)] == [
+                "REGISTER", "ROLE_CHANGE", "REVOKE",
+            ]
+        elif scenario == "revoke_rotate":
+            assert [item["event_type"] for item in reopened.history(old_key_id)] == [
+                "REGISTER", "REVOKE",
+            ]
+        else:
+            assert len(reopened.history(old_key_id)) == (
+                2 if any(item["action"] == "VALIDATOR_ROTATE" for item in applied) else 1
+            )
+            assert len(reopened.history(rotation_key_id)) == (
+                1 if any(item["action"] == "VALIDATOR_ROTATE" for item in applied) else 0
+            )
+            assert len(reopened.history(registration_key_id)) == (
+                1 if any(item["action"] == "VALIDATOR_REGISTER" for item in applied) else 0
+            )
