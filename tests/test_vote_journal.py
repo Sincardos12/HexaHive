@@ -151,3 +151,28 @@ def test_journal_migrates_existing_vote_events_with_acceptance_time(tmp_path):
     assert len(events) == 1
     assert isinstance(events[0]["accepted_at"], int)
     assert events[0]["accepted_at"] > 0
+
+
+
+def test_two_vote_journal_instances_share_immutable_round_policy(tmp_path):
+    import pytest
+    from hexahive.rounds import RoundPolicy
+
+    path = str(tmp_path / "shared-policy.db")
+    journal_a = VoteJournal(path)
+    journal_b = VoteJournal(path)
+    members = frozenset(f"{index:064x}" for index in range(1, 4))
+    policy = RoundPolicy("testnet", "shared-round", members, 2, epoch=9)
+
+    expected_hash = journal_b.bind_round_policy(policy)
+    assert journal_a.round_policy("testnet", "shared-round")["policy_hash"] == expected_hash
+    assert journal_a.round_policy("testnet", "shared-round")["snapshot"] == policy.snapshot()
+
+    # A second instance can safely replay the same immutable binding.
+    assert journal_a.bind_round_policy(policy) == expected_hash
+    assert journal_b.bind_round_policy(policy) == expected_hash
+
+    conflicting = RoundPolicy("testnet", "shared-round", members, 3, epoch=9)
+    with pytest.raises(ValueError, match="immutable"):
+        journal_a.bind_round_policy(conflicting)
+    assert journal_b.round_policy("testnet", "shared-round")["policy_hash"] == expected_hash
