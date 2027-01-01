@@ -522,6 +522,37 @@ def _crash_after_registry_commit_worker(
     processor.process_next(event.network_id)
 
 
+
+def _crash_during_receipt_replay_worker(
+    registry_path, governance_path, policy, genesis_signature, event,
+    inbox_path, event_log_path, replayed_event,
+):
+    registry = ValidatorRegistry(registry_path)
+    authority = GovernanceAuthority(
+        governance_path, policy, registry,
+        genesis_signature=genesis_signature,
+    )
+    registry.require_governance(authority)
+    processor = GovernanceEventProcessor(
+        inbox_path, GovernanceEventLog(event_log_path), authority,
+        build_governance_handlers(registry, authority),
+    )
+    handler = processor.handlers[event.action]
+
+    def replay_receipt_then_terminate(item):
+        # The durable receipt already exists. The handler must return its
+        # recorded result without inserting a second lifecycle mutation.
+        handler(item)
+        replayed_event.put("receipt-replayed-before-inbox-applied")
+        replayed_event.close()
+        replayed_event.join_thread()
+        import os
+        os._exit(74)
+
+    processor.handlers[event.action] = replay_receipt_then_terminate
+    processor.process_next(event.network_id)
+
+
 def test_cross_handler_conflict_and_crash_after_commit_replay_once(tmp_path):
     context = _setup_governance(tmp_path, "cross-handler-crash-replay")
     registry = context["registry"]
@@ -606,10 +637,40 @@ def test_cross_handler_conflict_and_crash_after_commit_replay_once(tmp_path):
     assert before_retry["status"] == "FAILED_RETRYABLE"
     assert before_retry["attempts"] == 1
 
-    replay_result = restarted_processor.process_next(revoke_event.network_id)
+    replay_crash_queue = ctx.Queue()
+    replay_crashing_process = ctx.Process(
+        target=_crash_during_receipt_replay_worker,
+        args=(
+            context["registry_path"], context["governance_path"],
+            context["policy"], context["genesis_signature"], revoke_event,
+            revoke_inbox, revoke_event_log, replay_crash_queue,
+        ),
+    )
+    replay_crashing_process.start()
+    assert replay_crash_queue.get(timeout=30) == "receipt-replayed-before-inbox-applied"
+    replay_crashing_process.join(timeout=30)
+    assert not replay_crashing_process.is_alive()
+    assert replay_crashing_process.exitcode == 74
+
+    # A second interruption during receipt-based replay is also recoverable.
+    final_registry_projection = ValidatorRegistry(context["registry_path"])
+    final_authority = GovernanceAuthority(
+        context["governance_path"], context["policy"], final_registry_projection,
+        genesis_signature=context["genesis_signature"],
+    )
+    final_registry_projection.require_governance(final_authority)
+    final_processor = GovernanceEventProcessor(
+        revoke_inbox, GovernanceEventLog(revoke_event_log), final_authority,
+        build_governance_handlers(final_registry_projection, final_authority),
+    )
+    after_replay_crash = final_processor.status(revoke_event.network_id, 1)
+    assert after_replay_crash is not None
+    assert after_replay_crash["status"] == "FAILED_RETRYABLE"
+    assert after_replay_crash["attempts"] == 2
+    replay_result = final_processor.process_next(revoke_event.network_id)
     assert replay_result is not None
     assert replay_result["status"] == "APPLIED"
-    assert replay_result["attempts"] == 2
+    assert replay_result["attempts"] == 3
 
     final_registry = ValidatorRegistry(context["registry_path"])
     old_identity = final_registry.resolve(old_key_id, at_time=effective_at + 1)
