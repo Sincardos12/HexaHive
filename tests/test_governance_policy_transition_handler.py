@@ -182,3 +182,24 @@ def test_policy_transition_handler_rejects_tampered_snapshot_and_receipt_conflic
             governance_event_payload=conflicting_payload,
             governance_event_time=event.created_at,
         )
+
+def test_policy_transition_receipt_is_append_only(tmp_path):
+    registry, authority, new_policy, new_signature, event, _, governance_path = setup_policy_transition(tmp_path)
+    governance_policy_transition_handler(authority)(event)
+
+    with sqlite3.connect(governance_path) as conn:
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute(
+                "UPDATE governance_policy_event_applications SET result_json='{}' WHERE event_hash=?",
+                (event.event_hash,),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute(
+                "DELETE FROM governance_policy_event_applications WHERE event_hash=?",
+                (event.event_hash,),
+            )
+        row = conn.execute(
+            "SELECT action FROM governance_policy_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()
+    assert row == ("GOVERNANCE_POLICY_TRANSITION",)
