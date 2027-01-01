@@ -412,6 +412,16 @@ class ValidatorRegistry:
                 ).fetchone()
                 if prior is not None:
                     raise ValueError("validator key already has a durable lifecycle record")
+                version_conflict = conn.execute("""
+                    SELECT event_id FROM validator_registry_events
+                    WHERE validator_id=? AND registration_version=? AND event_type='REGISTER'
+                    LIMIT 1
+                """, (
+                    events[0]["validator_id"],
+                    events[0]["registration_version"],
+                )).fetchone()
+                if version_conflict is not None:
+                    raise ValueError("validator registration version already has a durable lifecycle record")
 
             elif is_revocation:
                 if len(events) != 1 or events[0].get("event_type") != "REVOKE":
@@ -456,11 +466,20 @@ class ValidatorRegistry:
                     "SELECT event_id FROM validator_registry_events WHERE key_id=? LIMIT 1",
                     (new_event["key_id"],),
                 ).fetchone()
+                version_conflict = conn.execute("""
+                    SELECT event_id FROM validator_registry_events
+                    WHERE validator_id=? AND registration_version=? AND event_type='REGISTER'
+                    LIMIT 1
+                """, (
+                    new_event["validator_id"],
+                    new_event["registration_version"],
+                )).fetchone()
                 if (
                     latest is None
                     or latest["event_type"] != "REGISTER"
                     or latest["registration_version"] != old_event["registration_version"]
                     or new_exists is not None
+                    or version_conflict is not None
                     or old_event["validator_id"] != new_event["validator_id"]
                     or old_event["effective_at"] != new_event["effective_at"]
                 ):
