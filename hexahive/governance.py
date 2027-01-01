@@ -694,7 +694,7 @@ class GovernanceAuthority:
         governance_event_payload: dict[str, Any] | None = None,
         governance_event_time: int | None = None,
     ) -> dict[str, Any]:
-        """Apply a next-epoch policy with old-policy quorum and optional durable event receipt."""
+        """Apply a next-epoch policy against a stable previous-policy snapshot."""
         if governance_event_hash is not None and (
             not isinstance(governance_event_hash, str)
             or len(governance_event_hash) != 64
@@ -713,6 +713,7 @@ class GovernanceAuthority:
             type(governance_event_time) is not int or governance_event_time < 0
         ):
             raise GovernanceError("governance_event_time must be a non-negative UTC Unix millisecond timestamp")
+
         payload_hash = None
         if governance_event_hash is not None:
             payload_hash = _payload_hash("GOVERNANCE_POLICY_TRANSITION", governance_event_payload)
@@ -732,14 +733,14 @@ class GovernanceAuthority:
         ).hexdigest()
         if expected_hash != new_policy.policy_hash:
             raise GovernanceError("new governance policy hash does not match its canonical snapshot")
-        if new_policy.network_id != self.policy.network_id:
-            raise GovernanceError("governance policy transition cannot change network_id")
-        if new_policy.epoch != self.policy.epoch + 1:
-            raise GovernanceError("governance policy transition must advance exactly one epoch")
+
+        # Capture the previous policy from a verified durable snapshot. Never
+        # use the mutable process-local self.policy after a history refresh:
+        # another processor may commit this transition between verification
+        # steps, updating self.policy while this event still needs its old
+        # policy certificate checked against the previous epoch.
         verified_history = self._verified_policy_history()
         if governance_event_hash is not None:
-            # Another processor may have committed this same event after the
-            # first receipt lookup but before the history snapshot was read.
             existing = self._policy_event_application(governance_event_hash)
             if existing is not None:
                 if (
@@ -749,8 +750,15 @@ class GovernanceAuthority:
                     raise GovernanceError("governance event hash conflicts with a different policy transition")
                 self._reload_policy_from_db()
                 return json.loads(existing["result_json"])
+
+        previous_policy = verified_history[-1]["policy"]
+        if new_policy.network_id != previous_policy.network_id:
+            raise GovernanceError("governance policy transition cannot change network_id")
+        if new_policy.epoch != previous_policy.epoch + 1:
+            raise GovernanceError("governance policy transition must advance exactly one epoch")
         if effective_at < verified_history[-1]["effective_at"]:
             raise GovernanceError("governance policy transition cannot precede the current policy effective time")
+
         genesis_identity = self.registry.resolve(
             new_policy.genesis_key_id, at_time=effective_at
         )
@@ -763,7 +771,7 @@ class GovernanceAuthority:
         self._validate_policy_membership(new_policy, effective_at)
 
         transition_payload = {
-            "previous_policy_hash": self.policy.policy_hash,
+            "previous_policy_hash": previous_policy.policy_hash,
             "new_policy_snapshot": new_policy.snapshot(),
             "new_policy_hash": new_policy.policy_hash,
             "new_genesis_signature": new_genesis_signature,
@@ -776,14 +784,19 @@ class GovernanceAuthority:
                 certificate, action="GOVERNANCE_POLICY_TRANSITION",
                 payload=transition_payload, now=governance_event_time,
             )
-        self.verify_certificate(
-            certificate, action="GOVERNANCE_POLICY_TRANSITION",
+        # Historical verification can refresh self.policy to a concurrently
+        # committed successor. The certificate for this transition must still
+        # be checked against the captured previous-policy snapshot.
+        self._verify_certificate_for_policy(
+            certificate, previous_policy,
+            action="GOVERNANCE_POLICY_TRANSITION",
             payload=transition_payload, now=effective_at,
         )
+
         serialized_policy = _canonical(new_policy.snapshot()).decode("utf-8")
         serialized_certificate = _canonical(certificate.to_dict()).decode("utf-8")
         result = {
-            "previous_policy_hash": self.policy.policy_hash,
+            "previous_policy_hash": previous_policy.policy_hash,
             "policy_hash": new_policy.policy_hash,
             "epoch": new_policy.epoch,
             "effective_at": effective_at,
@@ -806,7 +819,7 @@ class GovernanceAuthority:
                 current = conn.execute(
                     "SELECT policy_hash,policy_json FROM governance_policy_binding WHERE singleton=1"
                 ).fetchone()
-                if current is None or current[0] != self.policy.policy_hash:
+                if current is None or current[0] != previous_policy.policy_hash:
                     conn.rollback()
                     raise GovernanceError("governance policy binding changed concurrently")
                 conn.execute(
@@ -816,7 +829,7 @@ class GovernanceAuthority:
                     "VALUES(?,?,?,?,?,?,?)",
                     (
                         new_policy.policy_hash, serialized_policy, new_policy.genesis_key_id,
-                        new_genesis_signature, self.policy.policy_hash,
+                        new_genesis_signature, previous_policy.policy_hash,
                         serialized_certificate, effective_at,
                     ),
                 )
@@ -825,7 +838,7 @@ class GovernanceAuthority:
                     (new_policy.policy_hash, serialized_policy),
                 )
                 self._audit(conn, "POLICY_TRANSITION", {
-                    "previous_policy_hash": self.policy.policy_hash,
+                    "previous_policy_hash": previous_policy.policy_hash,
                     "new_policy_hash": new_policy.policy_hash,
                     "effective_at": effective_at,
                     "certificate_hash": certificate.certificate_hash,

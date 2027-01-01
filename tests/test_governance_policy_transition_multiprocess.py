@@ -9,6 +9,7 @@ from hexahive.governance import (
     GOVERNANCE_EVENT_GENESIS_HASH,
     GovernanceApproval,
     GovernanceAuthority,
+    GovernanceCertificate,
     GovernanceEvent,
     GovernanceEventLog,
     GovernancePolicy,
@@ -46,7 +47,7 @@ def _apply_policy_transition_worker(
             for _ in range(8):
                 try:
                     authority.verify_historical_certificate(
-                        event.certificate,
+                        GovernanceCertificate.from_dict(event.certificate),
                         action="GOVERNANCE_POLICY_TRANSITION",
                         payload=event.payload,
                         now=event.created_at,
