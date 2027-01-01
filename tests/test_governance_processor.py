@@ -1,6 +1,8 @@
 import sqlite3
 import time
 
+import pytest
+
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from hexahive.governance import (
@@ -252,3 +254,33 @@ def test_processor_retries_sqlite_busy_failure_but_then_applies(tmp_path):
     assert second["status"] == "APPLIED"
     assert second["attempts"] == 2
     assert calls == [event.event_hash, event.event_hash]
+
+
+
+@pytest.mark.parametrize(
+    "error_code",
+    [
+        sqlite3.SQLITE_BUSY_SNAPSHOT,
+        sqlite3.SQLITE_LOCKED_SHAREDCACHE,
+    ],
+)
+def test_processor_classifies_extended_sqlite_lock_codes_as_retryable(error_code):
+    error = sqlite3.OperationalError("extended SQLite lock failure")
+    error.sqlite_errorcode = error_code
+    assert GovernanceEventProcessor._failure_status(error) == "FAILED_RETRYABLE"
+
+
+@pytest.mark.parametrize(
+    "error_code",
+    [
+        sqlite3.SQLITE_IOERR_FSYNC,
+        sqlite3.SQLITE_FULL,
+        sqlite3.SQLITE_CORRUPT,
+    ],
+)
+def test_processor_keeps_non_lock_sqlite_storage_errors_permanent(error_code):
+    # These broad storage-failure classes are not blindly retried: the current
+    # policy leaves them for operator diagnosis rather than risking a retry loop.
+    error = sqlite3.OperationalError("SQLite storage failure")
+    error.sqlite_errorcode = error_code
+    assert GovernanceEventProcessor._failure_status(error) == "FAILED_PERMANENT"
