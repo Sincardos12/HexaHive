@@ -1,0 +1,217 @@
+import sqlite3
+import time
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from hexahive.governance import (
+    GOVERNANCE_EVENT_GENESIS_HASH,
+    GovernanceApproval,
+    GovernanceAuthority,
+    GovernanceEvent,
+    GovernanceEventLog,
+    GovernancePolicy,
+    GovernanceProposal,
+    GovernanceError,
+)
+from hexahive.governance_processor import GovernanceEventProcessor
+from hexahive.validation import ValidatorRegistry
+
+
+def setup_processor(tmp_path, handlers=None):
+    registry = ValidatorRegistry(str(tmp_path / "validators.db"))
+    genesis = Ed25519PrivateKey.generate()
+    genesis_id = registry.register("genesis", genesis.public_key(), roles={"validator"}, effective_at=0)
+    approvers = []
+    for index, role in enumerate(("guardian", "coordinator", "assessor")):
+        private = Ed25519PrivateKey.generate()
+        registry.register(f"approver-{index}", private.public_key(), roles={"validator", role}, effective_at=0)
+        approvers.append((private, role))
+    policy = GovernancePolicy.create(
+        network_id="processor-testnet", epoch=1, genesis_key_id=genesis_id,
+        approver_key_ids=[registry.key_id(key.public_key()) for key, _ in approvers],
+        threshold=3, required_roles=["guardian", "coordinator", "assessor"],
+    )
+    authority = GovernanceAuthority(
+        str(tmp_path / "governance.db"), policy, registry,
+        genesis_signature=GovernanceAuthority.sign_genesis_policy(policy, genesis),
+    )
+    payload = {"membership_revision": "rev-1", "decision": "APPROVE"}
+    now = int(time.time() * 1000)
+    proposal = GovernanceProposal.create(
+        policy=authority.policy, action="TEST_EVENT", payload=payload,
+        proposer_key_id=genesis_id, private_key=genesis,
+        proposal_id="processor-event", created_at=now, expires_at=now + 120000,
+    )
+    authority.submit_proposal(proposal)
+    for private, role in approvers:
+        authority.approve(
+            GovernanceApproval.create(
+                proposal=proposal, approver_role=role, private_key=private, signed_at=now + 1,
+            ), now=now + 2,
+        )
+    certificate = authority.certificate(proposal.proposal_id, now=now + 3)
+    event = GovernanceEvent.create(
+        network_id=authority.policy.network_id, sequence=1,
+        previous_hash=GOVERNANCE_EVENT_GENESIS_HASH, action="TEST_EVENT",
+        payload=payload, policy_hash=authority.policy.policy_hash,
+        certificate=certificate, created_at=certificate.issued_at + 1,
+    )
+    event_log = GovernanceEventLog(str(tmp_path / "events.db"))
+    processor = GovernanceEventProcessor(
+        str(tmp_path / "inbox.db"), event_log, authority, handlers,
+    )
+    return processor, event, event_log, authority
+
+
+def test_processor_ingest_and_dispatch_are_idempotent(tmp_path):
+    seen = []
+    processor, event, _, _ = setup_processor(tmp_path, {"TEST_EVENT": lambda item: seen.append(item.event_hash)})
+    event_id = processor.ingest(event)
+    assert processor.ingest(event) == event_id
+    result = processor.process_next(event.network_id)
+    assert result["status"] == "APPLIED"
+    assert result["attempts"] == 1
+    assert seen == [event.event_hash]
+    assert processor.process_next(event.network_id) is None
+
+
+def test_processor_restarts_and_recovers_interrupted_dispatch(tmp_path):
+    seen = []
+    processor, event, event_log, authority = setup_processor(
+        tmp_path, {"TEST_EVENT": lambda item: seen.append(item.event_hash)}
+    )
+    event_id = processor.ingest(event)
+    with sqlite3.connect(processor.db_path) as conn:
+        conn.execute(
+            "UPDATE governance_event_inbox SET status='APPLYING' WHERE event_id=?", (event_id,)
+        )
+    restarted = GovernanceEventProcessor(
+        processor.db_path, event_log, authority,
+        {"TEST_EVENT": lambda item: seen.append(item.event_hash)},
+    )
+    assert restarted.status(event.network_id, 1)["status"] == "FAILED_RETRYABLE"
+    assert restarted.process_next(event.network_id)["status"] == "APPLIED"
+    assert seen == [event.event_hash]
+
+
+def test_processor_reconciles_event_log_after_interrupted_inbox_insert(tmp_path):
+    processor, event, event_log, authority = setup_processor(tmp_path)
+    event_log.append(event, authority)
+    assert processor.status(event.network_id, 1) is None
+    assert processor.sync_from_log(event.network_id) == 1
+    assert processor.sync_from_log(event.network_id) == 0
+    assert processor.status(event.network_id, 1)["status"] == "RECEIVED"
+
+
+def test_processor_rejects_conflicting_inbox_sequence(tmp_path):
+    processor, event, _, _ = setup_processor(tmp_path)
+    processor.ingest(event)
+    row = processor.status(event.network_id, 1)
+    with sqlite3.connect(processor.db_path) as conn:
+        conn.execute(
+            "UPDATE governance_event_inbox SET event_json=? WHERE event_id=?",
+            ('{"different":true}', row["event_id"]),
+        )
+    try:
+        processor.ingest(event)
+    except GovernanceError as exc:
+        assert "conflicting event already occupies" in str(exc)
+    else:
+        raise AssertionError("conflicting inbox event was accepted")
+
+
+def test_processor_marks_missing_handler_permanent(tmp_path):
+    processor, event, _, _ = setup_processor(tmp_path)
+    processor.ingest(event)
+    result = processor.process_next(event.network_id)
+    assert result["status"] == "FAILED_PERMANENT"
+    assert "no handler registered" in result["last_error"]
+
+
+def test_processor_retries_handler_failure(tmp_path):
+    calls = []
+    def flaky(event):
+        calls.append(event.event_hash)
+        if len(calls) == 1:
+            raise RuntimeError("temporary")
+    processor, event, _, _ = setup_processor(tmp_path, {"TEST_EVENT": flaky})
+    processor.ingest(event)
+    assert processor.process_next(event.network_id)["status"] == "FAILED_RETRYABLE"
+    assert processor.process_next(event.network_id)["status"] == "APPLIED"
+    assert len(calls) == 2
+
+
+def test_processor_recovers_crash_after_idempotent_handler_side_effect(tmp_path, monkeypatch):
+    handler_invocations = []
+    effect_db = str(tmp_path / "external-effects.db")
+
+    def idempotent_handler(event):
+        handler_invocations.append(event.event_hash)
+        with sqlite3.connect(effect_db) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS applied_events (
+                    event_hash TEXT PRIMARY KEY
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS external_effects (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_hash TEXT NOT NULL
+                )
+            """)
+            inserted = conn.execute(
+                "INSERT OR IGNORE INTO applied_events(event_hash) VALUES(?)",
+                (event.event_hash,),
+            )
+            if inserted.rowcount == 1:
+                conn.execute(
+                    "INSERT INTO external_effects(event_hash) VALUES(?)",
+                    (event.event_hash,),
+                )
+
+    processor, event, event_log, authority = setup_processor(
+        tmp_path, {"TEST_EVENT": idempotent_handler}
+    )
+    processor.ingest(event)
+
+    def crash_before_applied(*_args, **_kwargs):
+        raise SystemExit("simulated process termination before APPLIED persistence")
+
+    # The handler's separate durable effect commits, then the process dies
+    # before GovernanceEventProcessor can persist APPLIED.
+    monkeypatch.setattr(processor, "_finish", crash_before_applied)
+    try:
+        processor.process_next(event.network_id)
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("simulated process termination did not occur")
+
+    interrupted = processor.status(event.network_id, 1)
+    assert interrupted["status"] == "APPLYING"
+    assert interrupted["attempts"] == 1
+    assert handler_invocations == [event.event_hash]
+
+    # Restart recovers APPLYING as retryable. The handler is invoked again,
+    # while its durable idempotency key prevents a duplicate external effect.
+    restarted = GovernanceEventProcessor(
+        processor.db_path, event_log, authority,
+        {"TEST_EVENT": idempotent_handler},
+    )
+    assert restarted.status(event.network_id, 1)["status"] == "FAILED_RETRYABLE"
+    result = restarted.process_next(event.network_id)
+    assert result["status"] == "APPLIED"
+    assert result["attempts"] == 2
+    assert handler_invocations == [event.event_hash, event.event_hash]
+
+    with sqlite3.connect(effect_db) as conn:
+        applied_count = conn.execute(
+            "SELECT COUNT(*) FROM applied_events WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+        effect_count = conn.execute(
+            "SELECT COUNT(*) FROM external_effects WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+    assert applied_count == 1
+    assert effect_count == 1

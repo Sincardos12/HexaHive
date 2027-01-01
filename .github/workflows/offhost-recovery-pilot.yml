@@ -1,0 +1,163 @@
+name: Independent-runner S3 recovery probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_external_storage:
+        description: Confirm that the configured HTTPS S3 endpoint is external to GitHub-hosted runners and the target bucket is disposable/test-only
+        required: true
+        type: choice
+        options:
+          - "no"
+          - "yes"
+        default: "no"
+
+permissions:
+  contents: read
+
+jobs:
+  publish-backup:
+    if: inputs.confirm_external_storage == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      HEXAHIVE_S3_ENDPOINT: ${{ vars.HEXAHIVE_S3_ENDPOINT }}
+      HEXAHIVE_S3_BUCKET: ${{ vars.HEXAHIVE_S3_BUCKET }}
+      HEXAHIVE_S3_REGION: ${{ vars.HEXAHIVE_S3_REGION }}
+      HEXAHIVE_S3_PREFIX: hexahive-offhost/${{ github.run_id }}/${{ github.run_attempt }}
+      HEXAHIVE_S3_ACCESS_KEY: ${{ secrets.HEXAHIVE_S3_ACCESS_KEY }}
+      HEXAHIVE_S3_SECRET_KEY: ${{ secrets.HEXAHIVE_S3_SECRET_KEY }}
+      HEXAHIVE_S3_SESSION_TOKEN: ${{ secrets.HEXAHIVE_S3_SESSION_TOKEN }}
+      HEXAHIVE_S3_SSE: ${{ vars.HEXAHIVE_S3_SSE }}
+      HEXAHIVE_S3_KMS_KEY_ID: ${{ vars.HEXAHIVE_S3_KMS_KEY_ID }}
+      HEXAHIVE_ETCD_ROOT_PASSWORD: ${{ secrets.HEXAHIVE_ETCD_ROOT_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Validate external S3 configuration without printing secrets
+        run: |
+          python - <<'PY'
+          import os
+          from urllib.parse import urlsplit
+          endpoint = urlsplit(os.environ.get("HEXAHIVE_S3_ENDPOINT", ""))
+          required = ("HEXAHIVE_S3_BUCKET", "HEXAHIVE_S3_ACCESS_KEY", "HEXAHIVE_S3_SECRET_KEY", "HEXAHIVE_ETCD_ROOT_PASSWORD")
+          if endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password:
+              raise SystemExit("HEXAHIVE_S3_ENDPOINT must be an HTTPS URL without embedded credentials")
+          missing = [name for name in required if not os.environ.get(name)]
+          if missing:
+              raise SystemExit("Missing required external S3 or CI test configuration: " + ", ".join(missing))
+          if len(os.environ["HEXAHIVE_ETCD_ROOT_PASSWORD"]) < 16:
+              raise SystemExit("HEXAHIVE_ETCD_ROOT_PASSWORD must be at least 16 characters")
+          PY
+      - name: Install Nginx mTLS gateway for source etcd
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nginx
+      - name: Install HexaHive test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Install checksum-verified etcd 3.7.5 binaries
+        run: |
+          version=3.7.5
+          archive="etcd-v${version}-linux-amd64.tar.gz"
+          release="https://github.com/etcd-io/etcd/releases/download/v${version}"
+          curl -fsSL "${release}/${archive}" -o "$RUNNER_TEMP/${archive}"
+          curl -fsSL "${release}/SHA256SUMS" -o "$RUNNER_TEMP/SHA256SUMS"
+          (cd "$RUNNER_TEMP" && grep "  ${archive}$" SHA256SUMS | sha256sum --check --status)
+          mkdir -p "$RUNNER_TEMP/etcd-bin"
+          tar -xzf "$RUNNER_TEMP/${archive}" -C "$RUNNER_TEMP/etcd-bin" --strip-components=1 \
+            "etcd-v${version}-linux-amd64/etcd" \
+            "etcd-v${version}-linux-amd64/etcdctl" \
+            "etcd-v${version}-linux-amd64/etcdutl"
+          echo "ETCD_BINARY=$RUNNER_TEMP/etcd-bin/etcd" >> "$GITHUB_ENV"
+          echo "ETCDCTL=$RUNNER_TEMP/etcd-bin/etcdctl" >> "$GITHUB_ENV"
+          echo "ETCDUTL=$RUNNER_TEMP/etcd-bin/etcdutl" >> "$GITHUB_ENV"
+      - name: Publish authenticated etcd 3.7.5 snapshot to external S3
+        run: |
+          python -m hexahive.offhost_etcd_probe publish \
+            --metadata "$RUNNER_TEMP/recovery-metadata.json" \
+            --work-dir "$RUNNER_TEMP/hexahive-backup"
+      - name: Upload non-secret recovery metadata and backup audit
+        uses: actions/upload-artifact@v4
+        with:
+          name: hexahive-recovery-metadata-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/recovery-metadata.json
+            ${{ runner.temp }}/hexahive-backup/backup-audit.jsonl
+          if-no-files-found: error
+          retention-days: 1
+
+  restore-on-independent-runner:
+    if: inputs.confirm_external_storage == 'yes'
+    needs: publish-backup
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      HEXAHIVE_S3_ENDPOINT: ${{ vars.HEXAHIVE_S3_ENDPOINT }}
+      HEXAHIVE_S3_BUCKET: ${{ vars.HEXAHIVE_S3_BUCKET }}
+      HEXAHIVE_S3_REGION: ${{ vars.HEXAHIVE_S3_REGION }}
+      HEXAHIVE_S3_PREFIX: hexahive-offhost/${{ github.run_id }}/${{ github.run_attempt }}
+      HEXAHIVE_S3_ACCESS_KEY: ${{ secrets.HEXAHIVE_S3_ACCESS_KEY }}
+      HEXAHIVE_S3_SECRET_KEY: ${{ secrets.HEXAHIVE_S3_SECRET_KEY }}
+      HEXAHIVE_S3_SESSION_TOKEN: ${{ secrets.HEXAHIVE_S3_SESSION_TOKEN }}
+      HEXAHIVE_S3_SSE: ${{ vars.HEXAHIVE_S3_SSE }}
+      HEXAHIVE_S3_KMS_KEY_ID: ${{ vars.HEXAHIVE_S3_KMS_KEY_ID }}
+      HEXAHIVE_ETCD_ROOT_PASSWORD: ${{ secrets.HEXAHIVE_ETCD_ROOT_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Download metadata artifact from backup runner
+        uses: actions/download-artifact@v4
+        with:
+          name: hexahive-recovery-metadata-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/recovery-input
+      - name: Install HexaHive test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Install checksum-verified etcd 3.7.5 binaries
+        run: |
+          version=3.7.5
+          archive="etcd-v${version}-linux-amd64.tar.gz"
+          release="https://github.com/etcd-io/etcd/releases/download/v${version}"
+          curl -fsSL "${release}/${archive}" -o "$RUNNER_TEMP/${archive}"
+          curl -fsSL "${release}/SHA256SUMS" -o "$RUNNER_TEMP/SHA256SUMS"
+          (cd "$RUNNER_TEMP" && grep "  ${archive}$" SHA256SUMS | sha256sum --check --status)
+          mkdir -p "$RUNNER_TEMP/etcd-bin"
+          tar -xzf "$RUNNER_TEMP/${archive}" -C "$RUNNER_TEMP/etcd-bin" --strip-components=1 \
+            "etcd-v${version}-linux-amd64/etcd" \
+            "etcd-v${version}-linux-amd64/etcdctl" \
+            "etcd-v${version}-linux-amd64/etcdutl"
+          echo "ETCD_BINARY=$RUNNER_TEMP/etcd-bin/etcd" >> "$GITHUB_ENV"
+          echo "ETCDCTL=$RUNNER_TEMP/etcd-bin/etcdctl" >> "$GITHUB_ENV"
+          echo "ETCDUTL=$RUNNER_TEMP/etcd-bin/etcdutl" >> "$GITHUB_ENV"
+      - name: Restore only from external S3 and verify exact marker bytes
+        run: |
+          python -m hexahive.offhost_etcd_probe restore \
+            --metadata "$RUNNER_TEMP/recovery-input/recovery-metadata.json" \
+            --work-dir "$RUNNER_TEMP/hexahive-restore" | tee "$RUNNER_TEMP/recovery-result.json"
+          {
+            echo "### HexaHive independent-runner S3 recovery"
+            echo
+            echo 'The restore job ran on a separate GitHub-hosted runner.'
+            echo
+            echo 'Result (no credentials or snapshot bytes):'
+            echo '\`\`\`json'
+            cat "$RUNNER_TEMP/recovery-result.json"
+            echo '\`\`\`'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload restore audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hexahive-recovery-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/hexahive-restore/restore-audit.jsonl
+            ${{ runner.temp }}/hexahive-restore/remote-restore-audit.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
