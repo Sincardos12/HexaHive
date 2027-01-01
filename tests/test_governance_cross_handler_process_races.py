@@ -535,7 +535,7 @@ def _crash_during_receipt_replay_worker(
     registry.require_governance(authority)
     processor = GovernanceEventProcessor(
         inbox_path, GovernanceEventLog(event_log_path), authority,
-        build_governance_handlers(registry, authority), claim_lease_ms=300,
+        build_governance_handlers(registry, authority),
     )
     handler = processor.handlers[event.action]
 
@@ -632,7 +632,7 @@ def test_cross_handler_conflict_and_crash_after_commit_replay_once(tmp_path):
         revoke_inbox, GovernanceEventLog(revoke_event_log), reopened_authority,
         build_governance_handlers(reopened_registry, reopened_authority),
     )
-    time.sleep(0.4)  # allow the crashed worker's short lease to expire
+    time.sleep(0.4)  # let the crashed worker's short lease expire
     before_retry = restarted_processor.status(revoke_event.network_id, 1)
     assert before_retry is not None
     assert before_retry["status"] == "APPLYING"
@@ -664,7 +664,7 @@ def test_cross_handler_conflict_and_crash_after_commit_replay_once(tmp_path):
         revoke_inbox, GovernanceEventLog(revoke_event_log), final_authority,
         build_governance_handlers(final_registry_projection, final_authority),
     )
-    time.sleep(0.4)  # allow the replay worker's short lease to expire
+    time.sleep(0.4)  # let the replay worker's short lease expire
     after_replay_crash = final_processor.status(revoke_event.network_id, 1)
     assert after_replay_crash is not None
     assert after_replay_crash["status"] == "APPLYING"
