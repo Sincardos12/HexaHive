@@ -151,12 +151,12 @@ def test_two_independent_processors_reject_conflicting_validator_revocations(tmp
         assert process.exitcode == 0
 
     applied = [item for item in results if item["status"] == "APPLIED"]
-    rejected = [item for item in results if item["status"] == "FAILED_RETRYABLE"]
+    rejected = [item for item in results if item["status"] == "FAILED_PERMANENT"]
     assert len(applied) == 1
     assert len(rejected) == 1
-    assert rejected[0]["retry_status"] == "FAILED_RETRYABLE"
-    assert rejected[0]["retry_attempts"] == 2
-    assert "no longer active in the durable registry" in rejected[0]["retry_error"]
+    assert rejected[0]["retry_status"] is None
+    assert rejected[0]["retry_attempts"] is None
+    assert "no longer active in the durable registry" in rejected[0]["last_error"]
 
     durable_registry = ValidatorRegistry(registry_path)
     identity = durable_registry.resolve(target_key_id)
