@@ -635,22 +635,7 @@ class GovernanceAuthority:
             """, (event_hash,)).fetchone()
 
     def _reload_policy_from_db(self) -> None:
-        """Refresh the active policy projection after another process commits a transition."""
-        with sqlite3.connect(self.database_path) as conn:
-            binding = conn.execute(
-                "SELECT policy_hash,policy_json FROM governance_policy_binding WHERE singleton=1"
-            ).fetchone()
-            history = conn.execute("""
-                SELECT policy_hash,policy_json,genesis_signature
-                FROM governance_policy_history ORDER BY rowid DESC LIMIT 1
-            """).fetchone()
-        if binding is None or history is None or binding[0] != history[0] or binding[1] != history[1]:
-            raise GovernanceError("governance policy binding and history are inconsistent")
-        policy = self._policy_from_snapshot(json.loads(binding[1]))
-        if policy.policy_hash != binding[0]:
-            raise GovernanceError("stored active governance policy hash is invalid")
-        self.policy = policy
-        self._genesis_signature = history[2]
+        """Refresh the active policy from one consistent SQLite read snapshot."""
         self._verified_policy_history()
 
     def apply_policy_transition_event(self, event: GovernanceEvent) -> dict[str, Any]:
@@ -752,6 +737,18 @@ class GovernanceAuthority:
         if new_policy.epoch != self.policy.epoch + 1:
             raise GovernanceError("governance policy transition must advance exactly one epoch")
         verified_history = self._verified_policy_history()
+        if governance_event_hash is not None:
+            # Another processor may have committed this same event after the
+            # first receipt lookup but before the history snapshot was read.
+            existing = self._policy_event_application(governance_event_hash)
+            if existing is not None:
+                if (
+                    existing["action"] != "GOVERNANCE_POLICY_TRANSITION"
+                    or existing["payload_hash"] != payload_hash
+                ):
+                    raise GovernanceError("governance event hash conflicts with a different policy transition")
+                self._reload_policy_from_db()
+                return json.loads(existing["result_json"])
         if effective_at < verified_history[-1]["effective_at"]:
             raise GovernanceError("governance policy transition cannot precede the current policy effective time")
         genesis_identity = self.registry.resolve(
@@ -1191,8 +1188,16 @@ class GovernanceAuthority:
         return policy
 
     def _verified_policy_history(self) -> list[dict[str, Any]]:
+        # Read the active binding and complete append-only history from one
+        # SQLite snapshot. Separate autocommit SELECTs can straddle another
+        # process's atomic transition and compare an old policy projection
+        # with a newly committed history (or vice versa).
         with sqlite3.connect(self.database_path) as conn:
             conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN")
+            binding = conn.execute(
+                "SELECT policy_hash,policy_json FROM governance_policy_binding WHERE singleton=1"
+            ).fetchone()
             rows = conn.execute("""
                 SELECT policy_hash,policy_json,genesis_key_id,genesis_signature,
                        previous_policy_hash,transition_certificate_json,effective_at
@@ -1200,6 +1205,8 @@ class GovernanceAuthority:
             """).fetchall()
         if not rows:
             raise GovernanceError("governance policy history is empty")
+        if binding is None:
+            raise GovernanceError("governance policy binding is missing")
         verified: list[dict[str, Any]] = []
         for index, row in enumerate(rows):
             try:
@@ -1270,8 +1277,18 @@ class GovernanceAuthority:
                 "policy": policy, "effective_at": effective_at,
                 "previous_policy_hash": row["previous_policy_hash"],
             })
-        if verified[-1]["policy"].policy_hash != self.policy.policy_hash:
-            raise GovernanceError("governance policy history does not terminate at the active policy")
+        latest = verified[-1]["policy"]
+        if (
+            rows[-1]["policy_hash"] != binding["policy_hash"]
+            or rows[-1]["policy_json"] != binding["policy_json"]
+            or latest.policy_hash != binding["policy_hash"]
+        ):
+            raise GovernanceError("governance policy binding and history are inconsistent")
+        # The durable binding/history snapshot is authoritative. Refresh this
+        # process-local projection so historical certificate checks cannot
+        # race against a concurrent policy transition.
+        self.policy = latest
+        self._genesis_signature = rows[-1]["genesis_signature"]
         return verified
 
     def verify_historical_certificate(
