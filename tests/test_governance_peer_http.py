@@ -70,9 +70,6 @@ def test_live_mutual_tls_http_sync_between_two_peer_process_threads(tmp_path):
     registry, authority, genesis, genesis_id, approvers, peer_a, peer_b = make_peer_environment(tmp_path)
     event = make_certified_event(authority, genesis, genesis_id, approvers)
     peer_a.event_log.append(event, authority)
-    applied_events = []
-    peer_b.processor.handlers[event.action] = lambda received: applied_events.append(received.event_hash)
-
     ca_key, ca_name, ca_path = make_ca(tmp_path)
     cert_a, key_a = make_peer_cert(
         tmp_path, ca_key, ca_name, registry, peer_a.private_key, peer_a.peer_key_id, "peer-a",
@@ -227,6 +224,8 @@ def test_live_retry_after_processed_request_response_is_lost(tmp_path, monkeypat
     registry, authority, genesis, genesis_id, approvers, peer_a, peer_b = make_peer_environment(tmp_path)
     event = make_certified_event(authority, genesis, genesis_id, approvers)
     peer_a.event_log.append(event, authority)
+    applied_events = []
+    peer_b.processor.handlers[event.action] = lambda received: applied_events.append(received.event_hash)
 
     ca_key, ca_name, ca_path = make_ca(tmp_path)
     cert_a, key_a = make_peer_cert(
