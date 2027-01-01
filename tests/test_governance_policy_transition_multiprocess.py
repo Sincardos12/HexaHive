@@ -1,5 +1,6 @@
 import multiprocessing
 import sqlite3
+import threading
 import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -8,6 +9,7 @@ from hexahive.governance import (
     GOVERNANCE_EVENT_GENESIS_HASH,
     GovernanceApproval,
     GovernanceAuthority,
+    GovernanceCertificate,
     GovernanceEvent,
     GovernanceEventLog,
     GovernancePolicy,
@@ -34,14 +36,45 @@ def _apply_policy_transition_worker(
             build_governance_handlers(registry, authority),
         )
         processor.ingest(event)
+
+        verification_errors = []
+        verification_count = []
+
+        def verify_during_transition():
+            if not start_event.wait(timeout=15):
+                verification_errors.append("certificate verification start barrier timed out")
+                return
+            for _ in range(8):
+                try:
+                    authority.verify_historical_certificate(
+                        GovernanceCertificate.from_dict(event.certificate),
+                        action="GOVERNANCE_POLICY_TRANSITION",
+                        payload=event.payload,
+                        now=event.created_at,
+                    )
+                    verification_count.append(1)
+                except Exception as exc:
+                    verification_errors.append(f"{type(exc).__name__}: {exc}")
+
+        verifier = threading.Thread(target=verify_during_transition)
+        verifier.start()
         ready_queue.put("ready")
         if not start_event.wait(timeout=15):
             raise RuntimeError("policy-transition start barrier timed out")
         result = processor.process_next(event.network_id)
+        verifier.join(timeout=20)
+        if verifier.is_alive():
+            raise RuntimeError("concurrent certificate verifier did not finish")
+        # Refresh after both racing paths complete and expose the process-local
+        # active projection for the assertion in the parent process.
+        verified_history = authority._verified_policy_history()
         result_queue.put({
             "status": result["status"] if result else None,
             "attempts": result["attempts"] if result else None,
             "last_error": result["last_error"] if result else None,
+            "certificate_verifications": len(verification_count),
+            "verification_errors": verification_errors,
+            "active_epoch": verified_history[-1]["policy"].epoch,
         })
     except Exception as exc:
         result_queue.put({"error": f"{type(exc).__name__}: {exc}"})
@@ -132,12 +165,12 @@ def test_two_independent_processors_apply_same_policy_transition_once(tmp_path):
                 ready_queue, start_event, result_queue,
             ),
         )
-        for index in range(2)
+        for index in range(4)
     ]
     for process in processes:
         process.start()
 
-    assert [ready_queue.get(timeout=20) for _ in processes] == ["ready", "ready"]
+    assert [ready_queue.get(timeout=20) for _ in processes] == ["ready"] * len(processes)
     start_event.set()
     results = [result_queue.get(timeout=20) for _ in processes]
     for process in processes:
@@ -148,8 +181,12 @@ def test_two_independent_processors_apply_same_policy_transition_once(tmp_path):
         assert process.exitcode == 0
 
     assert results == [
-        {"status": "APPLIED", "attempts": 1, "last_error": None},
-        {"status": "APPLIED", "attempts": 1, "last_error": None},
+        {
+            "status": "APPLIED", "attempts": 1, "last_error": None,
+            "certificate_verifications": 8, "verification_errors": [],
+            "active_epoch": 2,
+        }
+        for _ in processes
     ]
 
     reopened_registry = ValidatorRegistry(registry_path)
