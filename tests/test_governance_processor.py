@@ -262,6 +262,8 @@ def test_processor_retries_sqlite_busy_failure_but_then_applies(tmp_path):
     [
         sqlite3.SQLITE_BUSY_SNAPSHOT,
         sqlite3.SQLITE_LOCKED_SHAREDCACHE,
+        pytest.param(773, id="busy-timeout"),
+        pytest.param(518, id="locked-vtab"),
     ],
 )
 def test_processor_classifies_extended_sqlite_lock_codes_as_retryable(error_code):
@@ -274,6 +276,9 @@ def test_processor_classifies_extended_sqlite_lock_codes_as_retryable(error_code
     "error_code",
     [
         sqlite3.SQLITE_IOERR_FSYNC,
+        sqlite3.SQLITE_IOERR_WRITE,
+        sqlite3.SQLITE_IOERR_READ,
+        sqlite3.SQLITE_IOERR_LOCK,
         sqlite3.SQLITE_FULL,
         sqlite3.SQLITE_CORRUPT,
     ],
