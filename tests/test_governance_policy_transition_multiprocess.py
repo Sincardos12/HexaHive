@@ -169,7 +169,7 @@ def test_two_independent_processors_apply_same_policy_transition_once(tmp_path):
     for process in processes:
         process.start()
 
-    assert [ready_queue.get(timeout=20) for _ in processes] == ["ready", "ready"]
+    assert [ready_queue.get(timeout=20) for _ in processes] == ["ready"] * len(processes)
     start_event.set()
     results = [result_queue.get(timeout=20) for _ in processes]
     for process in processes:
