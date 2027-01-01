@@ -87,5 +87,5 @@ def test_role_change_before_rotation_remains_valid_when_committed_after_rotation
     assert reopened.resolve(key_id, at_time=250).roles == frozenset({"validator", "guardian"})
     assert reopened.resolve(key_id, at_time=350).active is False
     assert [item["event_type"] for item in reopened.history(key_id)] == [
-        "REGISTER", "REVOKE", "ROLE_CHANGE",
+        "REGISTER", "ROLE_CHANGE", "REVOKE",
     ]
