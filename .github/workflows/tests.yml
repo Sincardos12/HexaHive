@@ -116,6 +116,11 @@ jobs:
             tests/test_governance_rotate_multiprocess.py \
             tests/test_governance_registration_multiprocess_crash_recovery.py \
             tests/test_governance_sqlite_lock_recovery.py \
+            tests/test_governance_sqlite_timeout_retry.py \
+            tests/test_governance_role_change_multiprocess_crash_recovery.py \
+            tests/test_governance_policy_transition_multiprocess_crash_recovery.py \
+            tests/test_governance_round_policy_multiprocess_crash_recovery.py \
+            tests/test_governance_membership_change_multiprocess_crash_recovery.py \
             2>&1 | tee sqlite-concurrency-resilience.log
       - name: Publish SQLite concurrency summary
         if: always()
