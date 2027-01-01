@@ -28,6 +28,7 @@ def _apply_registration_worker(
             governance_path, policy, registry,
             genesis_signature=genesis_signature,
         )
+        registry.require_governance(authority)
         processor = GovernanceEventProcessor(
             inbox_path, GovernanceEventLog(event_log_path), authority,
             build_governance_handlers(registry, authority),
