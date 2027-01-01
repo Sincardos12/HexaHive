@@ -215,3 +215,40 @@ def test_processor_recovers_crash_after_idempotent_handler_side_effect(tmp_path,
         ).fetchone()[0]
     assert applied_count == 1
     assert effect_count == 1
+
+
+def test_processor_marks_governance_domain_conflict_permanent(tmp_path):
+    calls = []
+
+    def conflict(event):
+        calls.append(event.event_hash)
+        raise GovernanceError("durable lifecycle conflict")
+
+    processor, event, _, _ = setup_processor(tmp_path, {"TEST_EVENT": conflict})
+    processor.ingest(event)
+    result = processor.process_next(event.network_id)
+    assert result["status"] == "FAILED_PERMANENT"
+    assert result["attempts"] == 1
+    assert "durable lifecycle conflict" in result["last_error"]
+    assert processor.process_next(event.network_id) is None
+    assert calls == [event.event_hash]
+
+
+def test_processor_retries_sqlite_busy_failure_but_then_applies(tmp_path):
+    calls = []
+
+    def busy_once(event):
+        calls.append(event.event_hash)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+
+    processor, event, _, _ = setup_processor(tmp_path, {"TEST_EVENT": busy_once})
+    processor.ingest(event)
+    first = processor.process_next(event.network_id)
+    assert first["status"] == "FAILED_RETRYABLE"
+    assert "database is locked" in first["last_error"]
+
+    second = processor.process_next(event.network_id)
+    assert second["status"] == "APPLIED"
+    assert second["attempts"] == 2
+    assert calls == [event.event_hash, event.event_hash]

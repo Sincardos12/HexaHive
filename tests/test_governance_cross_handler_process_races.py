@@ -197,7 +197,7 @@ def test_concurrent_revoke_and_rotate_serialize_one_atomic_lifecycle_winner(tmp_
 
     results = _run_cross_handler_race(tmp_path, context, events)
     applied = [item for item in results if item["status"] == "APPLIED"]
-    rejected = [item for item in results if item["status"] == "FAILED_RETRYABLE"]
+    rejected = [item for item in results if item["status"] == "FAILED_PERMANENT"]
     assert len(applied) == 1
     assert len(rejected) == 1
     assert rejected[0]["attempts"] == 1
@@ -276,7 +276,7 @@ def test_concurrent_role_change_and_revoke_follow_effective_time_order(
 
     results = _run_cross_handler_race(tmp_path, context, events)
     applied = [item for item in results if item["status"] == "APPLIED"]
-    rejected = [item for item in results if item["status"] == "FAILED_RETRYABLE"]
+    rejected = [item for item in results if item["status"] == "FAILED_PERMANENT"]
     assert len(applied) == expected_applied
     assert len(rejected) == 2 - expected_applied
 
@@ -365,7 +365,7 @@ def test_concurrent_role_change_and_rotation_follow_effective_time_order(
 
     results = _run_cross_handler_race(tmp_path, context, events)
     applied = [item for item in results if item["status"] == "APPLIED"]
-    rejected = [item for item in results if item["status"] == "FAILED_RETRYABLE"]
+    rejected = [item for item in results if item["status"] == "FAILED_PERMANENT"]
     assert len(applied) == expected_applied
     assert len(rejected) == 2 - expected_applied
 
@@ -451,7 +451,7 @@ def test_concurrent_registration_and_rotation_cannot_claim_same_identity_version
 
     results = _run_cross_handler_race(tmp_path, context, events)
     applied = [item for item in results if item["status"] == "APPLIED"]
-    rejected = [item for item in results if item["status"] == "FAILED_RETRYABLE"]
+    rejected = [item for item in results if item["status"] == "FAILED_PERMANENT"]
     assert len(applied) == 1, f"expected one applied event, results={results!r}"
     assert len(rejected) == 1, f"expected one rejected event, results={results!r}"
 
@@ -575,7 +575,7 @@ def test_cross_handler_conflict_and_crash_after_commit_replay_once(tmp_path):
     rotation_process.join(timeout=30)
     assert not rotation_process.is_alive()
     assert rotation_process.exitcode == 0
-    assert rotation_result["status"] == "FAILED_RETRYABLE"
+    assert rotation_result["status"] == "FAILED_PERMANENT"
 
     # Restart the crashed revoke processor. Its APPLYING inbox row is recovered
     # to FAILED_RETRYABLE; the handler sees the durable receipt and replays once.

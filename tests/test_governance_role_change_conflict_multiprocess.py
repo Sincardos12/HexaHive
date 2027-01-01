@@ -171,14 +171,14 @@ def test_conflicting_certified_role_changes_are_serialized_across_processes(tmp_
 
     assert all("error" not in result for result in results)
     applied = [result for result in results if result["first_status"] == "APPLIED"]
-    rejected = [result for result in results if result["first_status"] == "FAILED_RETRYABLE"]
+    rejected = [result for result in results if result["first_status"] == "FAILED_PERMANENT"]
     assert len(applied) == 1
     assert len(rejected) == 1
     assert applied[0]["first_attempts"] == 1
     assert applied[0]["retry_status"] is None
     assert rejected[0]["first_attempts"] == 1
-    assert rejected[0]["retry_status"] == "FAILED_RETRYABLE"
-    assert rejected[0]["retry_attempts"] == 2
+    assert rejected[0]["retry_status"] is None
+    assert rejected[0]["retry_attempts"] is None
     assert rejected[0]["last_error"]
 
     winning_event = next(event for event in events if event.event_hash == applied[0]["event_hash"])
