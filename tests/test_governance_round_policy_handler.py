@@ -178,3 +178,28 @@ def test_round_policy_bind_handler_rejects_tampering_and_event_hash_conflict(tmp
             governance_event_hash=event.event_hash,
             governance_event_time=event.created_at,
         )
+
+def test_round_policy_receipt_is_append_only(tmp_path):
+    registry, authority, policy, certificate, event = setup_round_policy_event(tmp_path)
+    journal_path = str(tmp_path / "votes.db")
+    journal = VoteJournal(
+        journal_path, governance_authority=authority, governance_required=True,
+    )
+    round_policy_bind_handler(journal, authority)(event)
+
+    with sqlite3.connect(journal_path) as conn:
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute(
+                "UPDATE validation_round_policy_event_applications SET result_json='{}' WHERE event_hash=?",
+                (event.event_hash,),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute(
+                "DELETE FROM validation_round_policy_event_applications WHERE event_hash=?",
+                (event.event_hash,),
+            )
+        row = conn.execute(
+            "SELECT action FROM validation_round_policy_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()
+    assert row == ("ROUND_POLICY_BIND",)

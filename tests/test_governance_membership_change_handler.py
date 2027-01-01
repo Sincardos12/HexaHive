@@ -291,3 +291,24 @@ def test_membership_change_rejects_reused_event_hash_with_different_payload(
             governance_event_hash=event.event_hash,
             governance_event_time=event.created_at,
         )
+
+def test_membership_change_receipt_is_append_only(tmp_path):
+    registry, authority, ledger, event = setup_membership_change(tmp_path)
+    membership_change_handler(ledger, authority)(event)
+
+    with sqlite3.connect(ledger.database_path) as conn:
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute(
+                "UPDATE membership_event_applications SET result_json='{}' WHERE event_hash=?",
+                (event.event_hash,),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute(
+                "DELETE FROM membership_event_applications WHERE event_hash=?",
+                (event.event_hash,),
+            )
+        row = conn.execute(
+            "SELECT action FROM membership_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()
+    assert row == ("MEMBERSHIP_CHANGE",)
