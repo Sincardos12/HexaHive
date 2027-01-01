@@ -139,3 +139,79 @@ def test_processor_retries_handler_failure(tmp_path):
     assert processor.process_next(event.network_id)["status"] == "FAILED_RETRYABLE"
     assert processor.process_next(event.network_id)["status"] == "APPLIED"
     assert len(calls) == 2
+
+
+def test_processor_recovers_crash_after_idempotent_handler_side_effect(tmp_path, monkeypatch):
+    handler_invocations = []
+    effect_db = str(tmp_path / "external-effects.db")
+
+    def idempotent_handler(event):
+        handler_invocations.append(event.event_hash)
+        with sqlite3.connect(effect_db) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS applied_events (
+                    event_hash TEXT PRIMARY KEY
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS external_effects (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_hash TEXT NOT NULL
+                )
+            """)
+            inserted = conn.execute(
+                "INSERT OR IGNORE INTO applied_events(event_hash) VALUES(?)",
+                (event.event_hash,),
+            )
+            if inserted.rowcount == 1:
+                conn.execute(
+                    "INSERT INTO external_effects(event_hash) VALUES(?)",
+                    (event.event_hash,),
+                )
+
+    processor, event, event_log, authority = setup_processor(
+        tmp_path, {"TEST_EVENT": idempotent_handler}
+    )
+    processor.ingest(event)
+
+    def crash_before_applied(*_args, **_kwargs):
+        raise SystemExit("simulated process termination before APPLIED persistence")
+
+    # The handler's separate durable effect commits, then the process dies
+    # before GovernanceEventProcessor can persist APPLIED.
+    monkeypatch.setattr(processor, "_finish", crash_before_applied)
+    try:
+        processor.process_next(event.network_id)
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("simulated process termination did not occur")
+
+    interrupted = processor.status(event.network_id, 1)
+    assert interrupted["status"] == "APPLYING"
+    assert interrupted["attempts"] == 1
+    assert handler_invocations == [event.event_hash]
+
+    # Restart recovers APPLYING as retryable. The handler is invoked again,
+    # while its durable idempotency key prevents a duplicate external effect.
+    restarted = GovernanceEventProcessor(
+        processor.db_path, event_log, authority,
+        {"TEST_EVENT": idempotent_handler},
+    )
+    assert restarted.status(event.network_id, 1)["status"] == "FAILED_RETRYABLE"
+    result = restarted.process_next(event.network_id)
+    assert result["status"] == "APPLIED"
+    assert result["attempts"] == 2
+    assert handler_invocations == [event.event_hash, event.event_hash]
+
+    with sqlite3.connect(effect_db) as conn:
+        applied_count = conn.execute(
+            "SELECT COUNT(*) FROM applied_events WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+        effect_count = conn.execute(
+            "SELECT COUNT(*) FROM external_effects WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+    assert applied_count == 1
+    assert effect_count == 1
