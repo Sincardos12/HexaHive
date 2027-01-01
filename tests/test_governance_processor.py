@@ -289,3 +289,107 @@ def test_processor_keeps_non_lock_sqlite_storage_errors_permanent(error_code):
     error = sqlite3.OperationalError("SQLite storage failure")
     error.sqlite_errorcode = error_code
     assert GovernanceEventProcessor._failure_status(error) == "FAILED_PERMANENT"
+
+
+# Deterministic regression coverage for two live processors sharing one inbox.
+def _live_processor_worker_a(processor, entered, release, invocation_count, effect_db, results):
+    def handler(event):
+        with invocation_count.get_lock():
+            invocation_count.value += 1
+        entered.set()
+        if not release.wait(20):
+            raise RuntimeError("test did not release worker A")
+        with sqlite3.connect(effect_db) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS applied_events (event_hash TEXT PRIMARY KEY)")
+            conn.execute("INSERT OR IGNORE INTO applied_events(event_hash) VALUES(?)", (event.event_hash,))
+    processor.handlers = {"TEST_EVENT": handler}
+    results.put(processor.process_next("processor-testnet"))
+
+
+def _live_processor_worker_b(db_path, event_log, authority, entered_b, invocation_count, effect_db, results):
+    def handler(event):
+        with invocation_count.get_lock():
+            invocation_count.value += 1
+        with sqlite3.connect(effect_db) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS applied_events (event_hash TEXT PRIMARY KEY)")
+            conn.execute("INSERT OR IGNORE INTO applied_events(event_hash) VALUES(?)", (event.event_hash,))
+    processor = GovernanceEventProcessor(
+        db_path, event_log, authority, {"TEST_EVENT": handler},
+    )
+    # Publish the status observed immediately after constructor recovery and
+    # before dispatch, so the parent can prove A is still inside its handler.
+    results.put(("startup_status", processor.status("processor-testnet", 1)["status"]))
+    entered_b.set()
+    results.put(("dispatch_result", processor.process_next("processor-testnet")))
+
+
+def test_second_live_processor_reclaims_and_concurrently_dispatches_active_event(tmp_path):
+    import multiprocessing
+
+    context = multiprocessing.get_context("fork")
+    invocation_count = context.Value("i", 0)
+    a_entered = context.Event()
+    a_release = context.Event()
+    b_entered = context.Event()
+    results = context.Queue()
+    effect_db = str(tmp_path / "live-processor-effects.db")
+
+    processor, event, event_log, authority = setup_processor(tmp_path)
+    event_id = processor.ingest(event)
+
+    worker_a = context.Process(
+        target=_live_processor_worker_a,
+        args=(processor, a_entered, a_release, invocation_count, effect_db, results),
+    )
+    worker_a.start()
+    try:
+        assert a_entered.wait(10), "worker A did not enter its handler"
+        assert processor.status(event.network_id, 1)["status"] == "APPLYING"
+
+        worker_b = context.Process(
+            target=_live_processor_worker_b,
+            args=(
+                processor.db_path, event_log, authority, b_entered,
+                invocation_count, effect_db, results,
+            ),
+        )
+        worker_b.start()
+        try:
+            assert b_entered.wait(10), "worker B did not finish processor startup"
+            startup_status = results.get(timeout=10)
+            assert startup_status == ("startup_status", "FAILED_RETRYABLE")
+            assert worker_a.is_alive(), "worker A unexpectedly left its paused handler"
+
+            dispatch_result = results.get(timeout=10)
+            assert dispatch_result[0] == "dispatch_result"
+            assert dispatch_result[1]["status"] == "APPLIED"
+            with invocation_count.get_lock():
+                assert invocation_count.value == 2
+
+            # B has completed while A is still blocked: both handler bodies
+            # overlapped, although the idempotency key limits the durable effect.
+            assert worker_a.is_alive()
+            assert processor.get(event_id)["status"] == "APPLIED"
+        finally:
+            a_release.set()
+            worker_b.join(10)
+            if worker_b.is_alive():
+                worker_b.terminate()
+                worker_b.join(5)
+            assert worker_b.exitcode == 0
+    finally:
+        a_release.set()
+        worker_a.join(10)
+        if worker_a.is_alive():
+            worker_a.terminate()
+            worker_a.join(5)
+
+    assert worker_a.exitcode == 0
+    with invocation_count.get_lock():
+        assert invocation_count.value == 2
+    with sqlite3.connect(effect_db) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM applied_events WHERE event_hash=?", (event.event_hash,)
+        ).fetchone()[0] == 1
+    assert processor.status(event.network_id, 1)["status"] == "APPLIED"
+    assert processor.status(event.network_id, 1)["attempts"] == 2
