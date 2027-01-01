@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -36,6 +38,8 @@ class GovernanceEventProcessor:
         event_log: GovernanceEventLog,
         authority: GovernanceAuthority,
         handlers: dict[str, Handler] | None = None,
+        *,
+        claim_lease_ms: int = 30000,
     ) -> None:
         if not isinstance(db_path, str) or not db_path or db_path == ":memory:":
             raise ValueError("a persistent SQLite db_path is required")
@@ -52,7 +56,11 @@ class GovernanceEventProcessor:
         self.db_path = db_path
         self.event_log = event_log
         self.authority = authority
+        if type(claim_lease_ms) is not int or claim_lease_ms < 300:
+            raise ValueError("claim_lease_ms must be an integer of at least 300")
         self.handlers = dict(handlers or {})
+        self.worker_id = uuid.uuid4().hex
+        self.claim_lease_ms = claim_lease_ms
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.execute("""
@@ -70,6 +78,9 @@ class GovernanceEventProcessor:
                     last_error TEXT,
                     received_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL,
+                    worker_id TEXT,
+                    claim_generation INTEGER NOT NULL DEFAULT 0,
+                    lease_expires_at INTEGER,
                     UNIQUE(network_id, sequence),
                     UNIQUE(network_id, event_hash)
                 )
@@ -78,15 +89,16 @@ class GovernanceEventProcessor:
                 CREATE INDEX IF NOT EXISTS governance_event_inbox_pending
                 ON governance_event_inbox(network_id, status, sequence)
             """)
-            # APPLYING is not proof of completion. Re-dispatch it after restart;
-            # handlers are required to deduplicate using the immutable event hash.
-            conn.execute("""
-                UPDATE governance_event_inbox
-                SET status='FAILED_RETRYABLE',
-                    last_error='recovered after interrupted handler dispatch',
-                    updated_at=?
-                WHERE status='APPLYING'
-            """, (self._now_ms(),))
+            # Never steal APPLYING rows during construction: another processor may
+            # still own a live handler. Expired claims are reclaimed atomically.
+            columns = {row["name"] for row in conn.execute(
+                "PRAGMA table_info(governance_event_inbox)").fetchall()}
+            if "worker_id" not in columns:
+                conn.execute("ALTER TABLE governance_event_inbox ADD COLUMN worker_id TEXT")
+            if "claim_generation" not in columns:
+                conn.execute("ALTER TABLE governance_event_inbox ADD COLUMN claim_generation INTEGER NOT NULL DEFAULT 0")
+            if "lease_expires_at" not in columns:
+                conn.execute("ALTER TABLE governance_event_inbox ADD COLUMN lease_expires_at INTEGER")
 
     @staticmethod
     def _now_ms() -> int:
@@ -175,24 +187,66 @@ class GovernanceEventProcessor:
             return "FAILED_PERMANENT"
         return "FAILED_RETRYABLE"
 
+    def _renew_claim(self, event_id: str, generation: int) -> bool:
+        """Extend only a still-live claim owned by this processor generation."""
+        now = self._now_ms()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.execute("""
+                UPDATE governance_event_inbox
+                SET lease_expires_at=?, updated_at=?
+                WHERE event_id=? AND status='APPLYING' AND worker_id=?
+                  AND claim_generation=? AND lease_expires_at>?
+            """, (now + self.claim_lease_ms, now, event_id,
+                  self.worker_id, generation, now))
+        return cursor.rowcount == 1
+
+    def _finish(
+        self, event_id: str, status: str, error: str | None, generation: int,
+    ) -> bool:
+        """Finish only while this exact, unexpired fencing generation owns the event."""
+        now = self._now_ms()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.execute("""
+                UPDATE governance_event_inbox
+                SET status=?, last_error=?, updated_at=?,
+                    worker_id=NULL, lease_expires_at=NULL
+                WHERE event_id=? AND status='APPLYING' AND worker_id=?
+                  AND claim_generation=? AND lease_expires_at>?
+            """, (status, error, now, event_id, self.worker_id, generation, now))
+        return cursor.rowcount == 1
+
     def process_next(self, network_id: str) -> dict[str, Any] | None:
-        """Dispatch the earliest pending event once; delivery is at-least-once."""
+        """Dispatch the earliest pending event under an atomic leased claim."""
         if not isinstance(network_id, str) or not network_id:
             raise ValueError("network_id is required")
+        now = self._now_ms()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("""
                 SELECT * FROM governance_event_inbox
-                WHERE network_id=? AND status IN ('RECEIVED','FAILED_RETRYABLE')
+                WHERE network_id=? AND (
+                    status IN ('RECEIVED','FAILED_RETRYABLE')
+                    OR (status='APPLYING' AND
+                        (lease_expires_at IS NULL OR lease_expires_at<=?))
+                )
                 ORDER BY sequence LIMIT 1
-            """, (network_id,)).fetchone()
+            """, (network_id, now)).fetchone()
             if row is None:
                 return None
+            generation = int(row["claim_generation"]) + 1
             cursor = conn.execute("""
                 UPDATE governance_event_inbox
-                SET status='APPLYING', attempts=attempts+1, last_error=NULL, updated_at=?
-                WHERE event_id=? AND status IN ('RECEIVED','FAILED_RETRYABLE')
-            """, (self._now_ms(), row["event_id"]))
+                SET status='APPLYING', attempts=attempts+1, last_error=NULL,
+                    worker_id=?, claim_generation=?, lease_expires_at=?, updated_at=?
+                WHERE event_id=? AND (
+                    status IN ('RECEIVED','FAILED_RETRYABLE')
+                    OR (status='APPLYING' AND
+                        (lease_expires_at IS NULL OR lease_expires_at<=?))
+                )
+            """, (self.worker_id, generation, now + self.claim_lease_ms, now,
+                  row["event_id"], now))
             if cursor.rowcount != 1:
                 return None
             event_data = json.loads(row["event_json"])
@@ -200,27 +254,41 @@ class GovernanceEventProcessor:
             action = event_data["action"]
 
         handler = self.handlers.get(action)
-        if handler is None:
-            self._finish(event_id, "FAILED_PERMANENT", f"no handler registered for action {action}")
-        else:
-            try:
-                event = GovernanceEvent.from_dict(event_data)
-                handler(event)
-            except Exception as exc:
-                status = self._failure_status(exc)
-                self._finish(event_id, status, f"{type(exc).__name__}: {exc}")
-            else:
-                self._finish(event_id, "APPLIED", None)
-        return self.get(event_id)
+        heartbeat_stop = threading.Event()
 
-    def _finish(self, event_id: str, status: str, error: str | None) -> None:
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            conn.execute("""
-                UPDATE governance_event_inbox
-                SET status=?, last_error=?, updated_at=?
-                WHERE event_id=? AND status='APPLYING'
-            """, (status, error, self._now_ms(), event_id))
+        def heartbeat() -> None:
+            interval = max(0.1, self.claim_lease_ms / 3000)
+            while not heartbeat_stop.wait(interval):
+                if not self._renew_claim(event_id, generation):
+                    return
+
+        heartbeat_thread = threading.Thread(
+            target=heartbeat, name=f"governance-claim-{event_id[:8]}", daemon=True,
+        )
+        heartbeat_thread.start()
+        try:
+            if handler is None:
+                self._finish(
+                    event_id, "FAILED_PERMANENT",
+                    f"no handler registered for action {action}", generation,
+                )
+            else:
+                try:
+                    event = GovernanceEvent.from_dict(event_data)
+                    handler(event)
+                except Exception as exc:
+                    self._finish(
+                        event_id, self._failure_status(exc),
+                        f"{type(exc).__name__}: {exc}", generation,
+                    )
+                else:
+                    self._finish(event_id, "APPLIED", None, generation)
+        finally:
+            heartbeat_stop.set()
+            heartbeat_thread.join(timeout=max(1.0, self.claim_lease_ms / 1000))
+
+        # A stale worker can observe the newer owner's state but cannot overwrite it.
+        return self.get(event_id)
 
     def get(self, event_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
