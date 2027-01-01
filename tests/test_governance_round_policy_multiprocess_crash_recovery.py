@@ -16,31 +16,40 @@ from hexahive.governance import (
 )
 from hexahive.governance_handlers import build_governance_handlers
 from hexahive.governance_processor import GovernanceEventProcessor
+from hexahive.rounds import RoundPolicy
 from hexahive.validation import ValidatorRegistry
+from hexahive.vote_journal import VoteJournal
 
 
-def _policy_transition_process(
-    registry_path, governance_path, policy, genesis_signature, event,
-    inbox_path, event_log_path, ready_queue, start_event, result_queue,
+def _round_policy_process(
+    registry_path, governance_path, vote_journal_path, governance_policy,
+    genesis_signature, event, inbox_path, event_log_path,
+    ready_queue, start_event, result_queue,
     crash_after_durable_apply=False,
 ):
     registry = ValidatorRegistry(registry_path)
     authority = GovernanceAuthority(
-        governance_path, policy, registry,
+        governance_path, governance_policy, registry,
         genesis_signature=genesis_signature,
     )
-    registry.require_governance(authority)
-    handlers = build_governance_handlers(registry, authority)
+    journal = VoteJournal(
+        vote_journal_path,
+        governance_authority=authority,
+        governance_required=True,
+    )
+    handlers = build_governance_handlers(
+        registry, authority, vote_journal=journal,
+    )
     if crash_after_durable_apply:
-        apply = handlers["GOVERNANCE_POLICY_TRANSITION"]
+        apply = handlers["ROUND_POLICY_BIND"]
 
         def crash_after_apply(item):
             apply(item)
-            # Policy history, current binding, audit entry and event receipt
-            # have committed before the processor can persist inbox APPLIED.
+            # The immutable round-policy row and event receipt are durable.
+            # Exit before the processor can persist inbox APPLIED.
             os._exit(23)
 
-        handlers["GOVERNANCE_POLICY_TRANSITION"] = crash_after_apply
+        handlers["ROUND_POLICY_BIND"] = crash_after_apply
 
     processor = GovernanceEventProcessor(
         inbox_path, GovernanceEventLog(event_log_path), authority, handlers,
@@ -48,7 +57,7 @@ def _policy_transition_process(
     processor.ingest(event)
     ready_queue.put("ready")
     if not start_event.wait(timeout=15):
-        raise RuntimeError("policy-transition crash-recovery start barrier timed out")
+        raise RuntimeError("round-policy crash-recovery start barrier timed out")
     if not crash_after_durable_apply:
         status = processor.status(event.network_id, event.sequence)
         result_queue.put({
@@ -66,10 +75,11 @@ def _policy_transition_process(
         result_queue.put({"unexpected": "crashing worker returned"})
 
 
-def test_concurrent_policy_transition_crash_and_restart_recover_one_durable_effect(tmp_path):
+def test_concurrent_round_policy_crash_and_process_restart_recover_one_durable_effect(tmp_path):
     ctx = multiprocessing.get_context("spawn")
     registry_path = str(tmp_path / "validators.db")
     governance_path = str(tmp_path / "governance.db")
+    vote_journal_path = str(tmp_path / "votes.db")
     registry = ValidatorRegistry(registry_path)
 
     genesis = Ed25519PrivateKey.generate()
@@ -83,53 +93,50 @@ def test_concurrent_policy_transition_crash_and_restart_recover_one_durable_effe
             f"approver-{index}", private.public_key(),
             roles={"validator", role}, effective_at=0,
         )
-        approvers.append((private, role, key_id))
+        approvers.append((private, key_id, role))
 
-    old_policy = GovernancePolicy.create(
-        network_id="governance-policy-transition-crash-multiprocess-testnet",
+    governance_policy = GovernancePolicy.create(
+        network_id="governance-round-policy-crash-multiprocess-testnet",
         epoch=1,
         genesis_key_id=genesis_id,
-        approver_key_ids=[key_id for _, _, key_id in approvers],
+        approver_key_ids=[key_id for _, key_id, _ in approvers],
         threshold=3,
         required_roles=["guardian", "coordinator", "assessor"],
     )
-    old_genesis_signature = GovernanceAuthority.sign_genesis_policy(old_policy, genesis)
+    genesis_signature = GovernanceAuthority.sign_genesis_policy(governance_policy, genesis)
     authority = GovernanceAuthority(
-        governance_path, old_policy, registry,
-        genesis_signature=old_genesis_signature,
+        governance_path, governance_policy, registry,
+        genesis_signature=genesis_signature,
     )
     registry.require_governance(authority)
 
-    new_policy = GovernancePolicy.create(
-        network_id=old_policy.network_id,
-        epoch=2,
-        genesis_key_id=genesis_id,
-        approver_key_ids=old_policy.approver_key_ids,
-        threshold=old_policy.threshold,
-        required_roles=old_policy.required_roles,
+    round_policy = RoundPolicy(
+        governance_policy.network_id,
+        "crash-recovered-round-policy",
+        frozenset(key_id for _, key_id, _ in approvers),
+        2,
+        epoch=4,
     )
-    new_genesis_signature = GovernanceAuthority.sign_genesis_policy(new_policy, genesis)
     now = int(time.time() * 1000)
-    effective_at = now + 1_000
     payload = {
-        "previous_policy_hash": old_policy.policy_hash,
-        "new_policy_snapshot": new_policy.snapshot(),
-        "new_policy_hash": new_policy.policy_hash,
-        "new_genesis_signature": new_genesis_signature,
-        "effective_at": effective_at,
+        "network_id": round_policy.network_id,
+        "round_id": round_policy.round_id,
+        "epoch": round_policy.epoch,
+        "policy_hash": round_policy.policy_hash,
+        "policy_snapshot": round_policy.snapshot(),
     }
     proposal = GovernanceProposal.create(
-        policy=old_policy,
-        action="GOVERNANCE_POLICY_TRANSITION",
+        policy=governance_policy,
+        action="ROUND_POLICY_BIND",
         payload=payload,
         proposer_key_id=genesis_id,
         private_key=genesis,
-        proposal_id="crash-recovered-concurrent-policy-transition",
+        proposal_id="crash-recovered-concurrent-round-policy-bind",
         created_at=now,
         expires_at=now + 120_000,
     )
     authority.submit_proposal(proposal)
-    for private, role, _ in approvers:
+    for private, _, role in approvers:
         authority.approve(
             GovernanceApproval.create(
                 proposal=proposal,
@@ -141,12 +148,12 @@ def test_concurrent_policy_transition_crash_and_restart_recover_one_durable_effe
         )
     certificate = authority.certificate(proposal.proposal_id, now=now + 3)
     event = GovernanceEvent.create(
-        network_id=old_policy.network_id,
+        network_id=governance_policy.network_id,
         sequence=1,
         previous_hash=GOVERNANCE_EVENT_GENESIS_HASH,
-        action="GOVERNANCE_POLICY_TRANSITION",
+        action="ROUND_POLICY_BIND",
         payload=payload,
-        policy_hash=old_policy.policy_hash,
+        policy_hash=governance_policy.policy_hash,
         certificate=certificate,
         created_at=now + 4,
     )
@@ -159,17 +166,19 @@ def test_concurrent_policy_transition_crash_and_restart_recover_one_durable_effe
     normal_event_log = str(tmp_path / "normal-event-log.db")
 
     crashing = ctx.Process(
-        target=_policy_transition_process,
+        target=_round_policy_process,
         args=(
-            registry_path, governance_path, old_policy, old_genesis_signature, event,
+            registry_path, governance_path, vote_journal_path,
+            governance_policy, genesis_signature, event,
             crash_inbox, crash_event_log, ready_queue, start_event,
             result_queue, True,
         ),
     )
     normal = ctx.Process(
-        target=_policy_transition_process,
+        target=_round_policy_process,
         args=(
-            registry_path, governance_path, old_policy, old_genesis_signature, event,
+            registry_path, governance_path, vote_journal_path,
+            governance_policy, genesis_signature, event,
             normal_inbox, normal_event_log, ready_queue, start_event,
             result_queue, False,
         ),
@@ -197,16 +206,15 @@ def test_concurrent_policy_transition_crash_and_restart_recover_one_durable_effe
         "status": "APPLIED", "attempts": 1, "last_error": None,
     }
 
-    # The durable policy has advanced. Restart must initialize against the
-    # new policy snapshot while replaying the old-policy-certified event.
     restarted_results = ctx.Queue()
     restart_ready = ctx.Queue()
     restart_start = ctx.Event()
     restart_start.set()
     restarted = ctx.Process(
-        target=_policy_transition_process,
+        target=_round_policy_process,
         args=(
-            registry_path, governance_path, new_policy, new_genesis_signature, event,
+            registry_path, governance_path, vote_journal_path,
+            governance_policy, genesis_signature, event,
             crash_inbox, crash_event_log, restart_ready, restart_start,
             restarted_results, False,
         ),
@@ -224,31 +232,31 @@ def test_concurrent_policy_transition_crash_and_restart_recover_one_durable_effe
         {"status": "APPLIED", "attempts": 2, "last_error": None},
     ]
 
-    reopened_registry = ValidatorRegistry(registry_path)
-    reopened_authority = GovernanceAuthority(
-        governance_path, new_policy, reopened_registry,
-        genesis_signature=new_genesis_signature,
+    reopened_journal = VoteJournal(
+        vote_journal_path,
+        governance_authority=authority,
+        governance_required=True,
     )
-    reopened_registry.require_governance(reopened_authority)
-    assert reopened_authority.policy.policy_hash == new_policy.policy_hash
-    assert [row["policy_hash"] for row in reopened_authority.policy_history()] == [
-        old_policy.policy_hash, new_policy.policy_hash,
-    ]
-    with sqlite3.connect(governance_path) as conn:
+    durable = reopened_journal.round_policy(
+        round_policy.network_id, round_policy.round_id,
+    )
+    assert durable is not None
+    assert durable["policy_hash"] == round_policy.policy_hash
+    assert durable["snapshot"] == round_policy.snapshot()
+    with sqlite3.connect(vote_journal_path) as conn:
         receipt_rows = conn.execute(
             """
-            SELECT event_hash,action FROM governance_policy_event_applications
+            SELECT event_hash,action FROM validation_round_policy_event_applications
             WHERE event_hash=?
             """,
             (event.event_hash,),
         ).fetchall()
-        history_count = conn.execute(
-            "SELECT COUNT(*) FROM governance_policy_history WHERE policy_hash=?",
-            (new_policy.policy_hash,),
+        policy_count = conn.execute(
+            """
+            SELECT COUNT(*) FROM validation_round_policies
+            WHERE network_id=? AND round_id=? AND policy_hash=?
+            """,
+            (round_policy.network_id, round_policy.round_id, round_policy.policy_hash),
         ).fetchone()[0]
-        binding = conn.execute(
-            "SELECT policy_hash FROM governance_policy_binding WHERE singleton=1"
-        ).fetchone()
-    assert receipt_rows == [(event.event_hash, "GOVERNANCE_POLICY_TRANSITION")]
-    assert history_count == 1
-    assert binding == (new_policy.policy_hash,)
+    assert receipt_rows == [(event.event_hash, "ROUND_POLICY_BIND")]
+    assert policy_count == 1
