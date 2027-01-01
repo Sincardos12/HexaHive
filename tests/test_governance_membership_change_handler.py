@@ -171,7 +171,7 @@ def _membership_apply_worker(
     ready_queue, start_event, result_queue,
 ):
     try:
-        import time
+        from hexahive.validation import ValidatorRegistry
         registry = ValidatorRegistry(registry_path)
         authority = GovernanceAuthority(
             governance_path, policy, registry,
