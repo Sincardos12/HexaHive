@@ -158,6 +158,23 @@ class GovernanceEventProcessor:
                 break
         return inserted
 
+    @staticmethod
+    def _failure_status(exc: Exception) -> str:
+        """Classify permanent domain/data conflicts separately from transient failures."""
+        if isinstance(exc, sqlite3.OperationalError):
+            code = getattr(exc, "sqlite_errorcode", None)
+            if code is not None and (code & 0xFF) in (
+                sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED,
+            ):
+                return "FAILED_RETRYABLE"
+            message = str(exc).lower()
+            if "database is locked" in message or "database is busy" in message:
+                return "FAILED_RETRYABLE"
+            return "FAILED_PERMANENT"
+        if isinstance(exc, (ValueError, TypeError, sqlite3.DatabaseError)):
+            return "FAILED_PERMANENT"
+        return "FAILED_RETRYABLE"
+
     def process_next(self, network_id: str) -> dict[str, Any] | None:
         """Dispatch the earliest pending event once; delivery is at-least-once."""
         if not isinstance(network_id, str) or not network_id:
@@ -190,7 +207,8 @@ class GovernanceEventProcessor:
                 event = GovernanceEvent.from_dict(event_data)
                 handler(event)
             except Exception as exc:
-                self._finish(event_id, "FAILED_RETRYABLE", f"{type(exc).__name__}: {exc}")
+                status = self._failure_status(exc)
+                self._finish(event_id, status, f"{type(exc).__name__}: {exc}")
             else:
                 self._finish(event_id, "APPLIED", None)
         return self.get(event_id)
