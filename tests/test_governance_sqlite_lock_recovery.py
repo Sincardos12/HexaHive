@@ -142,3 +142,73 @@ def test_process_termination_during_begin_immediate_wait_leaves_no_partial_mutat
     reopened = ValidatorRegistry(db_path)
     reopened._persist_events([event_row], applied_event=applied_event)
     _assert_one_revocation_and_receipt(db_path, key_id, applied_event[0])
+
+
+
+def _crash_after_receipt_insert_before_commit(db_path, event_row, applied_event, ready_queue):
+    import os
+
+    registry = ValidatorRegistry(db_path)
+    original_connect = registry._connect
+
+    class ExitAfterReceiptConnection:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def __enter__(self):
+            self.connection.__enter__()
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return self.connection.__exit__(exc_type, exc_value, traceback)
+
+        def execute(self, sql, parameters=()):
+            cursor = self.connection.execute(sql, parameters)
+            if "INSERT INTO validator_registry_event_applications" in sql:
+                ready_queue.put("receipt-inserted-uncommitted")
+                ready_queue.close()
+                ready_queue.join_thread()
+                os._exit(23)
+            return cursor
+
+    registry._connect = lambda: ExitAfterReceiptConnection(original_connect())
+    registry._persist_events([event_row], applied_event=applied_event)
+    os._exit(99)
+
+
+def _replay_revocation_in_fresh_process(db_path, event_row, applied_event, result_queue):
+    registry = ValidatorRegistry(db_path)
+    registry._persist_events([event_row], applied_event=applied_event)
+    result_queue.put("replayed-and-committed")
+
+
+def test_os_process_crash_after_receipt_insert_rolls_back_mutation_and_receipt(tmp_path):
+    ctx = multiprocessing.get_context("spawn")
+    db_path, key_id, event_row, applied_event = _revocation_fixture(tmp_path)
+    ready_queue = ctx.Queue()
+    crashing = ctx.Process(
+        target=_crash_after_receipt_insert_before_commit,
+        args=(db_path, event_row, applied_event, ready_queue),
+    )
+    crashing.start()
+    assert ready_queue.get(timeout=15) == "receipt-inserted-uncommitted"
+    crashing.join(timeout=15)
+    assert not crashing.is_alive()
+    assert crashing.exitcode == 23
+
+    # Both SQL INSERTs ran in the same still-open transaction. The OS process
+    # exited before the connection context could commit.
+    _assert_no_revocation_or_receipt(db_path, key_id, applied_event[0])
+
+    # A separate OS process reopens the database and replays the event.
+    result_queue = ctx.Queue()
+    replay = ctx.Process(
+        target=_replay_revocation_in_fresh_process,
+        args=(db_path, event_row, applied_event, result_queue),
+    )
+    replay.start()
+    assert result_queue.get(timeout=15) == "replayed-and-committed"
+    replay.join(timeout=15)
+    assert not replay.is_alive()
+    assert replay.exitcode == 0
+    _assert_one_revocation_and_receipt(db_path, key_id, applied_event[0])
