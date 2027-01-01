@@ -1,5 +1,3 @@
-import sqlite3
-
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -47,7 +45,7 @@ def test_role_change_before_revoke_remains_valid_when_committed_after_revoke(tmp
     assert reopened.resolve(key_id, at_time=250).roles == frozenset({"validator", "guardian"})
     assert reopened.resolve(key_id, at_time=350).active is False
     assert [item["event_type"] for item in reopened.history(key_id)] == [
-        "REGISTER", "REVOKE", "ROLE_CHANGE",
+        "REGISTER", "ROLE_CHANGE", "REVOKE",
     ]
 
 
