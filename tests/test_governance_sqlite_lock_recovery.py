@@ -1,6 +1,9 @@
 import multiprocessing
+import os
 import sqlite3
 import time
+
+import pytest
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -201,6 +204,89 @@ def test_os_process_crash_after_receipt_insert_rolls_back_mutation_and_receipt(t
     _assert_no_revocation_or_receipt(db_path, key_id, applied_event[0])
 
     # A separate OS process reopens the database and replays the event.
+    result_queue = ctx.Queue()
+    replay = ctx.Process(
+        target=_replay_revocation_in_fresh_process,
+        args=(db_path, event_row, applied_event, result_queue),
+    )
+    replay.start()
+    assert result_queue.get(timeout=15) == "replayed-and-committed"
+    replay.join(timeout=15)
+    assert not replay.is_alive()
+    assert replay.exitcode == 0
+    _assert_one_revocation_and_receipt(db_path, key_id, applied_event[0])
+
+
+def _crash_at_persist_boundary(db_path, event_row, applied_event, phase, ready_queue):
+    registry = ValidatorRegistry(db_path)
+    original_connect = registry._connect
+
+    class ExitAtBoundaryConnection:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def __enter__(self):
+            self.connection.__enter__()
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return self.connection.__exit__(exc_type, exc_value, traceback)
+
+        def execute(self, sql, parameters=()):
+            is_begin = sql.strip().upper() == "BEGIN IMMEDIATE"
+            if phase == "before_begin" and is_begin:
+                ready_queue.put("before-begin-immediate")
+                ready_queue.close()
+                ready_queue.join_thread()
+                os._exit(31)
+
+            cursor = self.connection.execute(sql, parameters)
+            if phase == "after_begin" and is_begin:
+                ready_queue.put("after-begin-immediate")
+                ready_queue.close()
+                ready_queue.join_thread()
+                os._exit(32)
+            if phase == "after_lifecycle_mutation" and (
+                "INSERT INTO validator_registry_events" in sql
+            ):
+                ready_queue.put("after-lifecycle-row-before-receipt")
+                ready_queue.close()
+                ready_queue.join_thread()
+                os._exit(33)
+            return cursor
+
+    registry._connect = lambda: ExitAtBoundaryConnection(original_connect())
+    registry._persist_events([event_row], applied_event=applied_event)
+    os._exit(99)
+
+
+@pytest.mark.parametrize(
+    ("phase", "marker", "exit_code"),
+    [
+        ("before_begin", "before-begin-immediate", 31),
+        ("after_begin", "after-begin-immediate", 32),
+        ("after_lifecycle_mutation", "after-lifecycle-row-before-receipt", 33),
+    ],
+)
+def test_process_crash_at_transaction_boundary_rolls_back_then_replays_once(
+    tmp_path, phase, marker, exit_code,
+):
+    ctx = multiprocessing.get_context("spawn")
+    db_path, key_id, event_row, applied_event = _revocation_fixture(tmp_path)
+    ready_queue = ctx.Queue()
+    crashing = ctx.Process(
+        target=_crash_at_persist_boundary,
+        args=(db_path, event_row, applied_event, phase, ready_queue),
+    )
+    crashing.start()
+    assert ready_queue.get(timeout=15) == marker
+    crashing.join(timeout=15)
+    assert not crashing.is_alive()
+    assert crashing.exitcode == exit_code
+
+    # Before-commit crashes must leave neither half of the atomic operation.
+    _assert_no_revocation_or_receipt(db_path, key_id, applied_event[0])
+
     result_queue = ctx.Queue()
     replay = ctx.Process(
         target=_replay_revocation_in_fresh_process,
