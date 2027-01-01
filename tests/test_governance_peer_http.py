@@ -70,6 +70,8 @@ def test_live_mutual_tls_http_sync_between_two_peer_process_threads(tmp_path):
     registry, authority, genesis, genesis_id, approvers, peer_a, peer_b = make_peer_environment(tmp_path)
     event = make_certified_event(authority, genesis, genesis_id, approvers)
     peer_a.event_log.append(event, authority)
+    applied_events = []
+    peer_b.processor.handlers[event.action] = lambda received: applied_events.append(received.event_hash)
 
     ca_key, ca_name, ca_path = make_ca(tmp_path)
     cert_a, key_a = make_peer_cert(
@@ -290,12 +292,28 @@ def test_live_retry_after_processed_request_response_is_lost(tmp_path, monkeypat
         assert inbox_row is not None
         assert inbox_row["status"] == "RECEIVED"
 
+        # First application changes the local governance processing state.
+        applied = peer_b.processor.process_next(authority.policy.network_id)
+        assert applied["status"] == "APPLIED"
+        assert applied["attempts"] == 1
+        assert applied_events == [event.event_hash]
+
+        # A later full sync reoffers the same event, but must not enqueue or
+        # apply it again after the inbox has durably reached APPLIED.
+        repeated = client.sync_once("localhost", server.server_address[1])
+        assert repeated["inbox_rows_added"] == 0
+        assert peer_b.processor.process_next(authority.policy.network_id) is None
+        final_row = peer_b.processor.status(authority.policy.network_id, 1)
+        assert final_row["status"] == "APPLIED"
+        assert final_row["attempts"] == 1
+        assert applied_events == [event.event_hash]
+
         with peer_a._connect() as conn:
             seen_requests = conn.execute(
                 "SELECT COUNT(*) FROM governance_peer_seen_requests WHERE sender_key_id=?",
                 (peer_b.peer_key_id,),
             ).fetchone()[0]
-        assert seen_requests == 2
+        assert seen_requests == 3
     finally:
         server.shutdown()
         server.server_close()
