@@ -371,6 +371,7 @@ class ValidatorRegistry:
             return None
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            action = applied_event[1] if applied_event is not None else None
             if applied_event is not None:
                 event_hash, action, payload_hash, result_json = applied_event
                 existing = conn.execute("""
@@ -384,55 +385,89 @@ class ValidatorRegistry:
                     ):
                         raise ValueError("governance event hash conflicts with a different registry mutation")
                     return existing["result_json"]
-                if action == "VALIDATOR_REGISTER":
-                    if len(events) != 1 or events[0].get("event_type") != "REGISTER":
-                        raise ValueError("validator registration event must contain exactly one REGISTER lifecycle row")
-                    prior = conn.execute(
-                        "SELECT event_id FROM validator_registry_events WHERE key_id=? LIMIT 1",
-                        (events[0]["key_id"],),
-                    ).fetchone()
-                    if prior is not None:
-                        raise ValueError("validator key already has a durable lifecycle record")
-                elif action == "VALIDATOR_REVOKE":
-                    if len(events) != 1 or events[0].get("event_type") != "REVOKE":
-                        raise ValueError("validator revocation event must contain exactly one REVOKE lifecycle row")
-                    latest = conn.execute("""
-                        SELECT event_type,registration_version
-                        FROM validator_registry_events WHERE key_id=?
-                        ORDER BY event_id DESC LIMIT 1
-                    """, (events[0]["key_id"],)).fetchone()
-                    if (
-                        latest is None
-                        or latest["event_type"] != "REGISTER"
-                        or latest["registration_version"] != events[0]["registration_version"]
-                    ):
-                        raise ValueError("validator key is no longer active in the durable registry")
-                elif action == "VALIDATOR_ROTATE":
-                    if (
-                        len(events) != 2
-                        or events[0].get("event_type") != "REVOKE"
-                        or events[1].get("event_type") != "REGISTER"
-                    ):
-                        raise ValueError("validator rotation must contain one REVOKE and one REGISTER lifecycle row")
-                    old_event, new_event = events
-                    latest = conn.execute("""
-                        SELECT event_type,registration_version
-                        FROM validator_registry_events WHERE key_id=?
-                        ORDER BY event_id DESC LIMIT 1
-                    """, (old_event["key_id"],)).fetchone()
-                    new_exists = conn.execute(
-                        "SELECT event_id FROM validator_registry_events WHERE key_id=? LIMIT 1",
-                        (new_event["key_id"],),
-                    ).fetchone()
-                    if (
-                        latest is None
-                        or latest["event_type"] != "REGISTER"
-                        or latest["registration_version"] != old_event["registration_version"]
-                        or new_exists is not None
-                        or old_event["validator_id"] != new_event["validator_id"]
-                        or old_event["effective_at"] != new_event["effective_at"]
-                    ):
-                        raise ValueError("validator rotation conflicts with durable registry lifecycle state")
+
+            is_registration = (
+                action == "VALIDATOR_REGISTER"
+                or (action is None and len(events) == 1 and events[0].get("event_type") == "REGISTER")
+            )
+            is_revocation = (
+                action == "VALIDATOR_REVOKE"
+                or (action is None and len(events) == 1 and events[0].get("event_type") == "REVOKE")
+            )
+            is_rotation = (
+                action == "VALIDATOR_ROTATE"
+                or (
+                    action is None and len(events) == 2
+                    and events[0].get("event_type") == "REVOKE"
+                    and events[1].get("event_type") == "REGISTER"
+                )
+            )
+
+            if is_registration:
+                if len(events) != 1 or events[0].get("event_type") != "REGISTER":
+                    raise ValueError("validator registration event must contain exactly one REGISTER lifecycle row")
+                prior = conn.execute(
+                    "SELECT event_id FROM validator_registry_events WHERE key_id=? LIMIT 1",
+                    (events[0]["key_id"],),
+                ).fetchone()
+                if prior is not None:
+                    raise ValueError("validator key already has a durable lifecycle record")
+
+            elif is_revocation:
+                if len(events) != 1 or events[0].get("event_type") != "REVOKE":
+                    raise ValueError("validator revocation event must contain exactly one REVOKE lifecycle row")
+                revoke_event = events[0]
+                latest = conn.execute("""
+                    SELECT event_type,registration_version,effective_at
+                    FROM validator_registry_events WHERE key_id=?
+                    ORDER BY event_id DESC LIMIT 1
+                """, (revoke_event["key_id"],)).fetchone()
+                last_role = conn.execute("""
+                    SELECT effective_at FROM validator_registry_role_events
+                    WHERE key_id=? ORDER BY role_event_id DESC LIMIT 1
+                """, (revoke_event["key_id"],)).fetchone()
+                if (
+                    latest is None
+                    or latest["event_type"] != "REGISTER"
+                    or latest["registration_version"] != revoke_event["registration_version"]
+                ):
+                    raise ValueError("validator key is no longer active in the durable registry")
+                if last_role is not None and revoke_event["effective_at"] <= last_role["effective_at"]:
+                    raise ValueError("validator revocation conflicts with durable role history")
+
+            elif is_rotation:
+                if (
+                    len(events) != 2
+                    or events[0].get("event_type") != "REVOKE"
+                    or events[1].get("event_type") != "REGISTER"
+                ):
+                    raise ValueError("validator rotation must contain one REVOKE and one REGISTER lifecycle row")
+                old_event, new_event = events
+                latest = conn.execute("""
+                    SELECT event_type,registration_version,effective_at
+                    FROM validator_registry_events WHERE key_id=?
+                    ORDER BY event_id DESC LIMIT 1
+                """, (old_event["key_id"],)).fetchone()
+                last_role = conn.execute("""
+                    SELECT effective_at FROM validator_registry_role_events
+                    WHERE key_id=? ORDER BY role_event_id DESC LIMIT 1
+                """, (old_event["key_id"],)).fetchone()
+                new_exists = conn.execute(
+                    "SELECT event_id FROM validator_registry_events WHERE key_id=? LIMIT 1",
+                    (new_event["key_id"],),
+                ).fetchone()
+                if (
+                    latest is None
+                    or latest["event_type"] != "REGISTER"
+                    or latest["registration_version"] != old_event["registration_version"]
+                    or new_exists is not None
+                    or old_event["validator_id"] != new_event["validator_id"]
+                    or old_event["effective_at"] != new_event["effective_at"]
+                ):
+                    raise ValueError("validator rotation conflicts with durable registry lifecycle state")
+                if last_role is not None and old_event["effective_at"] <= last_role["effective_at"]:
+                    raise ValueError("validator rotation conflicts with durable role history")
+
             for event in events:
                 conn.execute("""
                     INSERT INTO validator_registry_events
@@ -481,6 +516,12 @@ class ValidatorRegistry:
                     ):
                         raise ValueError("governance event hash conflicts with a different role mutation")
                     return existing["result_json"]
+            registration = conn.execute("""
+                SELECT registration_version,effective_at
+                FROM validator_registry_events
+                WHERE key_id=? AND event_type='REGISTER'
+                ORDER BY event_id LIMIT 1
+            """, (event["key_id"],)).fetchone()
             latest = conn.execute("""
                 SELECT event_type,registration_version,effective_at
                 FROM validator_registry_events WHERE key_id=?
@@ -492,13 +533,19 @@ class ValidatorRegistry:
             """, (event["key_id"],)).fetchone()
             last_effective = (
                 last_role["effective_at"] if last_role is not None
-                else (latest["effective_at"] if latest is not None else -1)
+                else (registration["effective_at"] if registration is not None else -1)
             )
             if (
-                latest is None
-                or latest["event_type"] != "REGISTER"
+                registration is None
+                or latest is None
+                or latest["event_type"] not in {"REGISTER", "REVOKE"}
                 or latest["registration_version"] != event["registration_version"]
+                or registration["registration_version"] != event["registration_version"]
                 or event["effective_at"] <= last_effective
+                or (
+                    latest["event_type"] == "REVOKE"
+                    and event["effective_at"] >= latest["effective_at"]
+                )
             ):
                 raise ValueError("validator role change conflicts with durable registry lifecycle state")
             conn.execute("""
