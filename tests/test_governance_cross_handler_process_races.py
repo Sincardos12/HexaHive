@@ -325,3 +325,159 @@ def test_concurrent_role_change_and_revoke_follow_effective_time_order(
             assert reopened.resolve(key_id, at_time=revoke_effective_at + 1).active is False
             assert role_count == 0
         assert len(reopened.history(key_id)) == 2
+
+
+@pytest.mark.parametrize(
+    ("role_offset_ms", "rotate_offset_ms", "expected_applied"),
+    [(10_000, 20_000, 2), (20_000, 10_000, 1)],
+)
+def test_concurrent_role_change_and_rotation_follow_effective_time_order(
+    tmp_path, role_offset_ms, rotate_offset_ms, expected_applied,
+):
+    context = _setup_governance(
+        tmp_path, f"cross-handler-role-rotate-{role_offset_ms}-{rotate_offset_ms}",
+    )
+    registry = context["registry"]
+    old_key_id = context["target_key_id"]
+    replacement = Ed25519PrivateKey.generate()
+    now = int(time.time() * 1000)
+    role_effective_at = now + role_offset_ms
+    rotate_effective_at = now + rotate_offset_ms
+
+    role_payload = registry.role_change_governance_payload(
+        "target-validator", old_key_id, {"validator"},
+        role_effective_at, 1,
+    )
+    rotate_payload = registry.rotation_governance_payload(
+        "target-validator", old_key_id, 1, replacement.public_key(),
+        {"validator"}, rotate_effective_at, 2,
+    )
+    events = [
+        _certified_event(
+            context, "VALIDATOR_ROLE_CHANGE", role_payload,
+            "cross-handler-role-change-rotate-race", now,
+        ),
+        _certified_event(
+            context, "VALIDATOR_ROTATE", rotate_payload,
+            "cross-handler-rotate-role-race", now,
+        ),
+    ]
+
+    results = _run_cross_handler_race(tmp_path, context, events)
+    applied = [item for item in results if item["status"] == "APPLIED"]
+    rejected = [item for item in results if item["status"] == "FAILED_RETRYABLE"]
+    assert len(applied) == expected_applied
+    assert len(rejected) == 2 - expected_applied
+
+    reopened = ValidatorRegistry(context["registry_path"])
+    new_key_id = registry.key_id(replacement.public_key())
+    new_identity = reopened.resolve(new_key_id, at_time=max(role_effective_at, rotate_effective_at) + 1)
+
+    with sqlite3.connect(context["registry_path"]) as conn:
+        receipts = conn.execute(
+            "SELECT event_hash,action FROM validator_registry_event_applications "
+            "WHERE action IN ('VALIDATOR_ROLE_CHANGE','VALIDATOR_ROTATE')",
+        ).fetchall()
+        role_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_role_events WHERE key_id=?",
+            (old_key_id,),
+        ).fetchone()[0]
+        old_revoke_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_events "
+            "WHERE key_id=? AND event_type='REVOKE'", (old_key_id,),
+        ).fetchone()[0]
+        replacement_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_events WHERE key_id=?",
+            (new_key_id,),
+        ).fetchone()[0]
+
+    assert len(receipts) == expected_applied
+    assert {row[0] for row in receipts} == {item["event_hash"] for item in applied}
+    assert role_count == sum(item["action"] == "VALIDATOR_ROLE_CHANGE" for item in applied)
+    assert old_revoke_count == sum(item["action"] == "VALIDATOR_ROTATE" for item in applied)
+    assert replacement_count == old_revoke_count
+
+    if role_effective_at < rotate_effective_at:
+        assert {item["action"] for item in applied} == {
+            "VALIDATOR_ROLE_CHANGE", "VALIDATOR_ROTATE",
+        }
+        assert new_identity is not None and new_identity.active is True
+        assert [item["event_type"] for item in reopened.history(old_key_id)] == [
+            "REGISTER", "ROLE_CHANGE", "REVOKE",
+        ]
+        assert reopened.resolve(old_key_id, at_time=role_effective_at + 1).roles == frozenset({"validator"})
+    else:
+        assert len(applied) == 1
+        if applied[0]["action"] == "VALIDATOR_ROLE_CHANGE":
+            assert new_identity is None
+            assert old_revoke_count == 0
+            assert reopened.resolve(old_key_id, at_time=role_effective_at + 1).active is True
+            assert reopened.resolve(old_key_id, at_time=role_effective_at + 1).roles == frozenset({"validator"})
+        else:
+            assert applied[0]["action"] == "VALIDATOR_ROTATE"
+            assert new_identity is not None and new_identity.active is True
+            assert role_count == 0
+        assert len(reopened.history(old_key_id)) == 2
+
+
+def test_concurrent_registration_and_rotation_cannot_claim_same_identity_version(tmp_path):
+    context = _setup_governance(tmp_path, "cross-handler-registration-rotation-version")
+    registry = context["registry"]
+    old_key_id = context["target_key_id"]
+    replacement_for_rotation = Ed25519PrivateKey.generate()
+    replacement_for_registration = Ed25519PrivateKey.generate()
+    now = int(time.time() * 1000)
+    effective_at = now + 10_000
+
+    registration_payload = registry.registration_governance_payload(
+        "target-validator", replacement_for_registration.public_key(),
+        {"validator", "guardian"}, effective_at, 2,
+    )
+    rotation_payload = registry.rotation_governance_payload(
+        "target-validator", old_key_id, 1,
+        replacement_for_rotation.public_key(),
+        {"validator", "guardian"}, effective_at, 2,
+    )
+    events = [
+        _certified_event(
+            context, "VALIDATOR_REGISTER", registration_payload,
+            "cross-handler-register-version-race", now,
+        ),
+        _certified_event(
+            context, "VALIDATOR_ROTATE", rotation_payload,
+            "cross-handler-rotate-version-race", now,
+        ),
+    ]
+
+    results = _run_cross_handler_race(tmp_path, context, events)
+    applied = [item for item in results if item["status"] == "APPLIED"]
+    rejected = [item for item in results if item["status"] == "FAILED_RETRYABLE"]
+    assert len(applied) == 1
+    assert len(rejected) == 1
+
+    reopened = ValidatorRegistry(context["registry_path"])
+    rotation_key_id = registry.key_id(replacement_for_rotation.public_key())
+    registration_key_id = registry.key_id(replacement_for_registration.public_key())
+    with sqlite3.connect(context["registry_path"]) as conn:
+        version_two_rows = conn.execute(
+            "SELECT key_id FROM validator_registry_events "
+            "WHERE validator_id='target-validator' AND event_type='REGISTER' "
+            "AND registration_version=2",
+        ).fetchall()
+        receipts = conn.execute(
+            "SELECT event_hash,action FROM validator_registry_event_applications "
+            "WHERE action IN ('VALIDATOR_REGISTER','VALIDATOR_ROTATE')",
+        ).fetchall()
+
+    assert len(version_two_rows) == 1
+    assert len(receipts) == 1
+    assert receipts[0] == (applied[0]["event_hash"], applied[0]["action"])
+    if applied[0]["action"] == "VALIDATOR_ROTATE":
+        assert reopened.resolve(rotation_key_id, at_time=effective_at + 1).active is True
+        assert reopened.resolve(registration_key_id) is None
+        assert reopened.resolve(old_key_id, at_time=effective_at + 1).active is False
+    else:
+        assert applied[0]["action"] == "VALIDATOR_REGISTER"
+        assert reopened.resolve(registration_key_id, at_time=effective_at + 1).active is True
+        assert reopened.resolve(rotation_key_id) is None
+        assert reopened.resolve(old_key_id, at_time=effective_at + 1).active is True
