@@ -187,7 +187,7 @@ def test_concurrent_revocation_crash_and_process_restart_recover_one_durable_eff
     }
 
     # Restart the crashed processor in a fresh OS process using the same
-    # inbox/event-log databases. Its APPLYING row must become retryable.
+    # inbox/event-log databases. Its APPLYING claim remains until the lease expires.
     restarted_results = ctx.Queue()
     restart_ready = ctx.Queue()
     restart_start = ctx.Event()

@@ -444,3 +444,104 @@ def test_stale_fencing_generation_cannot_finish_new_owners_claim(tmp_path):
     assert current["status"] == "APPLYING"
     assert current["claim_generation"] == 12
     assert current["worker_id"] == processor.worker_id
+
+
+
+def _stale_resume_worker_a(processor, entered, release, invocation_count, results):
+    def handler(event):
+        with invocation_count.get_lock():
+            invocation_count.value += 1
+        entered.set()
+        if not release.wait(20):
+            raise RuntimeError("test did not release stale worker A")
+
+    processor.handlers = {"TEST_EVENT": handler}
+    results.put(("worker_a", processor.process_next("processor-testnet")))
+
+
+def _stale_resume_worker_b(
+    db_path, event_log, authority, invocation_count, results,
+):
+    def handler(event):
+        with invocation_count.get_lock():
+            invocation_count.value += 1
+
+    processor = GovernanceEventProcessor(
+        db_path, event_log, authority, {"TEST_EVENT": handler},
+        claim_lease_ms=300,
+    )
+    results.put(("worker_b", processor.process_next("processor-testnet")))
+
+
+def test_stale_worker_resumes_after_reclaim_without_overwriting_new_owner(tmp_path):
+    import multiprocessing
+
+    context = multiprocessing.get_context("fork")
+    invocation_count = context.Value("i", 0)
+    a_entered = context.Event()
+    a_release = context.Event()
+    results = context.Queue()
+
+    processor, event, event_log, authority = setup_processor(tmp_path)
+    processor.claim_lease_ms = 300
+    event_id = processor.ingest(event)
+
+    worker_a = context.Process(
+        target=_stale_resume_worker_a,
+        args=(processor, a_entered, a_release, invocation_count, results),
+    )
+    worker_a.start()
+    try:
+        assert a_entered.wait(10), "worker A did not enter its paused handler"
+        first_claim = processor.get(event_id)
+        assert first_claim["status"] == "APPLYING"
+        assert first_claim["claim_generation"] == 1
+
+        # Force the lease to expire while A remains inside its handler.
+        with sqlite3.connect(processor.db_path) as conn:
+            conn.execute(
+                "UPDATE governance_event_inbox SET lease_expires_at=0 WHERE event_id=?",
+                (event_id,),
+            )
+
+        worker_b = context.Process(
+            target=_stale_resume_worker_b,
+            args=(processor.db_path, event_log, authority, invocation_count, results),
+        )
+        worker_b.start()
+        try:
+            label, b_result = results.get(timeout=10)
+            assert label == "worker_b"
+            assert b_result["status"] == "APPLIED"
+            assert b_result["attempts"] == 2
+            assert b_result["claim_generation"] == 2
+            assert worker_a.is_alive(), "worker A unexpectedly left its paused handler"
+
+            # B has committed while A is still paused. Now let stale A resume.
+            a_release.set()
+            label, a_result = results.get(timeout=10)
+            assert label == "worker_a"
+            assert a_result["status"] == "APPLIED"
+            assert a_result["claim_generation"] == 2
+        finally:
+            a_release.set()
+            worker_b.join(10)
+            if worker_b.is_alive():
+                worker_b.terminate()
+                worker_b.join(5)
+            assert worker_b.exitcode == 0
+    finally:
+        a_release.set()
+        worker_a.join(10)
+        if worker_a.is_alive():
+            worker_a.terminate()
+            worker_a.join(5)
+
+    assert worker_a.exitcode == 0
+    with invocation_count.get_lock():
+        assert invocation_count.value == 2
+    final = processor.get(event_id)
+    assert final["status"] == "APPLIED"
+    assert final["attempts"] == 2
+    assert final["claim_generation"] == 2
+    assert final["worker_id"] is None
