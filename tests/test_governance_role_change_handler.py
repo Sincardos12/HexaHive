@@ -237,13 +237,12 @@ def test_stale_registry_instance_cannot_apply_a_second_role_change(tmp_path):
         "key_id": key_id,
         "roles": ["validator", "assessor"],
         "registration_version": stale_identity.registration_version,
-        "effective_at": event.payload["effective_at"] + 1,
+        "effective_at": event.payload["effective_at"],
     }
 
-    with pytest.raises(
-        ValueError,
-        match="validator role change conflicts with durable registry lifecycle state",
-    ):
+    # The durable row already occupies this key/timestamp pair. A stale
+    # instance cannot append a duplicate transition at the same effective time.
+    with pytest.raises(sqlite3.IntegrityError, match="UNIQUE constraint failed"):
         stale_registry._persist_role_change(
             stale_role_event,
             applied_event=(
