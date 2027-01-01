@@ -163,3 +163,106 @@ def test_membership_change_handler_rejects_tampered_revision_payload(tmp_path):
     )
     with pytest.raises(GovernanceError):
         membership_change_handler(ledger, authority)(tampered)
+
+
+def _membership_apply_worker(
+    registry_path, governance_path, membership_path, policy,
+    genesis_signature, event, inbox_path, event_log_path,
+    ready_queue, start_event, result_queue,
+):
+    try:
+        from hexahive.validation import ValidatorRegistry
+        registry = ValidatorRegistry(registry_path)
+        authority = GovernanceAuthority(
+            governance_path, policy, registry,
+            genesis_signature=genesis_signature,
+        )
+        ledger = MembershipLedger(
+            membership_path, group_id="test-group",
+            governance_authority=authority, governance_required=True,
+        )
+        event_log = GovernanceEventLog(event_log_path)
+        processor = GovernanceEventProcessor(
+            inbox_path, event_log, authority,
+            build_governance_handlers(
+                registry, authority, membership_ledger=ledger,
+            ),
+        )
+        processor.ingest(event)
+        ready_queue.put("ready")
+        if not start_event.wait(timeout=15):
+            raise RuntimeError("start event timed out")
+        result = processor.process_next(event.network_id)
+        result_queue.put({
+            "status": result["status"],
+            "attempts": result["attempts"],
+            "event_hash": event.event_hash,
+        })
+    except Exception as exc:
+        result_queue.put({
+            "error": f"{type(exc).__name__}: {exc}",
+        })
+
+
+def test_two_independent_processors_apply_same_membership_event_once(tmp_path):
+    import multiprocessing
+
+    registry, authority, ledger, event = setup_membership_change(tmp_path)
+    ctx = multiprocessing.get_context("spawn")
+    ready_queue = ctx.Queue()
+    result_queue = ctx.Queue()
+    start_event = ctx.Event()
+
+    processes = []
+    for index in range(2):
+        processes.append(ctx.Process(
+            target=_membership_apply_worker,
+            args=(
+                registry.db_path,
+                authority.database_path,
+                ledger.database_path,
+                authority.policy,
+                authority._genesis_signature,
+                event,
+                str(tmp_path / f"inbox-{index}.db"),
+                str(tmp_path / f"event-log-{index}.db"),
+                ready_queue,
+                start_event,
+                result_queue,
+            ),
+        ))
+
+    for process in processes:
+        process.start()
+    assert [ready_queue.get(timeout=20) for _ in processes] == ["ready", "ready"]
+    start_event.set()
+    results = [result_queue.get(timeout=20) for _ in processes]
+
+    for process in processes:
+        process.join(timeout=20)
+        if process.is_alive():
+            process.terminate()
+            process.join()
+        assert process.exitcode == 0
+
+    assert all("error" not in result for result in results), results
+    assert [result["status"] for result in results] == ["APPLIED", "APPLIED"]
+    assert [result["attempts"] for result in results] == [1, 1]
+    assert all(result["event_hash"] == event.event_hash for result in results)
+
+    revision = ledger.get_revision_by_id(event.payload["revision_id"])
+    assert revision["status"] == "PREPARING"
+    assert revision["active_destinations"] == event.payload["active_destinations"]
+    assert revision["fencing_destinations"] == event.payload["fencing_destinations"]
+
+    with sqlite3.connect(ledger.database_path) as conn:
+        application_count = conn.execute(
+            "SELECT COUNT(*) FROM membership_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+        revision_count = conn.execute(
+            "SELECT COUNT(*) FROM membership_revisions WHERE revision_id=?",
+            (event.payload["revision_id"],),
+        ).fetchone()[0]
+    assert application_count == 1
+    assert revision_count == 1
