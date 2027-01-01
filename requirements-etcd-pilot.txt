@@ -1,2 +1,0 @@
-# Isolated integration-pilot dependency only; not a production dependency.
-etcd3gw==2.8.0
