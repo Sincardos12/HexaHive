@@ -170,3 +170,18 @@ def test_validator_register_event_receipt_survives_registry_restart(tmp_path):
             (event.event_hash,),
         ).fetchone()[0]
     assert count == 1
+
+def test_validator_register_rejects_reused_event_hash_with_different_payload(tmp_path):
+    registry, authority, target, event, _ = setup_registration(tmp_path)
+    validator_register_handler(registry, authority)(event)
+
+    with pytest.raises(ValueError, match="event hash conflicts with a different registration payload"):
+        registry.register(
+            "new-validator", target.public_key(),
+            roles={"validator", "assessor"},
+            effective_at=event.payload["effective_at"],
+            governance_certificate=GovernanceCertificate.from_dict(event.certificate),
+            governance_event_hash=event.event_hash,
+            governance_verification_time=event.created_at,
+            governance_registration_version=event.payload["registration_version"],
+        )

@@ -206,3 +206,17 @@ def test_validator_role_change_rejects_certificate_payload_tampering(tmp_path):
     )
     with pytest.raises(GovernanceError):
         validator_role_change_handler(registry, authority)(tampered)
+
+
+def test_validator_role_change_rejects_reused_event_hash_with_different_payload(tmp_path):
+    registry, authority, key_id, event, _, _, _, _, _, _ = setup_role_change(tmp_path)
+    validator_role_change_handler(registry, authority)(event)
+
+    with pytest.raises(ValueError, match="event hash conflicts with a different role-change payload"):
+        registry.change_roles(
+            key_id, {"validator", "coordinator"},
+            effective_at=event.payload["effective_at"] + 1,
+            governance_certificate=GovernanceCertificate.from_dict(event.certificate),
+            governance_event_hash=event.event_hash,
+            governance_verification_time=event.created_at,
+        )

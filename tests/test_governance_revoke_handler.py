@@ -176,3 +176,16 @@ def test_stale_registry_instance_cannot_apply_a_second_revocation(tmp_path):
             (key_id,),
         ).fetchone()[0]
     assert count == 1
+
+def test_validator_revoke_rejects_reused_event_hash_with_different_payload(tmp_path):
+    registry, authority, key_id, event, _ = setup_revocation(tmp_path)
+    validator_revoke_handler(registry, authority)(event)
+
+    with pytest.raises(ValueError, match="event hash conflicts with a different revocation payload"):
+        registry.revoke(
+            key_id,
+            effective_at=event.payload["effective_at"] + 1,
+            governance_certificate=GovernanceCertificate.from_dict(event.certificate),
+            governance_event_hash=event.event_hash,
+            governance_verification_time=event.created_at,
+        )

@@ -20,7 +20,7 @@ from hexahive.governance_handlers import (
     membership_change_handler,
 )
 from hexahive.governance_processor import GovernanceEventProcessor
-from hexahive.membership import MembershipLedger
+from hexahive.membership import MembershipError, MembershipLedger
 
 
 def setup_membership_change(tmp_path):
@@ -266,3 +266,28 @@ def test_two_independent_processors_apply_same_membership_event_once(tmp_path):
         ).fetchone()[0]
     assert application_count == 1
     assert revision_count == 1
+
+
+def test_membership_change_rejects_reused_event_hash_with_different_payload(
+    tmp_path, monkeypatch,
+):
+    registry, authority, ledger, event = setup_membership_change(tmp_path)
+    membership_change_handler(ledger, authority)(event)
+
+    # Isolate the durable receipt's payload binding. The original event was
+    # already authorized and applied above; this direct store call deliberately
+    # bypasses a second certificate check so the receipt conflict is exercised.
+    monkeypatch.setattr(ledger, "_authorize_governance", lambda *args, **kwargs: None)
+    with pytest.raises(MembershipError, match="conflicts with a different membership change"):
+        ledger.propose(
+            "membership-change-event-1-conflict",
+            coordinator_epoch=event.payload["coordinator_epoch"],
+            active_destinations=event.payload["active_destinations"],
+            fencing_destinations=event.payload["fencing_destinations"],
+            actor=event.payload["actor"],
+            reason="Different payload reusing the original governance event hash",
+            governance_certificate=GovernanceCertificate.from_dict(event.certificate),
+            governance_action="MEMBERSHIP_CHANGE",
+            governance_event_hash=event.event_hash,
+            governance_event_time=event.created_at,
+        )
