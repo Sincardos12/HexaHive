@@ -1,3 +1,5 @@
+import multiprocessing
+import os
 import sqlite3
 import time
 
@@ -544,4 +546,107 @@ def test_stale_worker_resumes_after_reclaim_without_overwriting_new_owner(tmp_pa
     assert final["status"] == "APPLIED"
     assert final["attempts"] == 2
     assert final["claim_generation"] == 2
+    assert final["worker_id"] is None
+
+
+def _crash_before_claim_commit(processor):
+    original_connect = processor._connect
+
+    class ExitBeforeCommit:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def __enter__(self):
+            self.connection.__enter__()
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return self.connection.__exit__(exc_type, exc_value, traceback)
+
+        def execute(self, sql, parameters=()):
+            cursor = self.connection.execute(sql, parameters)
+            normalized = " ".join(sql.split())
+            if normalized.startswith("UPDATE governance_event_inbox") and "status='APPLYING'" in normalized:
+                # The UPDATE has executed inside BEGIN IMMEDIATE, but the
+                # connection context has not committed. OS exit forces rollback.
+                os._exit(31)
+            return cursor
+
+    processor._connect = lambda: ExitBeforeCommit(original_connect())
+    processor.process_next("processor-testnet")
+    os._exit(99)  # The injected crash point must always terminate first.
+
+
+def _crash_immediately_after_claim_commit(processor):
+    processor.handlers = {"TEST_EVENT": lambda event: os._exit(32)}
+    processor.process_next("processor-testnet")
+    os._exit(99)  # Handler dispatch must terminate the child first.
+
+
+def test_process_crash_before_claim_commit_leaves_no_partial_ownership(tmp_path):
+    context = multiprocessing.get_context("fork")
+    processor, event, _, _ = setup_processor(tmp_path)
+    event_id = processor.ingest(event)
+
+    worker = context.Process(target=_crash_before_claim_commit, args=(processor,))
+    worker.start()
+    worker.join(10)
+    if worker.is_alive():
+        worker.terminate()
+        worker.join(5)
+
+    assert worker.exitcode == 31
+    row = processor.get(event_id)
+    assert row["status"] == "RECEIVED"
+    assert row["attempts"] == 0
+    assert row["claim_generation"] == 0
+    assert row["worker_id"] is None
+    assert row["lease_expires_at"] is None
+
+
+def test_process_crash_after_claim_commit_recovers_with_next_generation(tmp_path):
+    context = multiprocessing.get_context("fork")
+    processor, event, event_log, authority = setup_processor(tmp_path)
+    processor.claim_lease_ms = 300
+    event_id = processor.ingest(event)
+
+    worker = context.Process(
+        target=_crash_immediately_after_claim_commit, args=(processor,),
+    )
+    worker.start()
+    worker.join(10)
+    if worker.is_alive():
+        worker.terminate()
+        worker.join(5)
+
+    assert worker.exitcode == 32
+    claimed = processor.get(event_id)
+    assert claimed["status"] == "APPLYING"
+    assert claimed["attempts"] == 1
+    assert claimed["claim_generation"] == 1
+    assert claimed["worker_id"] == processor.worker_id
+    assert claimed["lease_expires_at"] is not None
+
+    # Deterministically expire the abandoned lease; recovery is performed by a
+    # newly constructed processor with a distinct worker identity.
+    with sqlite3.connect(processor.db_path) as conn:
+        conn.execute(
+            "UPDATE governance_event_inbox SET lease_expires_at=0 WHERE event_id=?",
+            (event_id,),
+        )
+    recovered = []
+    replacement = GovernanceEventProcessor(
+        processor.db_path, event_log, authority,
+        {"TEST_EVENT": lambda item: recovered.append(item.event_hash)},
+        claim_lease_ms=300,
+    )
+    assert replacement.worker_id != processor.worker_id
+    result = replacement.process_next(event.network_id)
+
+    assert result["status"] == "APPLIED"
+    assert result["attempts"] == 2
+    assert result["claim_generation"] == 2
+    assert recovered == [event.event_hash]
+    final = replacement.get(event_id)
+    assert final["status"] == "APPLIED"
     assert final["worker_id"] is None
