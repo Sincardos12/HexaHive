@@ -127,6 +127,17 @@ def test_conflicting_certified_policy_transitions_are_serialized_across_processe
             "new_genesis_signature": new_signature,
             "effective_at": effective_at,
         }
+        # Certify each competing transition on an isolated governance replica.
+        # This models a split-brain certification window while the processors
+        # below still contend on one shared durable policy database.
+        certification_registry = ValidatorRegistry(registry_path)
+        certification_authority = GovernanceAuthority(
+            str(tmp_path / f"certification-{index}.db"),
+            old_policy,
+            certification_registry,
+            genesis_signature=old_genesis_signature,
+        )
+        certification_registry.require_governance(certification_authority)
         proposal = GovernanceProposal.create(
             policy=old_policy,
             action="GOVERNANCE_POLICY_TRANSITION",
@@ -137,9 +148,9 @@ def test_conflicting_certified_policy_transitions_are_serialized_across_processe
             created_at=now,
             expires_at=now + 120_000,
         )
-        authority.submit_proposal(proposal)
+        certification_authority.submit_proposal(proposal)
         for private, _, role in approvers:
-            authority.approve(
+            certification_authority.approve(
                 GovernanceApproval.create(
                     proposal=proposal,
                     approver_role=role,
@@ -148,7 +159,7 @@ def test_conflicting_certified_policy_transitions_are_serialized_across_processe
                 ),
                 now=now + 2,
             )
-        certificate = authority.certificate(proposal.proposal_id, now=now + 3)
+        certificate = certification_authority.certificate(proposal.proposal_id, now=now + 3)
         events.append(GovernanceEvent.create(
             network_id=old_policy.network_id,
             sequence=1,
