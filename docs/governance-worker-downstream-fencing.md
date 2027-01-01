@@ -56,17 +56,29 @@ an immutable execution context containing at least:
 - worker ID and claim generation;
 - action and canonical payload hash.
 
-Within one destination transaction, in this order:
+Use two destination operations, with a strict ordering:
 
-1. Acquire the SQLite write reservation (`BEGIN IMMEDIATE`).
-2. Read the destination's accepted generation for this event hash.
-3. Reject a generation lower than the accepted generation; reject rebinding
-   the same generation to a different worker or payload.
-4. Advance the accepted generation when the supplied generation is newer.
-5. Check the existing immutable event receipt for exact action/payload match.
-6. Apply the domain mutation and insert the immutable receipt, if not already
-   applied, in that same transaction.
-7. Commit the fence update, mutation, and receipt together.
+**Fence installation (before handler dispatch):**
+
+1. Acquire the destination SQLite write reservation (`BEGIN IMMEDIATE`).
+2. Read the accepted generation for this event hash.
+3. Reject a lower generation; reject rebinding the same generation to a
+   different worker identity or immutable event binding.
+4. Persist the newer generation and worker identity, then commit.
+5. Only after this commit may the processor dispatch the handler for that
+   generation. If installation fails or is uncertain, dispatch is forbidden.
+
+**Fenced domain mutation (inside the handler's destination transaction):**
+
+1. Acquire a write reservation (`BEGIN IMMEDIATE`).
+2. Require an exact match with the already-installed event hash, generation,
+   worker identity, network, action, and payload binding.
+3. Reject a stale or mismatched context before looking up the receipt.
+4. Check the immutable receipt for exact action/payload match.
+5. Apply the domain mutation and insert the immutable receipt, if not already
+   applied, in the same transaction.
+6. Commit the mutation and receipt together. The fence was installed in its
+   own earlier committed transaction and is not rolled back with the effect.
 
 The fence record must be event-scoped, not merely a global maximum: independent
 events can legitimately be processed by different workers and generations.
@@ -79,7 +91,7 @@ receipt lookup as permission to continue executing destination logic.
 
 ## Worker A / Worker B race and linearization
 
-The destination's successful generation installation is the fencing
+The destination's successful fence-installation transaction is the fencing
 linearization point, not the instant the inbox lease expires and not the
 instant worker B claims generation 2.
 
