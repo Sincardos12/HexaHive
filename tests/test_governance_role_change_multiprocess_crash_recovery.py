@@ -19,7 +19,7 @@ from hexahive.governance_processor import GovernanceEventProcessor
 from hexahive.validation import ValidatorRegistry
 
 
-def _registration_process(
+def _role_change_process(
     registry_path, governance_path, policy, genesis_signature, event,
     inbox_path, event_log_path, ready_queue, start_event, result_queue,
     crash_after_durable_apply=False,
@@ -32,15 +32,14 @@ def _registration_process(
     registry.require_governance(authority)
     handlers = build_governance_handlers(registry, authority)
     if crash_after_durable_apply:
-        apply = handlers["VALIDATOR_REGISTER"]
+        apply = handlers["VALIDATOR_ROLE_CHANGE"]
 
         def crash_after_apply(item):
             apply(item)
-            # The registration row and governance receipt are already committed.
-            # Exit before GovernanceEventProcessor can persist APPLIED.
+            # The role history row and event receipt are durable before exit.
             os._exit(23)
 
-        handlers["VALIDATOR_REGISTER"] = crash_after_apply
+        handlers["VALIDATOR_ROLE_CHANGE"] = crash_after_apply
 
     processor = GovernanceEventProcessor(
         inbox_path, GovernanceEventLog(event_log_path), authority, handlers,
@@ -48,7 +47,7 @@ def _registration_process(
     processor.ingest(event)
     ready_queue.put("ready")
     if not start_event.wait(timeout=15):
-        raise RuntimeError("registration crash-recovery start barrier timed out")
+        raise RuntimeError("role-change crash-recovery start barrier timed out")
     if not crash_after_durable_apply:
         status = processor.status(event.network_id, event.sequence)
         result_queue.put({
@@ -66,7 +65,7 @@ def _registration_process(
         result_queue.put({"unexpected": "crashing worker returned"})
 
 
-def test_concurrent_registration_crash_and_process_restart_recover_one_durable_effect(tmp_path):
+def test_concurrent_role_change_crash_and_process_restart_recover_one_durable_effect(tmp_path):
     ctx = multiprocessing.get_context("spawn")
     registry_path = str(tmp_path / "validators.db")
     governance_path = str(tmp_path / "governance.db")
@@ -76,20 +75,27 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
     genesis_id = registry.register(
         "genesis", genesis.public_key(), roles={"validator"}, effective_at=0,
     )
-    approvers = []
-    for index, role in enumerate(("guardian", "coordinator", "assessor")):
-        private = Ed25519PrivateKey.generate()
-        key_id = registry.register(
-            f"approver-{index}", private.public_key(),
-            roles={"validator", role}, effective_at=0,
-        )
-        approvers.append((private, role, key_id))
+    target = Ed25519PrivateKey.generate()
+    target_id = registry.register(
+        "target-guardian", target.public_key(),
+        roles={"validator", "guardian"}, effective_at=0,
+    )
+    coordinator = Ed25519PrivateKey.generate()
+    coordinator_id = registry.register(
+        "coordinator", coordinator.public_key(),
+        roles={"validator", "coordinator"}, effective_at=0,
+    )
+    assessor = Ed25519PrivateKey.generate()
+    assessor_id = registry.register(
+        "assessor", assessor.public_key(),
+        roles={"validator", "assessor"}, effective_at=0,
+    )
 
     policy = GovernancePolicy.create(
-        network_id="governance-register-crash-multiprocess-testnet",
+        network_id="governance-role-change-crash-multiprocess-testnet",
         epoch=1,
         genesis_key_id=genesis_id,
-        approver_key_ids=[key_id for _, _, key_id in approvers],
+        approver_key_ids=[target_id, coordinator_id, assessor_id],
         threshold=3,
         required_roles=["guardian", "coordinator", "assessor"],
     )
@@ -100,25 +106,27 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
     )
     registry.require_governance(authority)
 
-    target = Ed25519PrivateKey.generate()
     now = int(time.time() * 1000)
     effective_at = now + 1_000
-    payload = registry.registration_governance_payload(
-        "new-validator", target.public_key(),
-        {"validator", "assessor"}, effective_at, 1,
+    payload = registry.role_change_governance_payload(
+        "target-guardian", target_id, {"validator"}, effective_at, 1,
     )
     proposal = GovernanceProposal.create(
         policy=policy,
-        action="VALIDATOR_REGISTER",
+        action="VALIDATOR_ROLE_CHANGE",
         payload=payload,
         proposer_key_id=genesis_id,
         private_key=genesis,
-        proposal_id="crash-recovered-concurrent-validator-registration",
+        proposal_id="crash-recovered-concurrent-validator-role-change",
         created_at=now,
         expires_at=now + 120_000,
     )
     authority.submit_proposal(proposal)
-    for private, role, _ in approvers:
+    for private, role in (
+        (target, "guardian"),
+        (coordinator, "coordinator"),
+        (assessor, "assessor"),
+    ):
         authority.approve(
             GovernanceApproval.create(
                 proposal=proposal,
@@ -133,7 +141,7 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
         network_id=policy.network_id,
         sequence=1,
         previous_hash=GOVERNANCE_EVENT_GENESIS_HASH,
-        action="VALIDATOR_REGISTER",
+        action="VALIDATOR_ROLE_CHANGE",
         payload=payload,
         policy_hash=policy.policy_hash,
         certificate=certificate,
@@ -148,7 +156,7 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
     normal_event_log = str(tmp_path / "normal-event-log.db")
 
     crashing = ctx.Process(
-        target=_registration_process,
+        target=_role_change_process,
         args=(
             registry_path, governance_path, policy, genesis_signature, event,
             crash_inbox, crash_event_log, ready_queue, start_event,
@@ -156,7 +164,7 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
         ),
     )
     normal = ctx.Process(
-        target=_registration_process,
+        target=_role_change_process,
         args=(
             registry_path, governance_path, policy, genesis_signature, event,
             normal_inbox, normal_event_log, ready_queue, start_event,
@@ -191,7 +199,7 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
     restart_start = ctx.Event()
     restart_start.set()
     restarted = ctx.Process(
-        target=_registration_process,
+        target=_role_change_process,
         args=(
             registry_path, governance_path, policy, genesis_signature, event,
             crash_inbox, crash_event_log, restart_ready, restart_start,
@@ -211,14 +219,15 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
         {"status": "APPLIED", "attempts": 2, "last_error": None},
     ]
 
-    target_key_id = ValidatorRegistry.key_id(target.public_key())
     durable_registry = ValidatorRegistry(registry_path)
-    identity = durable_registry.resolve(target_key_id, at_time=effective_at + 1)
-    assert identity is not None
-    assert identity.active is True
-    assert identity.roles == frozenset({"validator", "assessor"})
-    assert [item["event_type"] for item in durable_registry.history(target_key_id)] == [
-        "REGISTER",
+    before = durable_registry.resolve(target_id, at_time=effective_at - 1)
+    after = durable_registry.resolve(target_id, at_time=effective_at + 1)
+    assert before is not None
+    assert before.roles == frozenset({"validator", "guardian"})
+    assert after is not None
+    assert after.roles == frozenset({"validator"})
+    assert [item["event_type"] for item in durable_registry.history(target_id)] == [
+        "REGISTER", "ROLE_CHANGE",
     ]
     with sqlite3.connect(registry_path) as conn:
         receipt_rows = conn.execute(
@@ -228,12 +237,12 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
             """,
             (event.event_hash,),
         ).fetchall()
-        registration_count = conn.execute(
+        role_change_count = conn.execute(
             """
-            SELECT COUNT(*) FROM validator_registry_events
-            WHERE event_type='REGISTER' AND key_id=?
+            SELECT COUNT(*) FROM validator_registry_role_events
+            WHERE key_id=? AND effective_at=?
             """,
-            (target_key_id,),
+            (target_id, effective_at),
         ).fetchone()[0]
-    assert receipt_rows == [(event.event_hash, "VALIDATOR_REGISTER")]
-    assert registration_count == 1
+    assert receipt_rows == [(event.event_hash, "VALIDATOR_ROLE_CHANGE")]
+    assert role_change_count == 1
