@@ -850,3 +850,163 @@ def test_repeated_cross_handler_races_are_reproducible_and_leave_reloadable_stat
             assert len(reopened.history(registration_key_id)) == (
                 1 if any(item["action"] == "VALIDATOR_REGISTER" for item in applied) else 0
             )
+
+
+
+def test_registration_and_registration_for_same_version_serialize_one_winner(tmp_path):
+    context = _setup_governance(tmp_path, "cross-handler-register-register-version")
+    registry = context["registry"]
+    old_key_id = context["target_key_id"]
+    first_key = Ed25519PrivateKey.generate()
+    second_key = Ed25519PrivateKey.generate()
+    now = int(time.time() * 1000)
+    effective_at = now + 10_000
+
+    payloads = [
+        registry.registration_governance_payload(
+            "target-validator", key.public_key(), {"validator", "guardian"},
+            effective_at, 2,
+        )
+        for key in (first_key, second_key)
+    ]
+    events = [
+        _certified_event(
+            context, "VALIDATOR_REGISTER", payload,
+            f"cross-handler-register-register-{index}", now,
+        )
+        for index, payload in enumerate(payloads)
+    ]
+
+    results = _run_cross_handler_race(tmp_path, context, events)
+    applied = [item for item in results if item["status"] == "APPLIED"]
+    rejected = [item for item in results if item["status"] == "FAILED_PERMANENT"]
+    assert len(applied) == 1, f"registration race results={results!r}"
+    assert len(rejected) == 1, f"registration race results={results!r}"
+
+    reopened = ValidatorRegistry(context["registry_path"])
+    key_ids = [registry.key_id(key.public_key()) for key in (first_key, second_key)]
+    winner = next(
+        key_id for key_id in key_ids
+        if reopened.resolve(key_id, at_time=effective_at + 1) is not None
+    )
+    loser = next(key_id for key_id in key_ids if key_id != winner)
+    assert reopened.resolve(winner, at_time=effective_at + 1).active is True
+    assert reopened.resolve(loser) is None
+    assert reopened.resolve(old_key_id, at_time=effective_at + 1).active is True
+
+    with sqlite3.connect(context["registry_path"]) as conn:
+        version_two = conn.execute(
+            "SELECT key_id FROM validator_registry_events "
+            "WHERE validator_id='target-validator' AND registration_version=2 "
+            "AND event_type='REGISTER'",
+        ).fetchall()
+        receipts = conn.execute(
+            "SELECT event_hash,action FROM validator_registry_event_applications "
+            "WHERE action='VALIDATOR_REGISTER'",
+        ).fetchall()
+    assert version_two == [(winner,)]
+    assert receipts == [(applied[0]["event_hash"], "VALIDATOR_REGISTER")]
+
+
+def test_registration_of_next_version_and_revoke_of_previous_version_both_apply(tmp_path):
+    context = _setup_governance(tmp_path, "cross-handler-register-revoke-next-version")
+    registry = context["registry"]
+    old_key_id = context["target_key_id"]
+    replacement = Ed25519PrivateKey.generate()
+    now = int(time.time() * 1000)
+    effective_at = now + 10_000
+
+    registration_payload = registry.registration_governance_payload(
+        "target-validator", replacement.public_key(),
+        {"validator", "guardian"}, effective_at, 2,
+    )
+    revoke_payload = {
+        "key_id": old_key_id, "validator_id": "target-validator",
+        "effective_at": effective_at, "registration_version": 1,
+    }
+    events = [
+        _certified_event(
+            context, "VALIDATOR_REGISTER", registration_payload,
+            "cross-handler-register-next-version", now,
+        ),
+        _certified_event(
+            context, "VALIDATOR_REVOKE", revoke_payload,
+            "cross-handler-revoke-previous-version", now,
+        ),
+    ]
+
+    results = _run_cross_handler_race(tmp_path, context, events)
+    applied = [item for item in results if item["status"] == "APPLIED"]
+    assert len(applied) == 2, f"registration/revoke race results={results!r}"
+
+    reopened = ValidatorRegistry(context["registry_path"])
+    new_key_id = registry.key_id(replacement.public_key())
+    old_identity = reopened.resolve(old_key_id, at_time=effective_at + 1)
+    new_identity = reopened.resolve(new_key_id, at_time=effective_at + 1)
+    assert old_identity is not None and old_identity.active is False
+    assert new_identity is not None and new_identity.active is True
+    assert [item["event_type"] for item in reopened.history(old_key_id)] == [
+        "REGISTER", "REVOKE",
+    ]
+    assert [item["event_type"] for item in reopened.history(new_key_id)] == ["REGISTER"]
+
+    with sqlite3.connect(context["registry_path"]) as conn:
+        receipts = conn.execute(
+            "SELECT event_hash,action FROM validator_registry_event_applications "
+            "WHERE action IN ('VALIDATOR_REGISTER','VALIDATOR_REVOKE')",
+        ).fetchall()
+    assert set(receipts) == {(item["event_hash"], item["action"]) for item in applied}
+    assert len(receipts) == 2
+
+
+def test_registration_of_next_version_and_role_change_of_previous_version_both_apply(tmp_path):
+    context = _setup_governance(tmp_path, "cross-handler-register-role-next-version")
+    registry = context["registry"]
+    old_key_id = context["target_key_id"]
+    replacement = Ed25519PrivateKey.generate()
+    now = int(time.time() * 1000)
+    role_effective_at = now + 5_000
+    registration_effective_at = now + 10_000
+
+    role_payload = registry.role_change_governance_payload(
+        "target-validator", old_key_id, {"validator"}, role_effective_at, 1,
+    )
+    registration_payload = registry.registration_governance_payload(
+        "target-validator", replacement.public_key(),
+        {"validator", "guardian"}, registration_effective_at, 2,
+    )
+    events = [
+        _certified_event(
+            context, "VALIDATOR_ROLE_CHANGE", role_payload,
+            "cross-handler-role-change-previous-version", now,
+        ),
+        _certified_event(
+            context, "VALIDATOR_REGISTER", registration_payload,
+            "cross-handler-register-next-version-role", now,
+        ),
+    ]
+
+    results = _run_cross_handler_race(tmp_path, context, events)
+    applied = [item for item in results if item["status"] == "APPLIED"]
+    assert len(applied) == 2, f"registration/role race results={results!r}"
+
+    reopened = ValidatorRegistry(context["registry_path"])
+    new_key_id = registry.key_id(replacement.public_key())
+    old_identity = reopened.resolve(old_key_id, at_time=role_effective_at + 1)
+    new_identity = reopened.resolve(new_key_id, at_time=registration_effective_at + 1)
+    assert old_identity is not None and old_identity.active is True
+    assert old_identity.roles == frozenset({"validator"})
+    assert new_identity is not None and new_identity.active is True
+    assert new_identity.roles == frozenset({"validator", "guardian"})
+    assert [item["event_type"] for item in reopened.history(old_key_id)] == [
+        "REGISTER", "ROLE_CHANGE",
+    ]
+    assert [item["event_type"] for item in reopened.history(new_key_id)] == ["REGISTER"]
+
+    with sqlite3.connect(context["registry_path"]) as conn:
+        receipts = conn.execute(
+            "SELECT event_hash,action FROM validator_registry_event_applications "
+            "WHERE action IN ('VALIDATOR_REGISTER','VALIDATOR_ROLE_CHANGE')",
+        ).fetchall()
+    assert set(receipts) == {(item["event_hash"], item["action"]) for item in applied}
+    assert len(receipts) == 2
