@@ -44,6 +44,7 @@ def _registration_process(
 
     processor = GovernanceEventProcessor(
         inbox_path, GovernanceEventLog(event_log_path), authority, handlers,
+        claim_lease_ms=300,
     )
     processor.ingest(event)
     ready_queue.put("ready")
@@ -55,6 +56,8 @@ def _registration_process(
             "recovered_status": status["status"] if status else None,
             "recovered_attempts": status["attempts"] if status else None,
         })
+        if status and status["status"] == "APPLYING":
+            time.sleep(0.4)
         result = processor.process_next(event.network_id)
         result_queue.put({
             "status": result["status"] if result else None,
@@ -207,7 +210,7 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
         restarted.join()
     assert restarted.exitcode == 0
     assert recovered == [
-        {"recovered_status": "FAILED_RETRYABLE", "recovered_attempts": 1},
+        {"recovered_status": "APPLYING", "recovered_attempts": 1},
         {"status": "APPLIED", "attempts": 2, "last_error": None},
     ]
 
