@@ -154,3 +154,39 @@ def test_two_membership_ledger_instances_read_shared_revision_state(tmp_path):
     assert recovered["revision_hash"] == observed["revision_hash"]
     assert recovered["status"] == "PREPARING"
     assert restarted.verify_audit_chain()
+
+
+
+def test_projection_consumer_commits_across_two_ledger_instances_and_restart(tmp_path):
+    control, ledger_a, event = prepared_membership(tmp_path, revision_id="shared-projection")
+    ledger_b = MembershipLedger(str(tmp_path / "membership.db"), group_id="default")
+
+    first_consumer = MembershipProjectionConsumer(
+        control, ledger_b, "shared-ledger-projection", batch_size=1
+    )
+    assert first_consumer.run_once() == 1
+
+    # The independently opened ledger sees the durable projection and audit.
+    observed = ledger_a.get_revision_by_id("shared-projection")
+    assert observed["status"] == "COMMITTED"
+    assert ledger_a.current()["revision_id"] == "shared-projection"
+    committed = [
+        item for item in ledger_a.audit_events()
+        if item["event_type"] == "COMMITTED"
+    ]
+    assert len(committed) == 1
+    assert committed[0]["event"]["details"]["command_event_id"] == event["event_id"]
+    assert ledger_a.verify_audit_chain()
+
+    # A restarted consumer with the same durable identity resumes from its
+    # checkpoint, without applying a second COMMITTED event.
+    restarted_consumer = MembershipProjectionConsumer(
+        control, ledger_a, "shared-ledger-projection", batch_size=1
+    )
+    assert restarted_consumer.run_once() == 0
+    assert control.checkpoint("shared-ledger-projection") == event["event_id"]
+    assert len([
+        item for item in ledger_a.audit_events()
+        if item["event_type"] == "COMMITTED"
+    ]) == 1
+    assert ledger_a.verify_audit_chain()
