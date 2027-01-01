@@ -120,3 +120,37 @@ def test_projection_consumer_resumes_after_restart_and_respects_page_limit(tmp_p
         item for item in ledger.audit_events()
         if item["event_type"] == "COMMITTED"
     ]) == 1
+
+
+
+def test_two_membership_ledger_instances_read_shared_revision_state(tmp_path):
+    path = str(tmp_path / "shared-membership.db")
+    ledger_a = MembershipLedger(path, group_id="shared-group")
+    ledger_b = MembershipLedger(path, group_id="shared-group")
+
+    created = ledger_b.propose(
+        "shared-revision-1",
+        coordinator_epoch=4,
+        active_destinations=["destination-a"],
+        fencing_destinations=["destination-a", "destination-b"],
+        actor="governance-test",
+        reason="two-instance durable read regression",
+    )
+
+    # A separate, already-open ledger instance must read durable state rather
+    # than relying on a process-local revision cache.
+    observed = ledger_a.get_revision_by_id("shared-revision-1")
+    assert observed["revision"] == created["revision"]
+    assert observed["revision_hash"] == created["revision_hash"]
+    assert observed["status"] == "PREPARING"
+    assert observed["active_destinations"] == ["destination-a"]
+    assert observed["fencing_destinations"] == ["destination-a", "destination-b"]
+    assert ledger_a.current() is None
+
+    # Restarting another instance must preserve the same revision and status.
+    restarted = MembershipLedger(path, group_id="shared-group")
+    recovered = restarted.get_revision_by_id("shared-revision-1")
+    assert recovered["revision"] == observed["revision"]
+    assert recovered["revision_hash"] == observed["revision_hash"]
+    assert recovered["status"] == "PREPARING"
+    assert restarted.verify_audit_chain()
