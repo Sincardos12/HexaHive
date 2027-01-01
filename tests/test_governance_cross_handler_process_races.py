@@ -481,3 +481,147 @@ def test_concurrent_registration_and_rotation_cannot_claim_same_identity_version
         assert reopened.resolve(registration_key_id, at_time=effective_at + 1).active is True
         assert reopened.resolve(rotation_key_id) is None
         assert reopened.resolve(old_key_id, at_time=effective_at + 1).active is True
+
+
+def _crash_after_registry_commit_worker(
+    registry_path, governance_path, policy, genesis_signature, event,
+    inbox_path, event_log_path, committed_event,
+):
+    registry = ValidatorRegistry(registry_path)
+    authority = GovernanceAuthority(
+        governance_path, policy, registry,
+        genesis_signature=genesis_signature,
+    )
+    registry.require_governance(authority)
+    processor = GovernanceEventProcessor(
+        inbox_path, GovernanceEventLog(event_log_path), authority,
+        build_governance_handlers(registry, authority),
+    )
+    processor.ingest(event)
+    handler = processor.handlers[event.action]
+
+    def commit_then_terminate(item):
+        handler(item)
+        committed_event.set()
+        import os
+        os._exit(73)
+
+    processor.handlers[event.action] = commit_then_terminate
+    processor.process_next(event.network_id)
+
+
+def test_cross_handler_conflict_and_crash_after_commit_replay_once(tmp_path):
+    context = _setup_governance(tmp_path, "cross-handler-crash-replay")
+    registry = context["registry"]
+    old_key_id = context["target_key_id"]
+    replacement = Ed25519PrivateKey.generate()
+    now = int(time.time() * 1000)
+    effective_at = now + 10_000
+
+    revoke_payload = {
+        "key_id": old_key_id,
+        "validator_id": "target-validator",
+        "effective_at": effective_at,
+        "registration_version": 1,
+    }
+    rotate_payload = registry.rotation_governance_payload(
+        "target-validator", old_key_id, 1, replacement.public_key(),
+        {"validator", "guardian"}, effective_at, 2,
+    )
+    revoke_event = _certified_event(
+        context, "VALIDATOR_REVOKE", revoke_payload,
+        "cross-handler-crash-revoke", now,
+    )
+    rotate_event = _certified_event(
+        context, "VALIDATOR_ROTATE", rotate_payload,
+        "cross-handler-crash-rotate", now,
+    )
+
+    ctx = multiprocessing.get_context("spawn")
+    committed_event = ctx.Event()
+    revoke_inbox = str(tmp_path / "crash-revoke-inbox.db")
+    revoke_event_log = str(tmp_path / "crash-revoke-event-log.db")
+    crashing_process = ctx.Process(
+        target=_crash_after_registry_commit_worker,
+        args=(
+            context["registry_path"], context["governance_path"],
+            context["policy"], context["genesis_signature"], revoke_event,
+            revoke_inbox, revoke_event_log, committed_event,
+        ),
+    )
+    crashing_process.start()
+    assert committed_event.wait(timeout=30)
+    crashing_process.join(timeout=30)
+    assert not crashing_process.is_alive()
+    assert crashing_process.exitcode == 73
+
+    ready_queue = ctx.Queue()
+    result_queue = ctx.Queue()
+    start_event = ctx.Event()
+    rotation_process = ctx.Process(
+        target=_cross_handler_processor_worker,
+        args=(
+            context["registry_path"], context["governance_path"],
+            context["policy"], context["genesis_signature"], rotate_event,
+            str(tmp_path / "crash-rotate-inbox.db"),
+            str(tmp_path / "crash-rotate-event-log.db"),
+            ready_queue, start_event, result_queue,
+        ),
+    )
+    rotation_process.start()
+    assert ready_queue.get(timeout=30) == "VALIDATOR_ROTATE"
+    start_event.set()
+    rotation_result = result_queue.get(timeout=30)
+    rotation_process.join(timeout=30)
+    assert not rotation_process.is_alive()
+    assert rotation_process.exitcode == 0
+    assert rotation_result["status"] == "FAILED_RETRYABLE"
+
+    # Restart the crashed revoke processor. Its APPLYING inbox row is recovered
+    # to FAILED_RETRYABLE; the handler sees the durable receipt and replays once.
+    reopened_registry = ValidatorRegistry(context["registry_path"])
+    reopened_authority = GovernanceAuthority(
+        context["governance_path"], context["policy"], reopened_registry,
+        genesis_signature=context["genesis_signature"],
+    )
+    reopened_registry.require_governance(reopened_authority)
+    restarted_processor = GovernanceEventProcessor(
+        revoke_inbox, GovernanceEventLog(revoke_event_log), reopened_authority,
+        build_governance_handlers(reopened_registry, reopened_authority),
+    )
+    before_retry = restarted_processor.status(revoke_event.network_id, 1)
+    assert before_retry is not None
+    assert before_retry["status"] == "FAILED_RETRYABLE"
+    assert before_retry["attempts"] == 1
+
+    replay_result = restarted_processor.process_next(revoke_event.network_id)
+    assert replay_result is not None
+    assert replay_result["status"] == "APPLIED"
+    assert replay_result["attempts"] == 2
+
+    final_registry = ValidatorRegistry(context["registry_path"])
+    old_identity = final_registry.resolve(old_key_id, at_time=effective_at + 1)
+    assert old_identity is not None and old_identity.active is False
+    new_key_id = registry.key_id(replacement.public_key())
+    assert final_registry.resolve(new_key_id) is None
+    assert [item["event_type"] for item in final_registry.history(old_key_id)] == [
+        "REGISTER", "REVOKE",
+    ]
+
+    with sqlite3.connect(context["registry_path"]) as conn:
+        receipts = conn.execute(
+            "SELECT event_hash,action FROM validator_registry_event_applications "
+            "WHERE action IN ('VALIDATOR_REVOKE','VALIDATOR_ROTATE')",
+        ).fetchall()
+        old_revoke_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_events "
+            "WHERE key_id=? AND event_type='REVOKE'", (old_key_id,),
+        ).fetchone()[0]
+        replacement_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_events WHERE key_id=?",
+            (new_key_id,),
+        ).fetchone()[0]
+
+    assert receipts == [(revoke_event.event_hash, "VALIDATOR_REVOKE")]
+    assert old_revoke_count == 1
+    assert replacement_count == 0
