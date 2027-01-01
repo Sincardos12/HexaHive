@@ -220,3 +220,51 @@ def test_validator_role_change_rejects_reused_event_hash_with_different_payload(
             governance_event_hash=event.event_hash,
             governance_verification_time=event.created_at,
         )
+
+
+
+def test_stale_registry_instance_cannot_apply_a_second_role_change(tmp_path):
+    registry, authority, key_id, event, _, _, _, _, _, _ = setup_role_change(tmp_path)
+    stale_registry = ValidatorRegistry(registry.db_path)
+    validator_role_change_handler(registry, authority)(event)
+
+    stale_identity = stale_registry.resolve(key_id)
+    assert stale_identity is not None
+    assert stale_identity.roles == frozenset({"validator", "guardian"})
+    stale_role_event = {
+        "event_type": "ROLE_CHANGE",
+        "validator_id": stale_identity.validator_id,
+        "key_id": key_id,
+        "roles": ["validator", "assessor"],
+        "registration_version": stale_identity.registration_version,
+        "effective_at": event.payload["effective_at"],
+    }
+
+    # The durable row already occupies this key/timestamp pair. A stale
+    # instance cannot append a duplicate transition at the same effective time.
+    with pytest.raises(
+        ValueError,
+        match="validator role change conflicts with durable registry lifecycle state",
+    ):
+        stale_registry._persist_role_change(
+            stale_role_event,
+            applied_event=(
+                "e" * 64,
+                "VALIDATOR_ROLE_CHANGE",
+                "f" * 64,
+                '{"roles":["validator","assessor"]}',
+            ),
+        )
+
+    with sqlite3.connect(registry.db_path) as conn:
+        role_rows = conn.execute(
+            "SELECT roles_json,effective_at FROM validator_registry_role_events WHERE key_id=?",
+            (key_id,),
+        ).fetchall()
+        receipts = conn.execute(
+            "SELECT event_hash,action FROM validator_registry_event_applications "
+            "WHERE action='VALIDATOR_ROLE_CHANGE'",
+        ).fetchall()
+
+    assert role_rows == [('["validator"]', event.payload["effective_at"])]
+    assert receipts == [(event.event_hash, "VALIDATOR_ROLE_CHANGE")]

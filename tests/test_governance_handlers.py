@@ -185,3 +185,48 @@ def test_validator_register_rejects_reused_event_hash_with_different_payload(tmp
             governance_verification_time=event.created_at,
             governance_registration_version=event.payload["registration_version"],
         )
+
+
+
+def test_stale_registry_instance_cannot_register_a_durably_registered_key(tmp_path):
+    registry, authority, target, event, _ = setup_registration(tmp_path)
+    stale_registry = ValidatorRegistry(registry.db_path)
+    validator_register_handler(registry, authority)(event)
+
+    key_id = stale_registry.key_id(target.public_key())
+    stale_event = {
+        "event_type": "REGISTER",
+        "validator_id": event.payload["validator_id"],
+        "key_id": key_id,
+        "public_key_b64": event.payload["public_key_b64"],
+        "roles": event.payload["roles"],
+        "registration_version": event.payload["registration_version"],
+        "effective_at": event.payload["effective_at"],
+    }
+
+    with pytest.raises(
+        ValueError,
+        match="validator key already has a durable lifecycle record",
+    ):
+        stale_registry._persist_events(
+            [stale_event],
+            applied_event=(
+                "9" * 64,
+                "VALIDATOR_REGISTER",
+                "8" * 64,
+                '{"registered":true}',
+            ),
+        )
+
+    with sqlite3.connect(registry.db_path) as conn:
+        lifecycle_rows = conn.execute(
+            "SELECT event_type,key_id FROM validator_registry_events WHERE key_id=?",
+            (key_id,),
+        ).fetchall()
+        receipts = conn.execute(
+            "SELECT event_hash,action FROM validator_registry_event_applications "
+            "WHERE action='VALIDATOR_REGISTER'",
+        ).fetchall()
+
+    assert lifecycle_rows == [("REGISTER", key_id)]
+    assert receipts == [(event.event_hash, "VALIDATOR_REGISTER")]
