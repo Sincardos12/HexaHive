@@ -40,6 +40,7 @@ def _apply_registration_worker(
         result_queue.put({
             "status": result["status"] if result else None,
             "attempts": result["attempts"] if result else None,
+            "last_error": result["last_error"] if result else None,
         })
     except Exception as exc:
         result_queue.put({
@@ -135,8 +136,8 @@ def test_two_independent_processors_apply_same_validator_registration_once(tmp_p
         assert process.exitcode == 0
 
     assert results == [
-        {"status": "APPLIED", "attempts": 1},
-        {"status": "APPLIED", "attempts": 1},
+        {"status": "APPLIED", "attempts": 1, "last_error": None},
+        {"status": "APPLIED", "attempts": 1, "last_error": None},
     ]
     identity = registry.resolve(ValidatorRegistry.key_id(target_key.public_key()))
     assert identity is not None
