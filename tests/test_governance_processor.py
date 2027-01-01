@@ -91,7 +91,7 @@ def test_processor_restarts_and_recovers_interrupted_dispatch(tmp_path):
         processor.db_path, event_log, authority,
         {"TEST_EVENT": lambda item: seen.append(item.event_hash)},
     )
-    assert restarted.status(event.network_id, 1)["status"] == "FAILED_RETRYABLE"
+    assert restarted.status(event.network_id, 1)["status"] == "APPLYING"
     assert restarted.process_next(event.network_id)["status"] == "APPLIED"
     assert seen == [event.event_hash]
 
@@ -192,6 +192,12 @@ def test_processor_recovers_crash_after_idempotent_handler_side_effect(tmp_path,
     interrupted = processor.status(event.network_id, 1)
     assert interrupted["status"] == "APPLYING"
     assert interrupted["attempts"] == 1
+    # Model process death by expiring the abandoned lease before restart.
+    with sqlite3.connect(processor.db_path) as conn:
+        conn.execute(
+            "UPDATE governance_event_inbox SET lease_expires_at=0 WHERE event_id=?",
+            (event_id,),
+        )
     assert handler_invocations == [event.event_hash]
 
     # Restart recovers APPLYING as retryable. The handler is invoked again,
@@ -200,7 +206,7 @@ def test_processor_recovers_crash_after_idempotent_handler_side_effect(tmp_path,
         processor.db_path, event_log, authority,
         {"TEST_EVENT": idempotent_handler},
     )
-    assert restarted.status(event.network_id, 1)["status"] == "FAILED_RETRYABLE"
+    assert restarted.status(event.network_id, 1)["status"] == "APPLYING"
     result = restarted.process_next(event.network_id)
     assert result["status"] == "APPLIED"
     assert result["attempts"] == 2
@@ -357,19 +363,18 @@ def test_second_live_processor_reclaims_and_concurrently_dispatches_active_event
         try:
             assert b_entered.wait(10), "worker B did not finish processor startup"
             startup_status = results.get(timeout=10)
-            assert startup_status == ("startup_status", "FAILED_RETRYABLE")
+            assert startup_status == ("startup_status", "APPLYING")
             assert worker_a.is_alive(), "worker A unexpectedly left its paused handler"
 
             dispatch_result = results.get(timeout=10)
             assert dispatch_result[0] == "dispatch_result"
-            assert dispatch_result[1]["status"] == "APPLIED"
+            assert dispatch_result[1] is None
             with invocation_count.get_lock():
-                assert invocation_count.value == 2
+                assert invocation_count.value == 1
 
-            # B has completed while A is still blocked: both handler bodies
-            # overlapped, although the idempotency key limits the durable effect.
+            # B cannot reclaim A's live lease or enter the same handler.
             assert worker_a.is_alive()
-            assert processor.get(event_id)["status"] == "APPLIED"
+            assert processor.get(event_id)["status"] == "APPLYING"
         finally:
             a_release.set()
             worker_b.join(10)
@@ -386,10 +391,56 @@ def test_second_live_processor_reclaims_and_concurrently_dispatches_active_event
 
     assert worker_a.exitcode == 0
     with invocation_count.get_lock():
-        assert invocation_count.value == 2
+        assert invocation_count.value == 1
     with sqlite3.connect(effect_db) as conn:
         assert conn.execute(
             "SELECT COUNT(*) FROM applied_events WHERE event_hash=?", (event.event_hash,)
         ).fetchone()[0] == 1
     assert processor.status(event.network_id, 1)["status"] == "APPLIED"
-    assert processor.status(event.network_id, 1)["attempts"] == 2
+    assert processor.status(event.network_id, 1)["attempts"] == 1
+
+
+def test_processor_reclaims_expired_claim_with_new_fencing_generation(tmp_path):
+    calls = []
+    processor, event, event_log, authority = setup_processor(
+        tmp_path, {"TEST_EVENT": lambda item: calls.append(item.event_hash)}
+    )
+    event_id = processor.ingest(event)
+    with sqlite3.connect(processor.db_path) as conn:
+        conn.execute("""
+            UPDATE governance_event_inbox
+            SET status='APPLYING', worker_id='dead-worker',
+                claim_generation=7, lease_expires_at=0
+            WHERE event_id=?
+        """, (event_id,))
+
+    replacement = GovernanceEventProcessor(
+        processor.db_path, event_log, authority,
+        {"TEST_EVENT": lambda item: calls.append(item.event_hash)},
+    )
+    result = replacement.process_next(event.network_id)
+    assert result["status"] == "APPLIED"
+    assert result["claim_generation"] == 8
+    assert result["worker_id"] is None
+    assert result["lease_expires_at"] is None
+    assert calls == [event.event_hash]
+
+
+def test_stale_fencing_generation_cannot_finish_new_owners_claim(tmp_path):
+    processor, event, _, _ = setup_processor(tmp_path)
+    event_id = processor.ingest(event)
+    now = processor._now_ms()
+    with sqlite3.connect(processor.db_path) as conn:
+        conn.execute("""
+            UPDATE governance_event_inbox
+            SET status='APPLYING', worker_id=?, claim_generation=12,
+                lease_expires_at=?
+            WHERE event_id=?
+        """, (processor.worker_id, now + 10000, event_id))
+
+    # A delayed generation 11 completion must not overwrite generation 12.
+    assert processor._finish(event_id, "APPLIED", None, 11) is False
+    current = processor.get(event_id)
+    assert current["status"] == "APPLYING"
+    assert current["claim_generation"] == 12
+    assert current["worker_id"] == processor.worker_id
