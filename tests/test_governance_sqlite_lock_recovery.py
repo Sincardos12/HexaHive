@@ -166,6 +166,8 @@ def _crash_after_receipt_insert_before_commit(db_path, event_row, applied_event,
             cursor = self.connection.execute(sql, parameters)
             if "INSERT INTO validator_registry_event_applications" in sql:
                 ready_queue.put("receipt-inserted-uncommitted")
+                ready_queue.close()
+                ready_queue.join_thread()
                 os._exit(23)
             return cursor
 
