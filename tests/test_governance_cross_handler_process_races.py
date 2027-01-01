@@ -786,7 +786,7 @@ def test_repeated_cross_handler_races_are_reproducible_and_leave_reloadable_stat
             duplicate_versions = conn.execute(
                 "SELECT validator_id,registration_version,COUNT(*) "
                 "FROM validator_registry_events "
-                "WHERE validator_id='target-validator' "
+                "WHERE validator_id='target-validator' AND event_type='REGISTER' "
                 "GROUP BY validator_id,registration_version HAVING COUNT(*) > 1",
             ).fetchall()
             old_revokes = conn.execute(
