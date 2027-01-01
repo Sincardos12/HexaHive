@@ -204,6 +204,30 @@ def test_multiple_events_in_one_inbox_recover_in_order_after_os_process_crash(tm
         },
     ]
 
+    # Repeat the OS-level crash/restart boundary twice more. The first
+    # registration receipt is already durable, so each retry must replay
+    # idempotently and crash again before the inbox can record APPLIED.
+    for crash_cycle in range(2):
+        cycle_ready = ctx.Queue()
+        cycle_results = ctx.Queue()
+        cycle_start = ctx.Event()
+        cycle_start.set()
+        repeated_crash = ctx.Process(
+            target=_multi_event_registration_worker,
+            args=(
+                registry_path, governance_path, policy, genesis_signature, events,
+                crash_inbox, crash_event_log, cycle_ready, cycle_start,
+                cycle_results, True,
+            ),
+        )
+        repeated_crash.start()
+        assert cycle_ready.get(timeout=20) == "ready"
+        repeated_crash.join(timeout=20)
+        if repeated_crash.is_alive():
+            repeated_crash.terminate()
+            repeated_crash.join()
+        assert repeated_crash.exitcode == 23
+
     restart_ready, restart_results = ctx.Queue(), ctx.Queue()
     restart_start = ctx.Event()
     restart_start.set()
@@ -225,7 +249,7 @@ def test_multiple_events_in_one_inbox_recover_in_order_after_os_process_crash(tm
     assert restarted.exitcode == 0
     assert recovered == [
         {
-            "status": "APPLIED", "attempts": 2,
+            "status": "APPLIED", "attempts": 4,
             "event_hash": events[0].event_hash, "last_error": None,
         },
         {
