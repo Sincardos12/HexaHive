@@ -452,8 +452,8 @@ def test_concurrent_registration_and_rotation_cannot_claim_same_identity_version
     results = _run_cross_handler_race(tmp_path, context, events)
     applied = [item for item in results if item["status"] == "APPLIED"]
     rejected = [item for item in results if item["status"] == "FAILED_RETRYABLE"]
-    assert len(applied) == 1
-    assert len(rejected) == 1
+    assert len(applied) == 1, f"expected one applied event, results={results!r}"
+    assert len(rejected) == 1, f"expected one rejected event, results={results!r}"
 
     reopened = ValidatorRegistry(context["registry_path"])
     rotation_key_id = registry.key_id(replacement_for_rotation.public_key())
