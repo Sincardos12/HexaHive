@@ -203,3 +203,27 @@ def test_policy_transition_receipt_is_append_only(tmp_path):
             (event.event_hash,),
         ).fetchone()
     assert row == ("GOVERNANCE_POLICY_TRANSITION",)
+
+
+
+def test_stale_authority_refreshes_policy_when_replaying_committed_transition(tmp_path):
+    registry, authority, new_policy, new_signature, event, _, governance_path = setup_policy_transition(tmp_path)
+    stale_authority = GovernanceAuthority(
+        governance_path,
+        authority.policy,
+        registry,
+        genesis_signature=authority._genesis_signature,
+    )
+    old_policy_hash = stale_authority.policy.policy_hash
+    assert old_policy_hash == event.payload["previous_policy_hash"]
+
+    governance_policy_transition_handler(authority)(event)
+    assert authority.policy.policy_hash == new_policy.policy_hash
+    # The second object deliberately retains its old in-memory projection.
+    assert stale_authority.policy.policy_hash == old_policy_hash
+
+    stale_authority.apply_policy_transition_event(event)
+    assert stale_authority.policy.policy_hash == new_policy.policy_hash
+    assert [
+        row["policy_hash"] for row in stale_authority.policy_history()
+    ] == [old_policy_hash, new_policy.policy_hash]
