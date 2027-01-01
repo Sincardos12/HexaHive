@@ -112,6 +112,7 @@ jobs:
         run: |
           set -o pipefail
           pytest -q -vv \
+            tests/test_governance_cross_handler_process_races.py \
             tests/test_governance_revoke_multiprocess.py \
             tests/test_governance_rotate_multiprocess.py \
             tests/test_governance_registration_multiprocess_crash_recovery.py \
