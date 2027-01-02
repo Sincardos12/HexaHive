@@ -1,4 +1,5 @@
 import multiprocessing
+import os
 import sqlite3
 import threading
 import time
@@ -485,3 +486,120 @@ def test_registration_transaction_crash_rolls_back_lifecycle_and_receipt_but_kee
         ).fetchone()[0]
     assert lifecycle_count == 0
     assert receipt_count == 0
+
+
+
+def _crash_register_after_lifecycle_insert(processor, event):
+    registry = processor.authority.registry
+    original_handler = processor.handlers["VALIDATOR_REGISTER"]
+
+    def crash_handler(item, execution_context):
+        # The processor has already committed the generation-1 destination
+        # fence. Exit only when the persistence transaction asks for the
+        # receipt timestamp, after inserting the lifecycle row but before
+        # the receipt can be inserted or the transaction can commit.
+        registry._now_ms = lambda: os._exit(47)
+        original_handler(item, execution_context)
+
+    processor.handlers = {"VALIDATOR_REGISTER": crash_handler}
+    processor.process_next(event.network_id)
+    os._exit(99)  # The injected transaction crash must always terminate first.
+
+
+def test_replacement_generation_recovers_destination_crash_and_replay_is_idempotent(tmp_path):
+    registry, authority, target, event, event_log = setup_registration(tmp_path)
+    inbox_path = str(tmp_path / "inbox.db")
+    processor = GovernanceEventProcessor(
+        inbox_path, event_log, authority,
+        build_governance_handlers(registry, authority),
+        claim_lease_ms=300,
+    )
+    event_id = processor.ingest(event)
+
+    context = multiprocessing.get_context("fork")
+    crashed_worker = context.Process(
+        target=_crash_register_after_lifecycle_insert,
+        args=(processor, event),
+    )
+    crashed_worker.start()
+    crashed_worker.join(timeout=20)
+    if crashed_worker.is_alive():
+        crashed_worker.terminate()
+        crashed_worker.join(timeout=5)
+    assert crashed_worker.exitcode == 47
+
+    interrupted = processor.get(event_id)
+    assert interrupted["status"] == "APPLYING"
+    assert interrupted["claim_generation"] == 1
+    assert interrupted["worker_id"] == processor.worker_id
+
+    key_id = registry.key_id(target.public_key())
+    with sqlite3.connect(registry.db_path) as conn:
+        lifecycle_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_events WHERE key_id=?",
+            (key_id,),
+        ).fetchone()[0]
+        receipt_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+        fence = conn.execute(
+            "SELECT worker_id,claim_generation FROM validator_registry_execution_fences WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()
+    assert lifecycle_count == 0
+    assert receipt_count == 0
+    assert fence == (processor.worker_id, 1)
+
+    # Model lease expiry after process death. The replacement uses the same
+    # authoritative inbox and destination registry, but a distinct worker ID.
+    with sqlite3.connect(inbox_path) as conn:
+        conn.execute(
+            "UPDATE governance_event_inbox SET lease_expires_at=0 WHERE event_id=?",
+            (event_id,),
+        )
+    replacement = GovernanceEventProcessor(
+        inbox_path, event_log, authority,
+        build_governance_handlers(registry, authority),
+        claim_lease_ms=300,
+    )
+    assert replacement.worker_id != processor.worker_id
+    recovered = replacement.process_next(event.network_id)
+    assert recovered["status"] == "APPLIED"
+    assert recovered["claim_generation"] == 2
+
+    with sqlite3.connect(registry.db_path) as conn:
+        lifecycle_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_events WHERE key_id=?",
+            (key_id,),
+        ).fetchone()[0]
+        receipt_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+        fence = conn.execute(
+            "SELECT worker_id,claim_generation FROM validator_registry_execution_fences WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()
+    assert lifecycle_count == 1
+    assert receipt_count == 1
+    assert fence == (replacement.worker_id, 2)
+
+    # Advance ownership once more and replay the already committed event.
+    # The receipt must suppress a duplicate lifecycle mutation.
+    replay_context = GovernanceExecutionContext.from_event(
+        event, worker_id="post-commit-replay-worker", claim_generation=3,
+    )
+    registry.install_execution_fence(replay_context)
+    validator_register_handler(registry, authority)(event, replay_context)
+    with sqlite3.connect(registry.db_path) as conn:
+        lifecycle_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_events WHERE key_id=?",
+            (key_id,),
+        ).fetchone()[0]
+        receipt_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+    assert lifecycle_count == 1
+    assert receipt_count == 1
