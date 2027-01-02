@@ -273,6 +273,7 @@ def _lease_race_worker(
         result_queue.put({
             "role": role,
             "status": None if result is None else result["status"],
+            "last_error": None if result is None else result.get("last_error"),
             "generation": None if result is None else result["claim_generation"],
             "worker_id": processor.worker_id,
             "finish_results": finish_results,
@@ -343,7 +344,7 @@ def test_revoke_lease_expiry_waits_for_inflight_destination_transaction(tmp_path
         assert worker_b.exitcode == 0
 
         by_role = {item["role"]: item for item in outcomes}
-        assert by_role["B"]["status"] == "APPLIED"
+        assert by_role["B"]["status"] == "APPLIED", by_role
         assert by_role["A"]["stale_finish"] is False
         assert by_role["B"]["generation"] == 2
 
