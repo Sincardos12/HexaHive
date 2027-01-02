@@ -225,7 +225,7 @@ def _lease_race_worker(
     registry.require_governance(authority)
     handlers = build_governance_handlers(registry, authority)
 
-    if role == "A":
+    if role in {"A", "A_CRASH"}:
         original_validate = registry._validate_execution_fence_in_transaction
         validation_calls = 0
 
@@ -240,6 +240,8 @@ def _lease_race_worker(
                 entered_transaction.set()
                 if not release_transaction.wait(timeout=30):
                     raise RuntimeError("lease race transaction release timed out")
+                if role == "A_CRASH":
+                    os._exit(47)
 
         registry._validate_execution_fence_in_transaction = pause_inside_transaction
     else:
@@ -372,6 +374,110 @@ def test_revoke_lease_expiry_waits_for_inflight_destination_transaction(tmp_path
         assert lifecycle == [("REGISTER",), ("REVOKE",)]
         assert receipt == [("VALIDATOR_REVOKE",)]
         assert fence == (by_role["B"]["worker_id"], 2)
+        assert inbox == ("APPLIED", None, 2)
+        reopened_registry = ValidatorRegistry(registry.db_path)
+        assert reopened_registry.resolve(
+            key_id, at_time=event.payload["effective_at"] + 1,
+        ).active is False
+    finally:
+        release_a.set()
+        for process in (worker_a, worker_b):
+            if process.pid is not None:
+                process.join(timeout=5)
+                if process.is_alive():
+                    process.terminate()
+                    process.join(timeout=5)
+        results.close()
+        results.join_thread()
+
+
+def test_revoke_replacement_fence_recovers_when_old_worker_crashes_while_waited_on(
+    tmp_path,
+):
+    """A dies inside the real revoke transaction; B installs generation 2 and recovers."""
+    ctx = multiprocessing.get_context("spawn")
+    registry, authority, key_id, event, event_log = setup_revocation(tmp_path)
+    inbox_path = str(tmp_path / "inbox-crash.db")
+    processor = GovernanceEventProcessor(
+        inbox_path, event_log, authority,
+        build_governance_handlers(registry, authority), claim_lease_ms=300,
+    )
+    event_id = processor.ingest(event)
+
+    a_entered = ctx.Event()
+    release_a = ctx.Event()
+    b_fence_attempting = ctx.Event()
+    results = ctx.Queue()
+    args = (
+        registry.db_path, authority.database_path, inbox_path,
+        event_log.db_path, authority.policy, authority._genesis_signature,
+        event, a_entered, release_a, b_fence_attempting, results,
+    )
+    worker_a = ctx.Process(target=_lease_race_worker, args=("A_CRASH", *args))
+    worker_b = ctx.Process(target=_lease_race_worker, args=("B", *args))
+
+    try:
+        worker_a.start()
+        assert a_entered.wait(timeout=20), "worker A did not enter the final revoke transaction"
+        with sqlite3.connect(inbox_path) as conn:
+            conn.execute(
+                "UPDATE governance_event_inbox SET lease_expires_at=0 WHERE event_id=?",
+                (event_id,),
+            )
+        worker_b.start()
+        assert b_fence_attempting.wait(timeout=20), "worker B did not attempt destination fence transfer"
+
+        deadline = time.monotonic() + 20
+        row = None
+        while time.monotonic() < deadline:
+            with sqlite3.connect(inbox_path) as conn:
+                row = conn.execute(
+                    "SELECT worker_id,claim_generation,status FROM governance_event_inbox WHERE event_id=?",
+                    (event_id,),
+                ).fetchone()
+            if row is not None and row[1] == 2:
+                break
+            time.sleep(0.01)
+        assert row is not None
+        assert row[1:] == (2, "APPLYING")
+
+        # A exits without committing its open lifecycle/receipt transaction.
+        # SQLite recovery releases the write lock for B's fence installation.
+        release_a.set()
+        worker_a.join(timeout=20)
+        assert not worker_a.is_alive()
+        assert worker_a.exitcode == 47
+
+        outcome = results.get(timeout=30)
+        worker_b.join(timeout=20)
+        assert not worker_b.is_alive()
+        assert worker_b.exitcode == 0
+        assert outcome["role"] == "B"
+        assert outcome["status"] == "APPLIED"
+        assert outcome["generation"] == 2
+
+        with sqlite3.connect(registry.db_path) as conn:
+            lifecycle = conn.execute(
+                "SELECT event_type FROM validator_registry_events WHERE key_id=? ORDER BY event_id",
+                (key_id,),
+            ).fetchall()
+            receipt = conn.execute(
+                "SELECT action FROM validator_registry_event_applications WHERE event_hash=?",
+                (event.event_hash,),
+            ).fetchall()
+            fence = conn.execute(
+                "SELECT worker_id,claim_generation FROM validator_registry_execution_fences WHERE event_hash=?",
+                (event.event_hash,),
+            ).fetchone()
+        with sqlite3.connect(inbox_path) as conn:
+            inbox = conn.execute(
+                "SELECT status,worker_id,claim_generation FROM governance_event_inbox WHERE event_id=?",
+                (event_id,),
+            ).fetchone()
+
+        assert lifecycle == [("REGISTER",), ("REVOKE",)]
+        assert receipt == [("VALIDATOR_REVOKE",)]
+        assert fence == (outcome["worker_id"], 2)
         assert inbox == ("APPLIED", None, 2)
         reopened_registry = ValidatorRegistry(registry.db_path)
         assert reopened_registry.resolve(
