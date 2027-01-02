@@ -55,3 +55,10 @@ For role changes, the role-history row and receipt are one transaction.
 - It does not make a committed destination fence roll back with a later lifecycle transaction.
 
 Operational monitoring should treat a durable fence with an unfinished inbox event as recoverable state, not as evidence that the lifecycle mutation committed. The receipt and lifecycle rows are the authoritative evidence of destination application.
+
+## Runtime enforcement and deployment responsibility
+
+The shared-inbox requirement is currently an operational deployment invariant, not a property the processor can prove at startup. A processor instance can validate that its configured inbox and registry paths are persistent SQLite databases, but a local path comparison cannot prove that other processes or hosts use the same underlying database. Different paths may refer to the same file through aliases, and identical-looking paths on separate hosts may refer to different files.
+
+For that reason, the implementation does not claim to enforce shared inbox identity through a path-string check or a local startup probe. Deployments must provision and monitor one shared durable inbox and one shared destination registry for each competing worker group. If a future deployment layer can provide a stable database identity or shared-storage coordination primitive, that identity can be validated explicitly there.
+
