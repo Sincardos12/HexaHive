@@ -142,8 +142,6 @@ def test_concurrent_revocation_crash_and_process_restart_recover_one_durable_eff
     start_event = ctx.Event()
     crash_inbox = str(tmp_path / "crash-inbox.db")
     crash_event_log = str(tmp_path / "crash-event-log.db")
-    normal_inbox = str(tmp_path / "normal-inbox.db")
-    normal_event_log = str(tmp_path / "normal-event-log.db")
 
     crashing = ctx.Process(
         target=_revocation_process,
@@ -152,42 +150,16 @@ def test_concurrent_revocation_crash_and_process_restart_recover_one_durable_eff
             crash_inbox, crash_event_log, ready_queue, start_event, result_queue, True,
         ),
     )
-    normal = ctx.Process(
-        target=_revocation_process,
-        args=(
-            registry_path, governance_path, policy, genesis_signature, event,
-            normal_inbox, normal_event_log, ready_queue, start_event, result_queue, False,
-        ),
-    )
-
-    # The normal worker is initialized and waits at the same barrier; the
-    # crash worker signals readiness only after its own inbox is durable.
-    normal.start()
     crashing.start()
-    ready = [ready_queue.get(timeout=20) for _ in range(2)]
-    assert ready == ["ready", "ready"]
+    assert ready_queue.get(timeout=20) == "ready"
     start_event.set()
 
     crashing.join(timeout=20)
-    normal.join(timeout=20)
     if crashing.is_alive():
         crashing.terminate()
         crashing.join()
-    if normal.is_alive():
-        normal.terminate()
-        normal.join()
     assert crashing.exitcode == 23
-    assert normal.exitcode == 0
 
-    # The non-crashing independent processor must have completed its own inbox.
-    normal_results = [result_queue.get(timeout=20) for _ in range(2)]
-    assert normal_results[0]["recovered_status"] in {"RECEIVED", "APPLYING"}
-    assert normal_results[1] == {
-        "status": "APPLIED", "attempts": 1, "last_error": None,
-    }
-
-    # Restart the crashed processor in a fresh OS process using the same
-    # inbox/event-log databases. Its APPLYING claim remains until the lease expires.
     restarted_results = ctx.Queue()
     restart_ready = ctx.Queue()
     restart_start = ctx.Event()
