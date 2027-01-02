@@ -20,7 +20,17 @@ from hexahive.governance_handlers import (
     validator_revoke_handler,
 )
 from hexahive.governance_processor import GovernanceEventProcessor
+from hexahive.governance_execution import GovernanceExecutionContext
 from hexahive.validation import ValidatorRegistry
+
+
+def direct_context(registry, event, *, generation=1):
+    context = GovernanceExecutionContext.from_event(
+        event, worker_id="direct-test-worker", claim_generation=generation,
+    )
+    registry.install_execution_fence(context)
+    registry.validate_execution_fence(context)
+    return context
 
 
 def setup_revocation(tmp_path):
@@ -112,8 +122,8 @@ def test_validator_revoke_handler_retry_after_registry_commit_is_idempotent(tmp_
     apply = validator_revoke_handler(registry, authority)
     calls = []
 
-    def crash_once(item):
-        apply(item)
+    def crash_once(item, context):
+        apply(item, context)
         calls.append(item.event_hash)
         if len(calls) == 1:
             raise RuntimeError("simulated crash after durable revocation commit")
@@ -146,14 +156,16 @@ def test_validator_revoke_handler_rejects_certificate_payload_tampering(tmp_path
         certificate=GovernanceCertificate.from_dict(event.certificate),
         created_at=event.created_at,
     )
+    context = direct_context(registry, tampered)
     with pytest.raises(GovernanceError):
-        validator_revoke_handler(registry, authority)(tampered)
+        validator_revoke_handler(registry, authority)(tampered, context)
 
 
 def test_stale_registry_instance_cannot_apply_a_second_revocation(tmp_path):
     registry, authority, key_id, event, _ = setup_revocation(tmp_path)
     stale_registry = ValidatorRegistry(registry.db_path)
-    validator_revoke_handler(registry, authority)(event)
+    context = direct_context(registry, event, generation=1)
+    validator_revoke_handler(registry, authority)(event, context)
 
     stale_identity = stale_registry.resolve(key_id)
     assert stale_identity is not None and stale_identity.active is True
@@ -165,9 +177,16 @@ def test_stale_registry_instance_cannot_apply_a_second_revocation(tmp_path):
         "registration_version": stale_identity.registration_version,
         "effective_at": event.payload["effective_at"],
     }
+    stale_context = GovernanceExecutionContext(
+        network_id=event.network_id, event_hash="a" * 64,
+        worker_id="stale-registry-test", claim_generation=1,
+        action="VALIDATOR_REVOKE", payload_hash="b" * 64,
+    )
+    stale_registry.install_execution_fence(stale_context)
     with pytest.raises(ValueError, match="no longer active in the durable registry"):
         stale_registry._persist_events(
             [revoke_row],
+            execution_context=stale_context,
             applied_event=("a" * 64, "VALIDATOR_REVOKE", "b" * 64, '{"revoked":true}'),
         )
     with sqlite3.connect(registry.db_path) as conn:
@@ -179,7 +198,8 @@ def test_stale_registry_instance_cannot_apply_a_second_revocation(tmp_path):
 
 def test_validator_revoke_rejects_reused_event_hash_with_different_payload(tmp_path):
     registry, authority, key_id, event, _ = setup_revocation(tmp_path)
-    validator_revoke_handler(registry, authority)(event)
+    context = direct_context(registry, event, generation=2)
+    validator_revoke_handler(registry, authority)(event, context)
 
     with pytest.raises(ValueError, match="event hash conflicts with a different revocation payload"):
         registry.revoke(
@@ -188,4 +208,5 @@ def test_validator_revoke_rejects_reused_event_hash_with_different_payload(tmp_p
             governance_certificate=GovernanceCertificate.from_dict(event.certificate),
             governance_event_hash=event.event_hash,
             governance_verification_time=event.created_at,
+            governance_execution_context=context,
         )

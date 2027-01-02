@@ -18,6 +18,7 @@ from hexahive.governance import (
     GovernanceEvent,
 )
 from hexahive.validation import ValidatorRegistry
+from hexahive.governance_execution import GovernanceExecutionContext
 from hexahive.rounds import RoundPolicy
 from hexahive.vote_journal import VoteJournal
 from hexahive.membership import MembershipLedger
@@ -25,7 +26,7 @@ from hexahive.membership import MembershipLedger
 
 def validator_register_handler(
     registry: ValidatorRegistry, authority: GovernanceAuthority,
-) -> Callable[[GovernanceEvent], None]:
+) -> Callable[[GovernanceEvent, GovernanceExecutionContext], None]:
     """Create a fail-closed VALIDATOR_REGISTER inbox handler."""
     if not isinstance(registry, ValidatorRegistry):
         raise TypeError("registry must be a ValidatorRegistry")
@@ -34,7 +35,15 @@ def validator_register_handler(
     if authority.registry is not registry:
         raise ValueError("governance authority must use the supplied validator registry")
 
-    def apply(event: GovernanceEvent) -> None:
+    def apply(event: GovernanceEvent, context: GovernanceExecutionContext) -> None:
+        if not isinstance(context, GovernanceExecutionContext):
+            raise GovernanceError("validator handler requires a governance execution context")
+        if (
+            context.network_id != event.network_id
+            or context.event_hash != event.event_hash
+            or context.action != event.action
+        ):
+            raise GovernanceError("validator handler execution context does not match the event")
         if not isinstance(event, GovernanceEvent) or not event.verify_integrity():
             raise GovernanceError("validator registration event integrity is invalid")
         if event.action != "VALIDATOR_REGISTER":
@@ -99,6 +108,7 @@ def validator_register_handler(
             effective_at=effective_at, governance_certificate=certificate,
             governance_event_hash=event.event_hash,
             governance_verification_time=event.created_at,
+            governance_execution_context=context,
             governance_registration_version=registration_version,
         )
 
@@ -108,7 +118,7 @@ def validator_register_handler(
 
 def validator_revoke_handler(
     registry: ValidatorRegistry, authority: GovernanceAuthority,
-) -> Callable[[GovernanceEvent], None]:
+) -> Callable[[GovernanceEvent, GovernanceExecutionContext], None]:
     """Create a fail-closed VALIDATOR_REVOKE inbox handler."""
     if not isinstance(registry, ValidatorRegistry):
         raise TypeError("registry must be a ValidatorRegistry")
@@ -117,7 +127,15 @@ def validator_revoke_handler(
     if authority.registry is not registry:
         raise ValueError("governance authority must use the supplied validator registry")
 
-    def apply(event: GovernanceEvent) -> None:
+    def apply(event: GovernanceEvent, context: GovernanceExecutionContext) -> None:
+        if not isinstance(context, GovernanceExecutionContext):
+            raise GovernanceError("validator handler requires a governance execution context")
+        if (
+            context.network_id != event.network_id
+            or context.event_hash != event.event_hash
+            or context.action != event.action
+        ):
+            raise GovernanceError("validator handler execution context does not match the event")
         if not isinstance(event, GovernanceEvent) or not event.verify_integrity():
             raise GovernanceError("validator revocation event integrity is invalid")
         if event.action != "VALIDATOR_REVOKE":
@@ -168,6 +186,7 @@ def validator_revoke_handler(
             key_id, effective_at=effective_at, governance_certificate=certificate,
             governance_event_hash=event.event_hash,
             governance_verification_time=event.created_at,
+            governance_execution_context=context,
         )
 
     return apply
@@ -175,7 +194,7 @@ def validator_revoke_handler(
 
 def validator_rotate_handler(
     registry: ValidatorRegistry, authority: GovernanceAuthority,
-) -> Callable[[GovernanceEvent], None]:
+) -> Callable[[GovernanceEvent, GovernanceExecutionContext], None]:
     """Create a fail-closed VALIDATOR_ROTATE inbox handler."""
     if not isinstance(registry, ValidatorRegistry):
         raise TypeError("registry must be a ValidatorRegistry")
@@ -184,7 +203,15 @@ def validator_rotate_handler(
     if authority.registry is not registry:
         raise ValueError("governance authority must use the supplied validator registry")
 
-    def apply(event: GovernanceEvent) -> None:
+    def apply(event: GovernanceEvent, context: GovernanceExecutionContext) -> None:
+        if not isinstance(context, GovernanceExecutionContext):
+            raise GovernanceError("validator handler requires a governance execution context")
+        if (
+            context.network_id != event.network_id
+            or context.event_hash != event.event_hash
+            or context.action != event.action
+        ):
+            raise GovernanceError("validator handler execution context does not match the event")
         if not isinstance(event, GovernanceEvent) or not event.verify_integrity():
             raise GovernanceError("validator rotation event integrity is invalid")
         if event.action != "VALIDATOR_ROTATE":
@@ -262,6 +289,7 @@ def validator_rotate_handler(
             governance_certificate=certificate,
             governance_event_hash=event.event_hash,
             governance_verification_time=event.created_at,
+            governance_execution_context=context,
             governance_new_registration_version=new_version,
         )
 
@@ -270,7 +298,7 @@ def validator_rotate_handler(
 
 def validator_role_change_handler(
     registry: ValidatorRegistry, authority: GovernanceAuthority,
-) -> Callable[[GovernanceEvent], None]:
+) -> Callable[[GovernanceEvent, GovernanceExecutionContext], None]:
     """Create a fail-closed VALIDATOR_ROLE_CHANGE inbox handler."""
     if not isinstance(registry, ValidatorRegistry):
         raise TypeError("registry must be a ValidatorRegistry")
@@ -279,7 +307,15 @@ def validator_role_change_handler(
     if authority.registry is not registry:
         raise ValueError("governance authority must use the supplied validator registry")
 
-    def apply(event: GovernanceEvent) -> None:
+    def apply(event: GovernanceEvent, context: GovernanceExecutionContext) -> None:
+        if not isinstance(context, GovernanceExecutionContext):
+            raise GovernanceError("validator handler requires a governance execution context")
+        if (
+            context.network_id != event.network_id
+            or context.event_hash != event.event_hash
+            or context.action != event.action
+        ):
+            raise GovernanceError("validator handler execution context does not match the event")
         if not isinstance(event, GovernanceEvent) or not event.verify_integrity():
             raise GovernanceError("validator role-change event integrity is invalid")
         if event.action != "VALIDATOR_ROLE_CHANGE":
@@ -338,6 +374,7 @@ def validator_role_change_handler(
             governance_certificate=certificate,
             governance_event_hash=event.event_hash,
             governance_verification_time=event.created_at,
+            governance_execution_context=context,
         )
 
     return apply

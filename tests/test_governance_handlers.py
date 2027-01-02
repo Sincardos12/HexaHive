@@ -20,7 +20,23 @@ from hexahive.governance_handlers import (
     validator_register_handler,
 )
 from hexahive.governance_processor import GovernanceEventProcessor
+from hexahive.governance_execution import GovernanceExecutionContext
 from hexahive.validation import ValidatorRegistry
+
+
+def direct_context(registry, event, *, generation=1):
+    context = GovernanceExecutionContext.from_event(
+        event, worker_id="direct-test-worker", claim_generation=generation,
+    )
+    registry.install_execution_fence(context)
+    registry.validate_execution_fence(context)
+    return context
+
+
+def direct_apply(registry, authority, event):
+    context = direct_context(registry, event)
+    validator_register_handler(registry, authority)(event, context)
+    return context
 
 
 def setup_registration(tmp_path):
@@ -107,8 +123,8 @@ def test_validator_register_handler_recovers_crash_after_registry_commit(tmp_pat
     apply = validator_register_handler(registry, authority)
     calls = []
 
-    def crash_once(item):
-        apply(item)
+    def crash_once(item, context):
+        apply(item, context)
         calls.append(item.event_hash)
         if len(calls) == 1:
             raise RuntimeError("simulated crash after registry transaction committed")
@@ -146,13 +162,14 @@ def test_validator_register_handler_rejects_tampered_key_bytes(tmp_path):
         certificate=GovernanceCertificate.from_dict(event.certificate),
         created_at=event.created_at,
     )
+    context = direct_context(registry, changed_event)
     with pytest.raises(GovernanceError):
-        validator_register_handler(registry, authority)(changed_event)
+        validator_register_handler(registry, authority)(changed_event, context)
 
 
 def test_validator_register_event_receipt_survives_registry_restart(tmp_path):
     registry, authority, target, event, _ = setup_registration(tmp_path)
-    validator_register_handler(registry, authority)(event)
+    direct_apply(registry, authority, event)
 
     reopened_registry = ValidatorRegistry(registry.db_path)
     reopened_authority = GovernanceAuthority(
@@ -160,7 +177,11 @@ def test_validator_register_event_receipt_survives_registry_restart(tmp_path):
         genesis_signature=authority._genesis_signature,
     )
     reopened_registry.require_governance(reopened_authority)
-    validator_register_handler(reopened_registry, reopened_authority)(event)
+    context = GovernanceExecutionContext.from_event(
+        event, worker_id="direct-test-worker", claim_generation=2,
+    )
+    reopened_registry.install_execution_fence(context)
+    validator_register_handler(reopened_registry, reopened_authority)(event, context)
 
     key_id = reopened_registry.key_id(target.public_key())
     assert [item["event_type"] for item in reopened_registry.history(key_id)] == ["REGISTER"]
@@ -173,9 +194,9 @@ def test_validator_register_event_receipt_survives_registry_restart(tmp_path):
 
 def test_validator_register_rejects_reused_event_hash_with_different_payload(tmp_path):
     registry, authority, target, event, _ = setup_registration(tmp_path)
-    validator_register_handler(registry, authority)(event)
+    context = direct_apply(registry, authority, event)
 
-    with pytest.raises(ValueError, match="event hash conflicts with a different registration payload"):
+    with pytest.raises(ValueError, match="governance execution context does not match the registry mutation"):
         registry.register(
             "new-validator", target.public_key(),
             roles={"validator", "assessor"},
@@ -184,6 +205,7 @@ def test_validator_register_rejects_reused_event_hash_with_different_payload(tmp
             governance_event_hash=event.event_hash,
             governance_verification_time=event.created_at,
             governance_registration_version=event.payload["registration_version"],
+            governance_execution_context=context,
         )
 
 
@@ -191,7 +213,7 @@ def test_validator_register_rejects_reused_event_hash_with_different_payload(tmp
 def test_stale_registry_instance_cannot_register_a_durably_registered_key(tmp_path):
     registry, authority, target, event, _ = setup_registration(tmp_path)
     stale_registry = ValidatorRegistry(registry.db_path)
-    validator_register_handler(registry, authority)(event)
+    direct_apply(registry, authority, event)
 
     key_id = stale_registry.key_id(target.public_key())
     stale_event = {
@@ -204,6 +226,12 @@ def test_stale_registry_instance_cannot_register_a_durably_registered_key(tmp_pa
         "effective_at": event.payload["effective_at"],
     }
 
+    stale_context = GovernanceExecutionContext(
+        network_id=event.network_id, event_hash="9" * 64,
+        worker_id="stale-registry-test", claim_generation=1,
+        action="VALIDATOR_REGISTER", payload_hash="8" * 64,
+    )
+    stale_registry.install_execution_fence(stale_context)
     with pytest.raises(
         ValueError,
         match="validator key already has a durable lifecycle record",
@@ -216,6 +244,7 @@ def test_stale_registry_instance_cannot_register_a_durably_registered_key(tmp_pa
                 "8" * 64,
                 '{"registered":true}',
             ),
+            execution_context=stale_context,
         )
 
     with sqlite3.connect(registry.db_path) as conn:

@@ -18,6 +18,7 @@ from typing import Any, Callable
 
 import rfc8785
 
+from hexahive.governance_execution import GovernanceExecutionContext
 from hexahive.governance import (
     GovernanceAuthority,
     GovernanceError,
@@ -25,7 +26,11 @@ from hexahive.governance import (
     GovernanceEventLog,
 )
 
-Handler = Callable[[GovernanceEvent], None]
+Handler = Callable[..., None]
+_VALIDATOR_FENCED_ACTIONS = {
+    "VALIDATOR_REGISTER", "VALIDATOR_REVOKE",
+    "VALIDATOR_ROTATE", "VALIDATOR_ROLE_CHANGE",
+}
 _EVENT_ID_DOMAIN = b"HexaHive:GovernanceInboxEvent:v1\x00"
 
 
@@ -275,7 +280,17 @@ class GovernanceEventProcessor:
             else:
                 try:
                     event = GovernanceEvent.from_dict(event_data)
-                    handler(event)
+                    if action in _VALIDATOR_FENCED_ACTIONS:
+                        context = GovernanceExecutionContext.from_event(
+                            event, worker_id=self.worker_id,
+                            claim_generation=generation,
+                        )
+                        registry = self.authority.registry
+                        registry.install_execution_fence(context)
+                        registry.validate_execution_fence(context)
+                        handler(event, context)
+                    else:
+                        handler(event)
                 except Exception as exc:
                     self._finish(
                         event_id, self._failure_status(exc),

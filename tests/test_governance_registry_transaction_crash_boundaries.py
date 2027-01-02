@@ -7,6 +7,7 @@ import sqlite3
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from hexahive.governance_execution import GovernanceExecutionContext
 from hexahive.validation import ValidatorRegistry
 
 
@@ -29,15 +30,18 @@ class _CrashConnection(sqlite3.Connection):
         return result
 
 
-def _persist_registration_then_crash(db_path, event, receipt, crash_point):
+def _persist_registration_then_crash(db_path, event, receipt, execution_context, crash_point):
     # Initialize schema and projection normally, then inject process death only
     # into the connection used by the target persistence transaction.
     registry = ValidatorRegistry(db_path)
+    registry.install_execution_fence(execution_context)
     _CrashConnection.crash_point = crash_point
     registry._connect = lambda: sqlite3.connect(
         db_path, timeout=10, factory=_CrashConnection,
     )
-    registry._persist_events([event], applied_event=receipt)
+    registry._persist_events(
+        [event], applied_event=receipt, execution_context=execution_context,
+    )
 
 
 @pytest.mark.parametrize(
@@ -69,10 +73,15 @@ def test_process_death_preserves_lifecycle_and_receipt_atomicity(
     }
     receipt = ("a" * 64, "VALIDATOR_REGISTER", "b" * 64, "{}")
 
+    execution_context = GovernanceExecutionContext(
+        network_id="crash-boundary-testnet", event_hash=receipt[0],
+        worker_id="crash-injector", claim_generation=1,
+        action=receipt[1], payload_hash=receipt[2],
+    )
     context = multiprocessing.get_context("spawn")
     process = context.Process(
         target=_persist_registration_then_crash,
-        args=(db_path, event, receipt, crash_point),
+        args=(db_path, event, receipt, execution_context, crash_point),
     )
     process.start()
     process.join(timeout=30)

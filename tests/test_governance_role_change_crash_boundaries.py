@@ -6,6 +6,7 @@ import sqlite3
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from hexahive.governance_execution import GovernanceExecutionContext
 from hexahive.validation import ValidatorRegistry
 
 
@@ -29,8 +30,9 @@ class _RoleCrashConnection(sqlite3.Connection):
         return result
 
 
-def _persist_role_change_then_crash(db_path, event, receipt, crash_point):
+def _persist_role_change_then_crash(db_path, event, receipt, execution_context, crash_point):
     registry = ValidatorRegistry(db_path)
+    registry.install_execution_fence(execution_context)
     _RoleCrashConnection.crash_point = crash_point
 
     def connect():
@@ -41,7 +43,9 @@ def _persist_role_change_then_crash(db_path, event, receipt, crash_point):
         return conn
 
     registry._connect = connect
-    registry._persist_role_change(event, applied_event=receipt)
+    registry._persist_role_change(
+        event, applied_event=receipt, execution_context=execution_context,
+    )
 
 
 @pytest.mark.parametrize(
@@ -73,10 +77,15 @@ def test_role_change_process_death_preserves_role_and_receipt_atomicity(
     }
     receipt = ("c" * 64, "VALIDATOR_ROLE_CHANGE", "d" * 64, '{"changed":true}')
 
+    execution_context = GovernanceExecutionContext(
+        network_id="role-crash-testnet", event_hash=receipt[0],
+        worker_id="role-crash-injector", claim_generation=1,
+        action=receipt[1], payload_hash=receipt[2],
+    )
     context = multiprocessing.get_context("spawn")
     process = context.Process(
         target=_persist_role_change_then_crash,
-        args=(db_path, event, receipt, crash_point),
+        args=(db_path, event, receipt, execution_context, crash_point),
     )
     process.start()
     process.join(timeout=30)

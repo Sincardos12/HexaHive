@@ -368,6 +368,7 @@ class ValidatorRegistry:
     def _persist_events(
         self, events: list[dict[str, Any]], *,
         applied_event: tuple[str, str, str, str] | None = None,
+        execution_context: Any | None = None,
     ) -> str | None:
         """Persist lifecycle rows and an optional event receipt in one transaction.
 
@@ -385,6 +386,15 @@ class ValidatorRegistry:
             action = applied_event[1] if applied_event is not None else None
             if applied_event is not None:
                 event_hash, action, payload_hash, result_json = applied_event
+                if execution_context is None:
+                    raise ValueError("governance event application requires an execution context")
+                if (
+                    execution_context.event_hash != event_hash
+                    or execution_context.action != action
+                    or execution_context.payload_hash != payload_hash
+                ):
+                    raise ValueError("governance execution context does not match the registry mutation")
+                self._validate_execution_fence_in_transaction(conn, execution_context)
                 existing = conn.execute("""
                     SELECT action,payload_hash,result_json
                     FROM validator_registry_event_applications WHERE event_hash=?
@@ -524,6 +534,7 @@ class ValidatorRegistry:
     def _persist_role_change(
         self, event: dict[str, Any], *,
         applied_event: tuple[str, str, str, str] | None = None,
+        execution_context: Any | None = None,
     ) -> str | None:
         """Persist a time-aware role change and its receipt atomically."""
         if self.db_path is None:
@@ -535,6 +546,15 @@ class ValidatorRegistry:
             conn.execute("BEGIN IMMEDIATE")
             if applied_event is not None:
                 event_hash, action, payload_hash, result_json = applied_event
+                if execution_context is None:
+                    raise ValueError("governance role event requires an execution context")
+                if (
+                    execution_context.event_hash != event_hash
+                    or execution_context.action != action
+                    or execution_context.payload_hash != payload_hash
+                ):
+                    raise ValueError("governance execution context does not match the role mutation")
+                self._validate_execution_fence_in_transaction(conn, execution_context)
                 existing = conn.execute("""
                     SELECT action,payload_hash,result_json
                     FROM validator_registry_event_applications WHERE event_hash=?
@@ -663,9 +683,31 @@ class ValidatorRegistry:
         with self._connect() as conn:
             self._validate_execution_fence_in_transaction(conn, context)
 
-    def _applied_event(self, event_hash: str) -> sqlite3.Row | None:
+    def _validate_governance_execution_context(
+        self, context: Any, event_hash: str, action: str, payload_hash: str,
+    ) -> None:
+        """Validate immutable event binding and the currently committed destination fence."""
+        from hexahive.governance_execution import GovernanceExecutionContext
+
+        if not isinstance(context, GovernanceExecutionContext):
+            raise TypeError("governance execution context is required")
+        if (
+            context.event_hash != event_hash
+            or context.action != action
+            or context.payload_hash != payload_hash
+        ):
+            raise ValueError("governance execution context does not match the registry mutation")
         if self.db_path is None:
-            return None
+            raise ValueError("destination fencing requires persistent registry storage")
+        with self._connect() as conn:
+            self._validate_execution_fence_in_transaction(conn, context)
+
+    def _applied_event(
+        self, event_hash: str, context: Any, action: str, payload_hash: str,
+    ) -> sqlite3.Row | None:
+        if self.db_path is None:
+            raise ValueError("governance event application requires persistent registry storage")
+        self._validate_governance_execution_context(context, event_hash, action, payload_hash)
         with self._connect() as conn:
             return conn.execute("""
                 SELECT action,payload_hash,result_json
@@ -731,6 +773,7 @@ class ValidatorRegistry:
         governance_event_hash: str | None = None,
         governance_verification_time: int | None = None,
         governance_registration_version: int | None = None,
+        governance_execution_context: Any | None = None,
     ) -> str:
         if not isinstance(validator_id, str) or not validator_id or len(validator_id) > 128:
             raise ValueError("validator_id must contain 1..128 characters")
@@ -756,6 +799,10 @@ class ValidatorRegistry:
             raise ValueError("governance_verification_time must be a non-negative UTC Unix millisecond timestamp")
         if governance_event_hash is not None and self.db_path is None:
             raise ValueError("governance event application requires persistent registry storage")
+        if governance_event_hash is not None and governance_execution_context is None:
+            raise ValueError("governance event application requires a destination execution context")
+        if governance_event_hash is None and governance_execution_context is not None:
+            raise ValueError("governance execution context requires a governance event hash")
         if governance_verification_time is not None and governance_event_hash is None:
             raise ValueError("governance_verification_time requires a governance event hash")
         if governance_event_hash is not None and governance_verification_time is None:
@@ -776,7 +823,7 @@ class ValidatorRegistry:
             )
             payload_hash = hashlib.sha256(rfc8785.dumps(registration_payload)).hexdigest()
             if governance_event_hash is not None:
-                applied = self._applied_event(governance_event_hash)
+                applied = self._applied_event(governance_event_hash, governance_execution_context, "VALIDATOR_REGISTER", payload_hash)
                 if applied is not None:
                     if (
                         applied["action"] != "VALIDATOR_REGISTER"
@@ -816,7 +863,10 @@ class ValidatorRegistry:
                     governance_event_hash, "VALIDATOR_REGISTER", payload_hash,
                     json.dumps({"key_id": key_id}, sort_keys=True, separators=(",", ":")),
                 )
-            replay_result = self._persist_events([event], applied_event=application)
+            replay_result = self._persist_events(
+                [event], applied_event=application,
+                execution_context=governance_execution_context,
+            )
             if replay_result is not None:
                 self._reload_events()
                 return json.loads(replay_result)["key_id"]
@@ -832,6 +882,7 @@ class ValidatorRegistry:
         governance_certificate: Any | None = None,
         governance_event_hash: str | None = None,
         governance_verification_time: int | None = None,
+        governance_execution_context: Any | None = None,
     ) -> bool:
         timestamp = self._now_ms() if effective_at is None else effective_at
         if type(timestamp) is not int or timestamp < 0:
@@ -843,6 +894,10 @@ class ValidatorRegistry:
             raise ValueError("governance_event_hash must be a lowercase SHA-256 hash")
         if governance_event_hash is not None and self.db_path is None:
             raise ValueError("governance event application requires persistent registry storage")
+        if governance_event_hash is not None and governance_execution_context is None:
+            raise ValueError("governance event application requires a destination execution context")
+        if governance_event_hash is None and governance_execution_context is not None:
+            raise ValueError("governance execution context requires a governance event hash")
         if governance_verification_time is not None and governance_event_hash is None:
             raise ValueError("governance_verification_time requires a governance event hash")
         if governance_event_hash is not None and governance_verification_time is None:
@@ -864,7 +919,7 @@ class ValidatorRegistry:
             }
             payload_hash = hashlib.sha256(rfc8785.dumps(payload)).hexdigest()
             if governance_event_hash is not None:
-                applied = self._applied_event(governance_event_hash)
+                applied = self._applied_event(governance_event_hash, governance_execution_context, "VALIDATOR_REVOKE", payload_hash)
                 if applied is not None:
                     if (
                         applied["action"] != "VALIDATOR_REVOKE"
@@ -897,7 +952,10 @@ class ValidatorRegistry:
                     governance_event_hash, "VALIDATOR_REVOKE", payload_hash,
                     json.dumps({"revoked": True}, sort_keys=True, separators=(",", ":")),
                 )
-            replay_result = self._persist_events([event], applied_event=application)
+            replay_result = self._persist_events(
+                [event], applied_event=application,
+                execution_context=governance_execution_context,
+            )
             if replay_result is not None:
                 self._reload_events()
                 return bool(json.loads(replay_result)["revoked"])
@@ -921,6 +979,7 @@ class ValidatorRegistry:
         governance_event_hash: str | None = None,
         governance_verification_time: int | None = None,
         governance_new_registration_version: int | None = None,
+        governance_execution_context: Any | None = None,
     ) -> str:
         """Atomically revoke one key and register its successor for the same identity."""
         if not isinstance(new_public_key, Ed25519PublicKey):
@@ -935,6 +994,10 @@ class ValidatorRegistry:
             raise ValueError("governance_event_hash must be a lowercase SHA-256 hash")
         if governance_event_hash is not None and self.db_path is None:
             raise ValueError("governance event application requires persistent registry storage")
+        if governance_event_hash is not None and governance_execution_context is None:
+            raise ValueError("governance event application requires a destination execution context")
+        if governance_event_hash is None and governance_execution_context is not None:
+            raise ValueError("governance execution context requires a governance event hash")
         if governance_verification_time is not None and governance_event_hash is None:
             raise ValueError("governance_verification_time requires a governance event hash")
         if governance_event_hash is not None and governance_verification_time is None:
@@ -973,7 +1036,7 @@ class ValidatorRegistry:
             payload_hash = hashlib.sha256(rfc8785.dumps(payload)).hexdigest()
             new_key_id = payload["new_key_id"]
             if governance_event_hash is not None:
-                applied = self._applied_event(governance_event_hash)
+                applied = self._applied_event(governance_event_hash, governance_execution_context, "VALIDATOR_ROTATE", payload_hash)
                 if applied is not None:
                     if (
                         applied["action"] != "VALIDATOR_ROTATE"
@@ -1017,7 +1080,10 @@ class ValidatorRegistry:
                     governance_event_hash, "VALIDATOR_ROTATE", payload_hash,
                     json.dumps({"new_key_id": new_key_id}, sort_keys=True, separators=(",", ":")),
                 )
-            replay_result = self._persist_events(events, applied_event=application)
+            replay_result = self._persist_events(
+                events, applied_event=application,
+                execution_context=governance_execution_context,
+            )
             if replay_result is not None:
                 self._reload_events()
                 return json.loads(replay_result)["new_key_id"]
@@ -1044,6 +1110,7 @@ class ValidatorRegistry:
         governance_certificate: Any | None = None,
         governance_event_hash: str | None = None,
         governance_verification_time: int | None = None,
+        governance_execution_context: Any | None = None,
     ) -> bool:
         """Apply a governance-authorized, time-aware validator role change."""
         if not isinstance(roles, (set, frozenset)) or not roles:
@@ -1060,6 +1127,10 @@ class ValidatorRegistry:
             raise ValueError("governance_event_hash must be a lowercase SHA-256 hash")
         if governance_event_hash is not None and self.db_path is None:
             raise ValueError("governance event application requires persistent registry storage")
+        if governance_event_hash is not None and governance_execution_context is None:
+            raise ValueError("governance event application requires a destination execution context")
+        if governance_event_hash is None and governance_execution_context is not None:
+            raise ValueError("governance execution context requires a governance event hash")
         if governance_verification_time is not None and governance_event_hash is None:
             raise ValueError("governance_verification_time requires a governance event hash")
         if governance_event_hash is not None and governance_verification_time is None:
@@ -1079,7 +1150,7 @@ class ValidatorRegistry:
             )
             payload_hash = hashlib.sha256(rfc8785.dumps(payload)).hexdigest()
             if governance_event_hash is not None:
-                applied = self._applied_event(governance_event_hash)
+                applied = self._applied_event(governance_event_hash, governance_execution_context, "VALIDATOR_ROLE_CHANGE", payload_hash)
                 if applied is not None:
                     if (
                         applied["action"] != "VALIDATOR_ROLE_CHANGE"
@@ -1115,7 +1186,10 @@ class ValidatorRegistry:
                     governance_event_hash, "VALIDATOR_ROLE_CHANGE", payload_hash,
                     json.dumps({"changed": True}, sort_keys=True, separators=(",", ":")),
                 )
-            replay_result = self._persist_role_change(event, applied_event=application)
+            replay_result = self._persist_role_change(
+                event, applied_event=application,
+                execution_context=governance_execution_context,
+            )
             if replay_result is not None:
                 self._reload_events()
                 return bool(json.loads(replay_result)["changed"])

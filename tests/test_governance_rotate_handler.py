@@ -21,7 +21,17 @@ from hexahive.governance_handlers import (
     validator_rotate_handler,
 )
 from hexahive.governance_processor import GovernanceEventProcessor
+from hexahive.governance_execution import GovernanceExecutionContext
 from hexahive.validation import ValidatorRegistry
+
+
+def direct_context(registry, event, *, generation=1):
+    context = GovernanceExecutionContext.from_event(
+        event, worker_id="direct-test-worker", claim_generation=generation,
+    )
+    registry.install_execution_fence(context)
+    registry.validate_execution_fence(context)
+    return context
 
 
 def setup_rotation(tmp_path):
@@ -114,8 +124,8 @@ def test_validator_rotate_handler_retry_after_commit_is_idempotent(tmp_path):
     apply = validator_rotate_handler(registry, authority)
     calls = []
 
-    def crash_once(item):
-        apply(item)
+    def crash_once(item, context):
+        apply(item, context)
         calls.append(item.event_hash)
         if len(calls) == 1:
             raise RuntimeError("simulated crash after atomic key rotation")
@@ -152,14 +162,16 @@ def test_validator_rotate_handler_rejects_replacement_key_tampering(tmp_path):
         certificate=GovernanceCertificate.from_dict(event.certificate),
         created_at=event.created_at,
     )
+    context = direct_context(registry, tampered)
     with pytest.raises(GovernanceError):
-        validator_rotate_handler(registry, authority)(tampered)
+        validator_rotate_handler(registry, authority)(tampered, context)
 
 
 def test_stale_registry_instance_cannot_apply_a_second_rotation(tmp_path):
     registry, authority, _, new_private, old_key_id, event, _ = setup_rotation(tmp_path)
     stale_registry = ValidatorRegistry(registry.db_path)
-    validator_rotate_handler(registry, authority)(event)
+    context = direct_context(registry, event, generation=1)
+    validator_rotate_handler(registry, authority)(event, context)
 
     stale_old = stale_registry.resolve(old_key_id)
     assert stale_old is not None and stale_old.active is True
@@ -182,9 +194,16 @@ def test_stale_registry_instance_cannot_apply_a_second_rotation(tmp_path):
             "effective_at": event.payload["effective_at"],
         },
     ]
+    stale_context = GovernanceExecutionContext(
+        network_id=event.network_id, event_hash="c" * 64,
+        worker_id="stale-registry-test", claim_generation=1,
+        action="VALIDATOR_ROTATE", payload_hash="d" * 64,
+    )
+    stale_registry.install_execution_fence(stale_context)
     with pytest.raises(ValueError, match="conflicts with durable registry lifecycle state"):
         stale_registry._persist_events(
             events,
+            execution_context=stale_context,
             applied_event=("c" * 64, "VALIDATOR_ROTATE", "d" * 64, '{"new_key_id":"x"}'),
         )
     with sqlite3.connect(registry.db_path) as conn:
@@ -197,7 +216,8 @@ def test_stale_registry_instance_cannot_apply_a_second_rotation(tmp_path):
 
 def test_validator_rotate_rejects_reused_event_hash_with_different_payload(tmp_path):
     registry, authority, _, _, old_key_id, event, _ = setup_rotation(tmp_path)
-    validator_rotate_handler(registry, authority)(event)
+    context = direct_context(registry, event, generation=2)
+    validator_rotate_handler(registry, authority)(event, context)
 
     with pytest.raises(ValueError, match="event hash conflicts with a different rotation payload"):
         registry.rotate(
@@ -207,5 +227,6 @@ def test_validator_rotate_rejects_reused_event_hash_with_different_payload(tmp_p
             governance_certificate=GovernanceCertificate.from_dict(event.certificate),
             governance_event_hash=event.event_hash,
             governance_verification_time=event.created_at,
+            governance_execution_context=context,
             governance_new_registration_version=event.payload["new_registration_version"],
         )

@@ -20,7 +20,17 @@ from hexahive.governance_handlers import (
     validator_role_change_handler,
 )
 from hexahive.governance_processor import GovernanceEventProcessor
+from hexahive.governance_execution import GovernanceExecutionContext
 from hexahive.validation import ValidatorRegistry
+
+
+def direct_context(registry, event, *, generation=1):
+    context = GovernanceExecutionContext.from_event(
+        event, worker_id="direct-test-worker", claim_generation=generation,
+    )
+    registry.install_execution_fence(context)
+    registry.validate_execution_fence(context)
+    return context
 
 
 def setup_role_change(tmp_path):
@@ -143,7 +153,8 @@ def test_validator_role_change_is_time_aware_and_persistent(tmp_path):
 
 def test_removed_role_cannot_authorize_future_governance_approval(tmp_path):
     registry, authority, key_id, event, _, _, event_log, effective_at, genesis, target = setup_role_change(tmp_path)
-    validator_role_change_handler(registry, authority)(event)
+    context = direct_context(registry, event, generation=1)
+    validator_role_change_handler(registry, authority)(event, context)
     future_payload = {"purpose": "post-role-change"}
     future_proposal = GovernanceProposal.create(
         policy=authority.policy, action="TEST_AFTER_ROLE_CHANGE",
@@ -169,8 +180,8 @@ def test_validator_role_change_retry_after_commit_is_idempotent(tmp_path):
     apply = validator_role_change_handler(registry, authority)
     calls = []
 
-    def crash_once(item):
-        apply(item)
+    def crash_once(item, context):
+        apply(item, context)
         calls.append(item.event_hash)
         if len(calls) == 1:
             raise RuntimeError("simulated crash after durable role change")
@@ -204,13 +215,15 @@ def test_validator_role_change_rejects_certificate_payload_tampering(tmp_path):
         certificate=GovernanceCertificate.from_dict(event.certificate),
         created_at=event.created_at,
     )
+    context = direct_context(registry, tampered)
     with pytest.raises(GovernanceError):
-        validator_role_change_handler(registry, authority)(tampered)
+        validator_role_change_handler(registry, authority)(tampered, context)
 
 
 def test_validator_role_change_rejects_reused_event_hash_with_different_payload(tmp_path):
     registry, authority, key_id, event, _, _, _, _, _, _ = setup_role_change(tmp_path)
-    validator_role_change_handler(registry, authority)(event)
+    context = direct_context(registry, event, generation=2)
+    validator_role_change_handler(registry, authority)(event, context)
 
     with pytest.raises(ValueError, match="event hash conflicts with a different role-change payload"):
         registry.change_roles(
@@ -219,6 +232,7 @@ def test_validator_role_change_rejects_reused_event_hash_with_different_payload(
             governance_certificate=GovernanceCertificate.from_dict(event.certificate),
             governance_event_hash=event.event_hash,
             governance_verification_time=event.created_at,
+            governance_execution_context=context,
         )
 
 
@@ -226,7 +240,8 @@ def test_validator_role_change_rejects_reused_event_hash_with_different_payload(
 def test_stale_registry_instance_cannot_apply_a_second_role_change(tmp_path):
     registry, authority, key_id, event, _, _, _, _, _, _ = setup_role_change(tmp_path)
     stale_registry = ValidatorRegistry(registry.db_path)
-    validator_role_change_handler(registry, authority)(event)
+    context = direct_context(registry, event, generation=3)
+    validator_role_change_handler(registry, authority)(event, context)
 
     stale_identity = stale_registry.resolve(key_id)
     assert stale_identity is not None
@@ -240,6 +255,12 @@ def test_stale_registry_instance_cannot_apply_a_second_role_change(tmp_path):
         "effective_at": event.payload["effective_at"],
     }
 
+    stale_context = GovernanceExecutionContext(
+        network_id=event.network_id, event_hash="c" * 64,
+        worker_id="stale-registry-test", claim_generation=1,
+        action="VALIDATOR_ROLE_CHANGE", payload_hash="d" * 64,
+    )
+    stale_registry.install_execution_fence(stale_context)
     # The durable row already occupies this key/timestamp pair. A stale
     # instance cannot append a duplicate transition at the same effective time.
     with pytest.raises(
@@ -248,6 +269,7 @@ def test_stale_registry_instance_cannot_apply_a_second_role_change(tmp_path):
     ):
         stale_registry._persist_role_change(
             stale_role_event,
+            execution_context=stale_context,
             applied_event=(
                 "e" * 64,
                 "VALIDATOR_ROLE_CHANGE",
