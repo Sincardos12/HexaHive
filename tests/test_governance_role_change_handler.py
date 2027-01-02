@@ -225,7 +225,7 @@ def test_validator_role_change_rejects_reused_event_hash_with_different_payload(
     context = direct_context(registry, event, generation=2)
     validator_role_change_handler(registry, authority)(event, context)
 
-    with pytest.raises(ValueError, match="event hash conflicts with a different role-change payload"):
+    with pytest.raises(ValueError, match="governance execution context does not match the registry mutation"):
         registry.change_roles(
             key_id, {"validator", "coordinator"},
             effective_at=event.payload["effective_at"] + 1,

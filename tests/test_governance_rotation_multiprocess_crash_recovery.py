@@ -34,8 +34,8 @@ def _rotation_process(
     if crash_after_durable_apply:
         apply = handlers["VALIDATOR_ROTATE"]
 
-        def crash_after_apply(item):
-            apply(item)
+        def crash_after_apply(item, execution_context):
+            apply(item, execution_context)
             # Rotation's REVOKE+REGISTER rows and event receipt are durable.
             # Exit before the processor can persist inbox status APPLIED.
             os._exit(23)

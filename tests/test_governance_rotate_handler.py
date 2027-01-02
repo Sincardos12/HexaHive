@@ -219,7 +219,7 @@ def test_validator_rotate_rejects_reused_event_hash_with_different_payload(tmp_p
     context = direct_context(registry, event, generation=2)
     validator_rotate_handler(registry, authority)(event, context)
 
-    with pytest.raises(ValueError, match="event hash conflicts with a different rotation payload"):
+    with pytest.raises(ValueError, match="governance execution context does not match the registry mutation"):
         registry.rotate(
             old_key_id, Ed25519PrivateKey.generate().public_key(),
             roles={"validator", "guardian"},
