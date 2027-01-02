@@ -36,9 +36,14 @@ def _persist_registration_then_crash(db_path, event, receipt, execution_context,
     registry = ValidatorRegistry(db_path)
     registry.install_execution_fence(execution_context)
     _CrashConnection.crash_point = crash_point
-    registry._connect = lambda: sqlite3.connect(
-        db_path, timeout=10, factory=_CrashConnection,
-    )
+    def connect():
+        conn = sqlite3.connect(
+            db_path, timeout=10, factory=_CrashConnection,
+        )
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    registry._connect = connect
     registry._persist_events(
         [event], applied_event=receipt, execution_context=execution_context,
     )

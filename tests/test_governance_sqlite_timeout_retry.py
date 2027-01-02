@@ -130,7 +130,10 @@ def test_builtin_ten_second_busy_timeout_rolls_back_then_same_event_can_retry(tm
     # Reusing the receipt hash with a different payload remains rejected.
     conflicting = _application("a" * 64, "c" * 64)
     try:
-        registry._persist_events([event_row], applied_event=conflicting)
+        registry._persist_events(
+            [event_row], applied_event=conflicting,
+            execution_context=execution_context,
+        )
     except ValueError as exc:
         assert "execution context does not match the registry mutation" in str(exc)
     else:
@@ -157,7 +160,7 @@ def test_two_distinct_revoke_events_for_same_registration_serialize_to_one_mutat
                 execution_contexts[index], ready_queue, start_event, result_queue,
             ),
         )
-        for application in applications
+        for index, application in enumerate(applications)
     ]
     for worker in workers:
         worker.start()
