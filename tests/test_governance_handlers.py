@@ -1,3 +1,4 @@
+import multiprocessing
 import sqlite3
 import time
 
@@ -98,6 +99,54 @@ def setup_registration(tmp_path):
     return registry, authority, target, event, event_log
 
 
+
+def _fenced_registration_worker(
+    registry_path, governance_path, policy, genesis_signature,
+    event, execution_context, owner_ready, owner_released, result_queue,
+    worker_label,
+):
+    registry = ValidatorRegistry(registry_path)
+    authority = GovernanceAuthority(
+        governance_path, policy, registry,
+        genesis_signature=genesis_signature,
+    )
+    registry.require_governance(authority)
+    handler = validator_register_handler(registry, authority)
+
+    if worker_label == "A":
+        registry.install_execution_fence(execution_context)
+        owner_ready.set()
+        if not owner_released.wait(timeout=20):
+            result_queue.put({"worker": "A", "status": "TIMEOUT"})
+            return
+        try:
+            handler(event, execution_context)
+        except Exception as exc:
+            result_queue.put({
+                "worker": "A", "status": "REJECTED",
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+        else:
+            result_queue.put({"worker": "A", "status": "UNEXPECTED_APPLY"})
+        return
+
+    if not owner_ready.wait(timeout=20):
+        result_queue.put({"worker": "B", "status": "TIMEOUT"})
+        owner_released.set()
+        return
+    try:
+        registry.install_execution_fence(execution_context)
+        handler(event, execution_context)
+        result_queue.put({"worker": "B", "status": "APPLIED"})
+    except Exception as exc:
+        result_queue.put({
+            "worker": "B", "status": "ERROR",
+            "error": f"{type(exc).__name__}: {exc}",
+        })
+    finally:
+        owner_released.set()
+
+
 def test_validator_register_handler_applies_and_persists_event_receipt(tmp_path):
     registry, authority, target, event, event_log = setup_registration(tmp_path)
     processor = GovernanceEventProcessor(
@@ -116,6 +165,96 @@ def test_validator_register_handler_applies_and_persists_event_receipt(tmp_path)
             "SELECT event_hash,action FROM validator_registry_event_applications"
         ).fetchall()
     assert rows == [(event.event_hash, "VALIDATOR_REGISTER")]
+
+
+
+def test_stale_worker_is_rejected_after_destination_ownership_transfer(tmp_path):
+    registry, authority, target, event, _ = setup_registration(tmp_path)
+    ctx = multiprocessing.get_context("spawn")
+    owner_ready, owner_released, results = ctx.Event(), ctx.Event(), ctx.Queue()
+    context_a = GovernanceExecutionContext.from_event(
+        event, worker_id="worker-A", claim_generation=1,
+    )
+    context_b = GovernanceExecutionContext.from_event(
+        event, worker_id="worker-B", claim_generation=2,
+    )
+
+    worker_a = ctx.Process(
+        target=_fenced_registration_worker,
+        args=(
+            registry.db_path, authority.database_path, authority.policy,
+            authority._genesis_signature, event, context_a,
+            owner_ready, owner_released, results, "A",
+        ),
+    )
+    worker_b = ctx.Process(
+        target=_fenced_registration_worker,
+        args=(
+            registry.db_path, authority.database_path, authority.policy,
+            authority._genesis_signature, event, context_b,
+            owner_ready, owner_released, results, "B",
+        ),
+    )
+    worker_a.start()
+    worker_b.start()
+    outcomes = [results.get(timeout=30) for _ in range(2)]
+    for worker in (worker_a, worker_b):
+        worker.join(timeout=30)
+        if worker.is_alive():
+            worker.terminate()
+            worker.join()
+        assert worker.exitcode == 0
+
+    assert {item["worker"]: item["status"] for item in outcomes} == {
+        "A": "REJECTED", "B": "APPLIED",
+    }
+    stale = next(item for item in outcomes if item["worker"] == "A")
+    assert "not the active destination fence" in stale["error"]
+
+    key_id = registry.key_id(target.public_key())
+    with sqlite3.connect(registry.db_path) as conn:
+        lifecycle_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_events WHERE key_id=?",
+            (key_id,),
+        ).fetchone()[0]
+        receipt_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+    assert lifecycle_count == 1
+    assert receipt_count == 1
+
+
+def test_final_registry_transaction_rechecks_fence_after_early_receipt_check(
+    tmp_path, monkeypatch,
+):
+    registry, authority, target, event, _ = setup_registration(tmp_path)
+    context_a = direct_context(registry, event)
+    context_b = GovernanceExecutionContext.from_event(
+        event, worker_id="replacement-worker", claim_generation=2,
+    )
+    original_persist = registry._persist_events
+
+    def transfer_before_final_transaction(*args, **kwargs):
+        registry.install_execution_fence(context_b)
+        return original_persist(*args, **kwargs)
+
+    monkeypatch.setattr(registry, "_persist_events", transfer_before_final_transaction)
+    with pytest.raises(ValueError, match="not the active destination fence"):
+        validator_register_handler(registry, authority)(event, context_a)
+
+    key_id = registry.key_id(target.public_key())
+    with sqlite3.connect(registry.db_path) as conn:
+        lifecycle_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_events WHERE key_id=?",
+            (key_id,),
+        ).fetchone()[0]
+        receipt_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+    assert lifecycle_count == 0
+    assert receipt_count == 0
 
 
 def test_validator_register_handler_recovers_crash_after_registry_commit(tmp_path):
