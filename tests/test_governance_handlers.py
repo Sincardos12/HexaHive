@@ -1,5 +1,6 @@
 import multiprocessing
 import sqlite3
+import threading
 import time
 
 import pytest
@@ -21,7 +22,9 @@ from hexahive.governance_handlers import (
     validator_register_handler,
 )
 from hexahive.governance_processor import GovernanceEventProcessor
-from hexahive.governance_execution import GovernanceExecutionContext
+from hexahive.governance_execution import (
+    GovernanceExecutionContext, canonical_governance_payload_hash,
+)
 from hexahive.validation import ValidatorRegistry
 
 
@@ -255,6 +258,63 @@ def test_final_registry_transaction_rechecks_fence_after_early_receipt_check(
         ).fetchone()[0]
     assert lifecycle_count == 0
     assert receipt_count == 0
+
+
+
+def test_receipt_lookup_serializes_with_destination_fence_transfer(tmp_path, monkeypatch):
+    registry, authority, target, event, _ = setup_registration(tmp_path)
+    context_a = direct_context(registry, event)
+    validator_register_handler(registry, authority)(event, context_a)
+    context_b = GovernanceExecutionContext.from_event(
+        event, worker_id="replacement-receipt-worker", claim_generation=2,
+    )
+
+    fence_checked = threading.Event()
+    release_lookup = threading.Event()
+    transfer_started = threading.Event()
+    transfer_completed = threading.Event()
+    lookup_result = {}
+    original_validate = registry._validate_execution_fence_in_transaction
+
+    def pause_after_fence_validation(conn, context):
+        original_validate(conn, context)
+        fence_checked.set()
+        if not release_lookup.wait(timeout=10):
+            raise RuntimeError("receipt lookup test release timed out")
+
+    monkeypatch.setattr(
+        registry, "_validate_execution_fence_in_transaction",
+        pause_after_fence_validation,
+    )
+
+    def lookup_receipt():
+        lookup_result["receipt"] = registry._applied_event(
+            event.event_hash, context_a, event.action,
+            canonical_governance_payload_hash(event.payload),
+        )
+
+    def transfer_fence():
+        transfer_started.set()
+        registry.install_execution_fence(context_b)
+        transfer_completed.set()
+
+    lookup_thread = threading.Thread(target=lookup_receipt)
+    lookup_thread.start()
+    assert fence_checked.wait(timeout=10)
+    transfer_thread = threading.Thread(target=transfer_fence)
+    transfer_thread.start()
+    assert transfer_started.wait(timeout=10)
+    time.sleep(0.1)
+    assert not transfer_completed.is_set(), "fence transfer must wait for the receipt read transaction"
+
+    release_lookup.set()
+    lookup_thread.join(timeout=10)
+    transfer_thread.join(timeout=10)
+    assert not lookup_thread.is_alive()
+    assert not transfer_thread.is_alive()
+    assert lookup_result["receipt"] is not None
+    assert transfer_completed.is_set()
+    registry.validate_execution_fence(context_b)
 
 
 def test_validator_register_handler_recovers_crash_after_registry_commit(tmp_path):

@@ -683,12 +683,14 @@ class ValidatorRegistry:
         with self._connect() as conn:
             self._validate_execution_fence_in_transaction(conn, context)
 
-    def _validate_governance_execution_context(
-        self, context: Any, event_hash: str, action: str, payload_hash: str,
-    ) -> None:
-        """Validate immutable event binding and the currently committed destination fence."""
+    def _applied_event(
+        self, event_hash: str, context: Any, action: str, payload_hash: str,
+    ) -> sqlite3.Row | None:
+        """Read a receipt while holding the same SQLite write reservation as fence validation."""
         from hexahive.governance_execution import GovernanceExecutionContext
 
+        if self.db_path is None:
+            raise ValueError("governance event application requires persistent registry storage")
         if not isinstance(context, GovernanceExecutionContext):
             raise TypeError("governance execution context is required")
         if (
@@ -697,18 +699,12 @@ class ValidatorRegistry:
             or context.payload_hash != payload_hash
         ):
             raise ValueError("governance execution context does not match the registry mutation")
-        if self.db_path is None:
-            raise ValueError("destination fencing requires persistent registry storage")
         with self._connect() as conn:
+            # Serialize fence validation and receipt lookup against ownership
+            # transfer. Otherwise a replacement worker could advance the fence
+            # between two independent SELECT statements.
+            conn.execute("BEGIN IMMEDIATE")
             self._validate_execution_fence_in_transaction(conn, context)
-
-    def _applied_event(
-        self, event_hash: str, context: Any, action: str, payload_hash: str,
-    ) -> sqlite3.Row | None:
-        if self.db_path is None:
-            raise ValueError("governance event application requires persistent registry storage")
-        self._validate_governance_execution_context(context, event_hash, action, payload_hash)
-        with self._connect() as conn:
             return conn.execute("""
                 SELECT action,payload_hash,result_json
                 FROM validator_registry_event_applications WHERE event_hash=?
