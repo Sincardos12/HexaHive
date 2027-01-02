@@ -149,6 +149,21 @@ def test_validator_rotate_handler_retry_after_commit_is_idempotent(tmp_path):
     assert count == 1
 
 
+
+def test_rotate_handler_rejects_stale_context_after_receipt_commit(tmp_path):
+    setup = setup_rotation(tmp_path)
+    registry, authority, event = setup[0], setup[1], setup[5]
+    context_a = direct_context(registry, event)
+    validator_rotate_handler(registry, authority)(event, context_a)
+    context_b = GovernanceExecutionContext.from_event(
+        event, worker_id="replacement-worker", claim_generation=2,
+    )
+    registry.install_execution_fence(context_b)
+
+    with pytest.raises(ValueError, match="not the active destination fence"):
+        validator_rotate_handler(registry, authority)(event, context_a)
+
+
 def test_validator_rotate_handler_rejects_replacement_key_tampering(tmp_path):
     registry, authority, _, _, _, event, _ = setup_rotation(tmp_path)
     changed_payload = dict(event.payload)

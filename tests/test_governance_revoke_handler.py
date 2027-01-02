@@ -145,6 +145,21 @@ def test_validator_revoke_handler_retry_after_registry_commit_is_idempotent(tmp_
     assert count == 1
 
 
+
+def test_revoke_handler_rejects_stale_context_after_receipt_commit(tmp_path):
+    setup = setup_revocation(tmp_path)
+    registry, authority, event = setup[0], setup[1], setup[3]
+    context_a = direct_context(registry, event)
+    validator_revoke_handler(registry, authority)(event, context_a)
+    context_b = GovernanceExecutionContext.from_event(
+        event, worker_id="replacement-worker", claim_generation=2,
+    )
+    registry.install_execution_fence(context_b)
+
+    with pytest.raises(ValueError, match="not the active destination fence"):
+        validator_revoke_handler(registry, authority)(event, context_a)
+
+
 def test_validator_revoke_handler_rejects_certificate_payload_tampering(tmp_path):
     registry, authority, _, event, _ = setup_revocation(tmp_path)
     changed_payload = dict(event.payload)

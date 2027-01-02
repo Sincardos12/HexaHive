@@ -204,6 +204,49 @@ def test_validator_role_change_retry_after_commit_is_idempotent(tmp_path):
     assert count == 1
 
 
+def test_role_change_handler_rejects_stale_context_after_receipt_commit(tmp_path):
+    setup = setup_role_change(tmp_path)
+    registry, authority, event = setup[0], setup[1], setup[3]
+    context_a = direct_context(registry, event)
+    validator_role_change_handler(registry, authority)(event, context_a)
+    context_b = GovernanceExecutionContext.from_event(
+        event, worker_id="replacement-worker", claim_generation=2,
+    )
+    registry.install_execution_fence(context_b)
+
+    with pytest.raises(ValueError, match="not the active destination fence"):
+        validator_role_change_handler(registry, authority)(event, context_a)
+
+
+def test_role_change_final_transaction_rechecks_destination_fence(tmp_path, monkeypatch):
+    registry, authority, key_id, event, *_ = setup_role_change(tmp_path)
+    context_a = direct_context(registry, event)
+    context_b = GovernanceExecutionContext.from_event(
+        event, worker_id="replacement-role-worker", claim_generation=2,
+    )
+    original_persist = registry._persist_role_change
+
+    def transfer_before_final_transaction(*args, **kwargs):
+        registry.install_execution_fence(context_b)
+        return original_persist(*args, **kwargs)
+
+    monkeypatch.setattr(registry, "_persist_role_change", transfer_before_final_transaction)
+    with pytest.raises(ValueError, match="not the active destination fence"):
+        validator_role_change_handler(registry, authority)(event, context_a)
+
+    with sqlite3.connect(registry.db_path) as conn:
+        role_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_role_events WHERE key_id=?",
+            (key_id,),
+        ).fetchone()[0]
+        receipt_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+    assert role_count == 0
+    assert receipt_count == 0
+
+
 def test_validator_role_change_rejects_certificate_payload_tampering(tmp_path):
     registry, authority, _, event, _, _, _, _, _, _ = setup_role_change(tmp_path)
     changed_payload = dict(event.payload)
