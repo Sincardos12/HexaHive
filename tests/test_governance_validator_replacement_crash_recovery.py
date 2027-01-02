@@ -222,6 +222,7 @@ def _lease_race_worker(
         governance_path, policy, registry,
         genesis_signature=genesis_signature,
     )
+    registry.require_governance(authority)
     handlers = build_governance_handlers(registry, authority)
 
     if role == "A":
