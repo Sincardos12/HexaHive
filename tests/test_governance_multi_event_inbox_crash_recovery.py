@@ -45,7 +45,7 @@ def _multi_event_registration_worker(
 
     processor = GovernanceEventProcessor(
         inbox_path, GovernanceEventLog(event_log_path), authority, handlers,
-        claim_lease_ms=300,
+        claim_lease_ms=3000,
     )
     for event in events:
         processor.ingest(event)
@@ -181,7 +181,11 @@ def test_multiple_events_in_one_inbox_recover_in_order_after_os_process_crash(tm
     # registration receipt is already durable, so each retry must replay
     # idempotently and crash again before the inbox can record APPLIED.
     for crash_cycle in range(2):
-        time.sleep(0.4)  # let the previous crashed worker's lease expire
+        with sqlite3.connect(crash_inbox) as conn:
+            conn.execute(
+                "UPDATE governance_event_inbox SET lease_expires_at=0 WHERE event_id=?",
+                (GovernanceEventProcessor.event_id(events[0]),),
+            )
         cycle_ready = ctx.Queue()
         cycle_results = ctx.Queue()
         cycle_start = ctx.Event()
@@ -202,7 +206,11 @@ def test_multiple_events_in_one_inbox_recover_in_order_after_os_process_crash(tm
             repeated_crash.join()
         assert repeated_crash.exitcode == 23
 
-    time.sleep(0.4)  # let the final crashed worker's lease expire
+    with sqlite3.connect(crash_inbox) as conn:
+        conn.execute(
+            "UPDATE governance_event_inbox SET lease_expires_at=0 WHERE event_id=?",
+            (GovernanceEventProcessor.event_id(events[0]),),
+        )
     restart_ready, restart_results = ctx.Queue(), ctx.Queue()
     restart_start = ctx.Event()
     restart_start.set()

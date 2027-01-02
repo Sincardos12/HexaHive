@@ -43,7 +43,7 @@ def _role_change_process(
 
     processor = GovernanceEventProcessor(
         inbox_path, GovernanceEventLog(event_log_path), authority, handlers,
-        claim_lease_ms=300,
+        claim_lease_ms=3000,
     )
     processor.ingest(event)
     ready_queue.put("ready")
@@ -56,8 +56,12 @@ def _role_change_process(
             "recovered_attempts": status["attempts"] if status else None,
         })
         if status and status["status"] == "APPLYING":
-            # The prior process died without releasing its short test lease.
-            time.sleep(0.4)
+            # Recreate lease expiry explicitly; keep a generous replacement lease.
+            with sqlite3.connect(inbox_path) as conn:
+                conn.execute(
+                    "UPDATE governance_event_inbox SET lease_expires_at=0 WHERE event_id=?",
+                    (processor.event_id(event),),
+                )
         result = processor.process_next(event.network_id)
         result_queue.put({
             "status": result["status"] if result else None,
