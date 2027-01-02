@@ -232,9 +232,10 @@ def _lease_race_worker(
             nonlocal validation_calls
             validation_calls += 1
             original_validate(conn, context)
-            # Call one is the early receipt probe. Pause only on call two,
-            # inside _persist_events after its BEGIN IMMEDIATE has succeeded.
-            if validation_calls == 2:
+            # The processor validates the installed fence first, then the handler
+            # probes the receipt. Pause on call three, inside _persist_events
+            # after its BEGIN IMMEDIATE has succeeded.
+            if validation_calls == 3:
                 entered_transaction.set()
                 if not release_transaction.wait(timeout=30):
                     raise RuntimeError("lease race transaction release timed out")
