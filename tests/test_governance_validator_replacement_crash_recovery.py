@@ -210,7 +210,7 @@ def test_replacement_worker_recovers_each_validator_action_after_process_crash(
 def _lease_race_worker(
     role, registry_path, governance_path, inbox_path, event_log_path,
     policy, genesis_signature, event, entered_transaction, release_transaction,
-    fence_attempting, result_queue,
+    fence_attempting, result_queue, fence_installed=None,
 ):
     """Run real revoke application with process barriers around its DB transaction."""
     from hexahive.governance import GovernanceAuthority, GovernanceEventLog
@@ -225,7 +225,18 @@ def _lease_race_worker(
     registry.require_governance(authority)
     handlers = build_governance_handlers(registry, authority)
 
-    if role in {"A", "A_CRASH"}:
+    if role == "A_STALE":
+        original_applied = registry._applied_event
+
+        def pause_after_receipt_probe(*args, **kwargs):
+            result = original_applied(*args, **kwargs)
+            entered_transaction.set()
+            if not release_transaction.wait(timeout=30):
+                raise RuntimeError("stale worker release timed out")
+            return result
+
+        registry._applied_event = pause_after_receipt_probe
+    elif role in {"A", "A_CRASH"}:
         original_validate = registry._validate_execution_fence_in_transaction
         validation_calls = 0
 
@@ -249,7 +260,10 @@ def _lease_race_worker(
 
         def signal_fence_attempt(context):
             fence_attempting.set()
-            return original_install(context)
+            result = original_install(context)
+            if fence_installed is not None:
+                fence_installed.set()
+            return result
 
         registry.install_execution_fence = signal_fence_attempt
 
@@ -269,7 +283,7 @@ def _lease_race_worker(
     try:
         result = processor.process_next(event.network_id)
         stale_finish = None
-        if role == "A":
+        if role in {"A", "A_STALE"}:
             stale_finish = processor._finish(
                 processor.event_id(event), "FAILED_PERMANENT",
                 "stale worker completion probe", 1,
@@ -483,6 +497,101 @@ def test_revoke_replacement_fence_recovers_when_old_worker_crashes_while_waited_
         assert reopened_registry.resolve(
             key_id, at_time=event.payload["effective_at"] + 1,
         ).active is False
+    finally:
+        release_a.set()
+        for process in (worker_a, worker_b):
+            if process.pid is not None:
+                process.join(timeout=5)
+                if process.is_alive():
+                    process.terminate()
+                    process.join(timeout=5)
+        results.close()
+        results.join_thread()
+
+
+def test_revoke_old_worker_is_rejected_after_generation_two_fence_commits(tmp_path):
+    """A pauses after receipt probe; B commits generation 2 before A mutates."""
+    ctx = multiprocessing.get_context("spawn")
+    registry, authority, key_id, event, event_log = setup_revocation(tmp_path)
+    inbox_path = str(tmp_path / "inbox-stale.db")
+    processor = GovernanceEventProcessor(
+        inbox_path, event_log, authority,
+        build_governance_handlers(registry, authority), claim_lease_ms=300,
+    )
+    event_id = processor.ingest(event)
+
+    a_after_receipt = ctx.Event()
+    release_a = ctx.Event()
+    b_fence_attempting = ctx.Event()
+    b_fence_installed = ctx.Event()
+    results = ctx.Queue()
+    args = (
+        registry.db_path, authority.database_path, inbox_path,
+        event_log.db_path, authority.policy, authority._genesis_signature,
+        event, a_after_receipt, release_a, b_fence_attempting, results,
+        b_fence_installed,
+    )
+    worker_a = ctx.Process(target=_lease_race_worker, args=("A_STALE", *args))
+    worker_b = ctx.Process(target=_lease_race_worker, args=("B", *args))
+
+    try:
+        worker_a.start()
+        assert a_after_receipt.wait(timeout=20), "worker A did not finish its early receipt probe"
+        with sqlite3.connect(inbox_path) as conn:
+            conn.execute(
+                "UPDATE governance_event_inbox SET lease_expires_at=0 WHERE event_id=?",
+                (event_id,),
+            )
+        worker_b.start()
+        assert b_fence_attempting.wait(timeout=20), "worker B did not attempt fence transfer"
+        assert b_fence_installed.wait(timeout=20), "worker B did not commit generation-2 fence"
+
+        with sqlite3.connect(registry.db_path) as conn:
+            active_fence = conn.execute(
+                "SELECT worker_id,claim_generation FROM validator_registry_execution_fences WHERE event_hash=?",
+                (event.event_hash,),
+            ).fetchone()
+        assert active_fence is not None
+        assert active_fence[1] == 2
+
+        # A now resumes only after the higher-generation fence is committed.
+        release_a.set()
+        outcomes = [results.get(timeout=30) for _ in range(2)]
+        worker_a.join(timeout=20)
+        worker_b.join(timeout=20)
+        assert not worker_a.is_alive()
+        assert not worker_b.is_alive()
+        assert worker_a.exitcode == 0
+        assert worker_b.exitcode == 0
+
+        by_role = {item["role"]: item for item in outcomes}
+        assert by_role["B"]["status"] == "APPLIED"
+        assert by_role["B"]["generation"] == 2
+        assert by_role["A"]["stale_finish"] is False
+
+        with sqlite3.connect(registry.db_path) as conn:
+            lifecycle = conn.execute(
+                "SELECT event_type FROM validator_registry_events WHERE key_id=? ORDER BY event_id",
+                (key_id,),
+            ).fetchall()
+            receipt = conn.execute(
+                "SELECT action FROM validator_registry_event_applications WHERE event_hash=?",
+                (event.event_hash,),
+            ).fetchall()
+            final_fence = conn.execute(
+                "SELECT worker_id,claim_generation FROM validator_registry_execution_fences WHERE event_hash=?",
+                (event.event_hash,),
+            ).fetchone()
+        with sqlite3.connect(inbox_path) as conn:
+            inbox = conn.execute(
+                "SELECT status,worker_id,claim_generation FROM governance_event_inbox WHERE event_id=?",
+                (event_id,),
+            ).fetchone()
+
+        assert lifecycle == [("REGISTER",), ("REVOKE",)]
+        assert receipt == [("VALIDATOR_REVOKE",)]
+        assert final_fence == (by_role["B"]["worker_id"], 2)
+        assert inbox == ("APPLIED", None, 2)
     finally:
         release_a.set()
         for process in (worker_a, worker_b):
