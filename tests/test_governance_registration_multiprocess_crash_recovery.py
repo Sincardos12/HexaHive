@@ -57,7 +57,13 @@ def _registration_process(
             "recovered_attempts": status["attempts"] if status else None,
         })
         if status and status["status"] == "APPLYING":
-            time.sleep(0.4)
+            # Simulate lease expiry directly instead of relying on a short
+            # wall-clock sleep; leave ample time for the replacement handler.
+            with sqlite3.connect(inbox_path) as conn:
+                conn.execute(
+                    "UPDATE governance_event_inbox SET lease_expires_at=0 WHERE event_id=?",
+                    (processor.event_id(event),),
+                )
         result = processor.process_next(event.network_id)
         result_queue.put({
             "status": result["status"] if result else None,
