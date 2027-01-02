@@ -305,7 +305,11 @@ def test_receipt_lookup_serializes_with_destination_fence_transfer(tmp_path, mon
     transfer_thread = threading.Thread(target=transfer_fence)
     transfer_thread.start()
     assert transfer_started.wait(timeout=10)
-    time.sleep(0.1)
+    # The receipt lookup holds BEGIN IMMEDIATE. Verify the write reservation
+    # directly instead of inferring it from a timing-based sleep.
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        with sqlite3.connect(registry.db_path, timeout=0) as probe:
+            probe.execute("BEGIN IMMEDIATE")
     assert not transfer_completed.is_set(), "fence transfer must wait for the receipt read transaction"
 
     release_lookup.set()
@@ -512,10 +516,13 @@ def test_replacement_generation_recovers_destination_crash_and_replay_is_idempot
     processor = GovernanceEventProcessor(
         inbox_path, event_log, authority,
         build_governance_handlers(registry, authority),
-        claim_lease_ms=300,
+        claim_lease_ms=3000,
     )
     event_id = processor.ingest(event)
 
+    # This legacy injector passes a live processor object into the child and
+    # therefore relies on POSIX fork. GitHub Actions currently runs on Ubuntu;
+    # the new lease/fence race tests use spawn for portable process startup.
     context = multiprocessing.get_context("fork")
     crashed_worker = context.Process(
         target=_crash_register_after_lifecycle_insert,
