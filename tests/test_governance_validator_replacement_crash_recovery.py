@@ -226,12 +226,18 @@ def _lease_race_worker(
 
     if role == "A":
         original_validate = registry._validate_execution_fence_in_transaction
+        validation_calls = 0
 
         def pause_inside_transaction(conn, context):
+            nonlocal validation_calls
+            validation_calls += 1
             original_validate(conn, context)
-            entered_transaction.set()
-            if not release_transaction.wait(timeout=30):
-                raise RuntimeError("lease race transaction release timed out")
+            # Call one is the early receipt probe. Pause only on call two,
+            # inside _persist_events after its BEGIN IMMEDIATE has succeeded.
+            if validation_calls == 2:
+                entered_transaction.set()
+                if not release_transaction.wait(timeout=30):
+                    raise RuntimeError("lease race transaction release timed out")
 
         registry._validate_execution_fence_in_transaction = pause_inside_transaction
     else:
