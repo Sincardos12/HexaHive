@@ -97,6 +97,17 @@ class ValidatorRegistry:
                     )
                 """)
                 conn.execute("""
+                    CREATE TABLE IF NOT EXISTS validator_registry_execution_fences (
+                        network_id TEXT NOT NULL,
+                        event_hash TEXT PRIMARY KEY,
+                        action TEXT NOT NULL,
+                        payload_hash TEXT NOT NULL,
+                        worker_id TEXT NOT NULL,
+                        claim_generation INTEGER NOT NULL CHECK(claim_generation > 0),
+                        installed_at INTEGER NOT NULL
+                    )
+                """)
+                conn.execute("""
                     CREATE TABLE IF NOT EXISTS validator_registry_role_events (
                         role_event_id INTEGER PRIMARY KEY AUTOINCREMENT,
                         validator_id TEXT NOT NULL,
@@ -592,6 +603,65 @@ class ValidatorRegistry:
         self._role_history.clear()
         self._events.clear()
         self._load_events()
+
+    def install_execution_fence(self, context: Any) -> None:
+        """Atomically install or advance this registry's destination-local fence."""
+        from hexahive.governance_execution import GovernanceExecutionContext
+
+        if not isinstance(context, GovernanceExecutionContext):
+            raise TypeError("context must be a GovernanceExecutionContext")
+        if self.db_path is None:
+            raise ValueError("destination fencing requires persistent registry storage")
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute("""
+                SELECT network_id, action, payload_hash, worker_id, claim_generation
+                FROM validator_registry_execution_fences WHERE event_hash=?
+            """, (context.event_hash,)).fetchone()
+            if existing is not None:
+                if (existing["network_id"] != context.network_id
+                    or existing["action"] != context.action
+                    or existing["payload_hash"] != context.payload_hash):
+                    raise ValueError("governance event fence conflicts with immutable event binding")
+                current = int(existing["claim_generation"])
+                if context.claim_generation < current:
+                    raise ValueError("stale governance execution generation")
+                if context.claim_generation == current:
+                    if existing["worker_id"] != context.worker_id:
+                        raise ValueError("governance execution generation is bound to another worker")
+                    return
+                conn.execute("""
+                    UPDATE validator_registry_execution_fences
+                    SET worker_id=?, claim_generation=?, installed_at=? WHERE event_hash=?
+                """, (context.worker_id, context.claim_generation, self._now_ms(), context.event_hash))
+            else:
+                conn.execute("""
+                    INSERT INTO validator_registry_execution_fences
+                    (network_id,event_hash,action,payload_hash,worker_id,claim_generation,installed_at)
+                    VALUES(?,?,?,?,?,?,?)
+                """, (context.network_id, context.event_hash, context.action,
+                      context.payload_hash, context.worker_id, context.claim_generation, self._now_ms()))
+
+    @staticmethod
+    def _validate_execution_fence_in_transaction(conn: sqlite3.Connection, context: Any) -> None:
+        """Reject a context unless it exactly matches the committed destination fence."""
+        from hexahive.governance_execution import GovernanceExecutionContext
+
+        if not isinstance(context, GovernanceExecutionContext):
+            raise TypeError("context must be a GovernanceExecutionContext")
+        row = conn.execute("""
+            SELECT network_id, action, payload_hash, worker_id, claim_generation
+            FROM validator_registry_execution_fences WHERE event_hash=?
+        """, (context.event_hash,)).fetchone()
+        if row is None or row["network_id"] != context.network_id or row["action"] != context.action or row["payload_hash"] != context.payload_hash or row["worker_id"] != context.worker_id or int(row["claim_generation"]) != context.claim_generation:
+            raise ValueError("governance execution context is not the active destination fence")
+
+    def validate_execution_fence(self, context: Any) -> None:
+        """Validate an execution context against the currently committed fence."""
+        if self.db_path is None:
+            raise ValueError("destination fencing requires persistent registry storage")
+        with self._connect() as conn:
+            self._validate_execution_fence_in_transaction(conn, context)
 
     def _applied_event(self, event_hash: str) -> sqlite3.Row | None:
         if self.db_path is None:
