@@ -58,10 +58,13 @@ def test_replacement_worker_recovers_each_validator_action_after_process_crash(
     processor = GovernanceEventProcessor(
         inbox_path, event_log, authority,
         build_governance_handlers(registry, authority),
-        claim_lease_ms=300,
+        claim_lease_ms=3000,
     )
     event_id = processor.ingest(event)
 
+    # This legacy injector passes a live processor object and therefore relies
+    # on POSIX fork. CI currently runs on ubuntu-latest; the new race tests below
+    # use spawn so their process orchestration is portable.
     crashed = multiprocessing.get_context("fork").Process(
         target=_crash_in_destination_transaction,
         args=(processor, event, action),
