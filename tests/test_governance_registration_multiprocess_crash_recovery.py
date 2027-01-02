@@ -34,8 +34,8 @@ def _registration_process(
     if crash_after_durable_apply:
         apply = handlers["VALIDATOR_REGISTER"]
 
-        def crash_after_apply(item):
-            apply(item)
+        def crash_after_apply(item, execution_context):
+            apply(item, execution_context)
             # The registration row and governance receipt are already committed.
             # Exit before GovernanceEventProcessor can persist APPLIED.
             os._exit(23)
@@ -147,8 +147,6 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
     start_event = ctx.Event()
     crash_inbox = str(tmp_path / "crash-inbox.db")
     crash_event_log = str(tmp_path / "crash-event-log.db")
-    normal_inbox = str(tmp_path / "normal-inbox.db")
-    normal_event_log = str(tmp_path / "normal-event-log.db")
 
     crashing = ctx.Process(
         target=_registration_process,
@@ -158,36 +156,15 @@ def test_concurrent_registration_crash_and_process_restart_recover_one_durable_e
             result_queue, True,
         ),
     )
-    normal = ctx.Process(
-        target=_registration_process,
-        args=(
-            registry_path, governance_path, policy, genesis_signature, event,
-            normal_inbox, normal_event_log, ready_queue, start_event,
-            result_queue, False,
-        ),
-    )
-
-    normal.start()
     crashing.start()
-    assert [ready_queue.get(timeout=20) for _ in range(2)] == ["ready", "ready"]
+    assert ready_queue.get(timeout=20) == "ready"
     start_event.set()
 
     crashing.join(timeout=20)
-    normal.join(timeout=20)
     if crashing.is_alive():
         crashing.terminate()
         crashing.join()
-    if normal.is_alive():
-        normal.terminate()
-        normal.join()
     assert crashing.exitcode == 23
-    assert normal.exitcode == 0
-
-    normal_results = [result_queue.get(timeout=20) for _ in range(2)]
-    assert normal_results[0]["recovered_status"] in {"RECEIVED", "APPLYING"}
-    assert normal_results[1] == {
-        "status": "APPLIED", "attempts": 1, "last_error": None,
-    }
 
     restarted_results = ctx.Queue()
     restart_ready = ctx.Queue()

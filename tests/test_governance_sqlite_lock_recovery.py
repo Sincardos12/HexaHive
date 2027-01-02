@@ -7,16 +7,20 @@ import pytest
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from hexahive.governance_execution import GovernanceExecutionContext
 from hexahive.validation import ValidatorRegistry
 
 
 def _persist_revocation_while_locked(
-    db_path, event_row, applied_event, ready_queue, result_queue,
+    db_path, event_row, applied_event, execution_context, ready_queue, result_queue,
 ):
     registry = ValidatorRegistry(db_path)
     ready_queue.put("attempting-persist")
     try:
-        registry._persist_events([event_row], applied_event=applied_event)
+        registry._persist_events(
+        [event_row], applied_event=applied_event,
+        execution_context=execution_context,
+    )
         result_queue.put({"status": "committed"})
     except Exception as exc:
         result_queue.put({"error": f"{type(exc).__name__}: {exc}"})
@@ -49,7 +53,13 @@ def _revocation_fixture(tmp_path):
         "b" * 64,
         '{"revoked":true}',
     )
-    return db_path, key_id, event_row, applied_event
+    execution_context = GovernanceExecutionContext(
+        network_id="sqlite-lock-testnet", event_hash=applied_event[0],
+        worker_id="sqlite-lock-test-worker", claim_generation=1,
+        action=applied_event[1], payload_hash=applied_event[2],
+    )
+    registry.install_execution_fence(execution_context)
+    return db_path, key_id, event_row, applied_event, execution_context
 
 
 def _assert_no_revocation_or_receipt(db_path, key_id, event_hash):
@@ -89,14 +99,14 @@ def _assert_one_revocation_and_receipt(db_path, key_id, event_hash):
 
 def test_registry_transaction_waits_for_begin_immediate_lock_and_commits_atomically(tmp_path):
     ctx = multiprocessing.get_context("spawn")
-    db_path, key_id, event_row, applied_event = _revocation_fixture(tmp_path)
+    db_path, key_id, event_row, applied_event, execution_context = _revocation_fixture(tmp_path)
     ready_queue, result_queue = ctx.Queue(), ctx.Queue()
 
     lock_conn = sqlite3.connect(db_path, timeout=1, isolation_level=None)
     lock_conn.execute("BEGIN IMMEDIATE")
     worker = ctx.Process(
         target=_persist_revocation_while_locked,
-        args=(db_path, event_row, applied_event, ready_queue, result_queue),
+        args=(db_path, event_row, applied_event, execution_context, ready_queue, result_queue),
     )
     worker.start()
     assert ready_queue.get(timeout=10) == "attempting-persist"
@@ -117,14 +127,14 @@ def test_registry_transaction_waits_for_begin_immediate_lock_and_commits_atomica
 
 def test_process_termination_during_begin_immediate_wait_leaves_no_partial_mutation(tmp_path):
     ctx = multiprocessing.get_context("spawn")
-    db_path, key_id, event_row, applied_event = _revocation_fixture(tmp_path)
+    db_path, key_id, event_row, applied_event, execution_context = _revocation_fixture(tmp_path)
     ready_queue, result_queue = ctx.Queue(), ctx.Queue()
 
     lock_conn = sqlite3.connect(db_path, timeout=1, isolation_level=None)
     lock_conn.execute("BEGIN IMMEDIATE")
     worker = ctx.Process(
         target=_persist_revocation_while_locked,
-        args=(db_path, event_row, applied_event, ready_queue, result_queue),
+        args=(db_path, event_row, applied_event, execution_context, ready_queue, result_queue),
     )
     worker.start()
     assert ready_queue.get(timeout=10) == "attempting-persist"
@@ -143,15 +153,19 @@ def test_process_termination_during_begin_immediate_wait_leaves_no_partial_mutat
     # A fresh registry instance reopens the same database and replays the
     # transaction. The lifecycle row and durable receipt must commit together.
     reopened = ValidatorRegistry(db_path)
-    reopened._persist_events([event_row], applied_event=applied_event)
+    reopened._persist_events(
+        [event_row], applied_event=applied_event,
+        execution_context=execution_context,
+    )
     _assert_one_revocation_and_receipt(db_path, key_id, applied_event[0])
 
 
 
-def _crash_after_receipt_insert_before_commit(db_path, event_row, applied_event, ready_queue):
+def _crash_after_receipt_insert_before_commit(db_path, event_row, applied_event, execution_context, ready_queue):
     import os
 
     registry = ValidatorRegistry(db_path)
+    registry.install_execution_fence(execution_context)
     original_connect = registry._connect
 
     class ExitAfterReceiptConnection:
@@ -175,23 +189,29 @@ def _crash_after_receipt_insert_before_commit(db_path, event_row, applied_event,
             return cursor
 
     registry._connect = lambda: ExitAfterReceiptConnection(original_connect())
-    registry._persist_events([event_row], applied_event=applied_event)
+    registry._persist_events(
+        [event_row], applied_event=applied_event,
+        execution_context=execution_context,
+    )
     os._exit(99)
 
 
-def _replay_revocation_in_fresh_process(db_path, event_row, applied_event, result_queue):
+def _replay_revocation_in_fresh_process(db_path, event_row, applied_event, execution_context, result_queue):
     registry = ValidatorRegistry(db_path)
-    registry._persist_events([event_row], applied_event=applied_event)
+    registry._persist_events(
+        [event_row], applied_event=applied_event,
+        execution_context=execution_context,
+    )
     result_queue.put("replayed-and-committed")
 
 
 def test_os_process_crash_after_receipt_insert_rolls_back_mutation_and_receipt(tmp_path):
     ctx = multiprocessing.get_context("spawn")
-    db_path, key_id, event_row, applied_event = _revocation_fixture(tmp_path)
+    db_path, key_id, event_row, applied_event, execution_context = _revocation_fixture(tmp_path)
     ready_queue = ctx.Queue()
     crashing = ctx.Process(
         target=_crash_after_receipt_insert_before_commit,
-        args=(db_path, event_row, applied_event, ready_queue),
+        args=(db_path, event_row, applied_event, execution_context, ready_queue),
     )
     crashing.start()
     assert ready_queue.get(timeout=15) == "receipt-inserted-uncommitted"
@@ -207,7 +227,7 @@ def test_os_process_crash_after_receipt_insert_rolls_back_mutation_and_receipt(t
     result_queue = ctx.Queue()
     replay = ctx.Process(
         target=_replay_revocation_in_fresh_process,
-        args=(db_path, event_row, applied_event, result_queue),
+        args=(db_path, event_row, applied_event, execution_context, result_queue),
     )
     replay.start()
     assert result_queue.get(timeout=15) == "replayed-and-committed"
@@ -217,8 +237,9 @@ def test_os_process_crash_after_receipt_insert_rolls_back_mutation_and_receipt(t
     _assert_one_revocation_and_receipt(db_path, key_id, applied_event[0])
 
 
-def _crash_at_persist_boundary(db_path, event_row, applied_event, phase, ready_queue):
+def _crash_at_persist_boundary(db_path, event_row, applied_event, execution_context, phase, ready_queue):
     registry = ValidatorRegistry(db_path)
+    registry.install_execution_fence(execution_context)
     original_connect = registry._connect
 
     class ExitAtBoundaryConnection:
@@ -256,7 +277,10 @@ def _crash_at_persist_boundary(db_path, event_row, applied_event, phase, ready_q
             return cursor
 
     registry._connect = lambda: ExitAtBoundaryConnection(original_connect())
-    registry._persist_events([event_row], applied_event=applied_event)
+    registry._persist_events(
+        [event_row], applied_event=applied_event,
+        execution_context=execution_context,
+    )
     os._exit(99)
 
 
@@ -272,11 +296,11 @@ def test_process_crash_at_transaction_boundary_rolls_back_then_replays_once(
     tmp_path, phase, marker, exit_code,
 ):
     ctx = multiprocessing.get_context("spawn")
-    db_path, key_id, event_row, applied_event = _revocation_fixture(tmp_path)
+    db_path, key_id, event_row, applied_event, execution_context = _revocation_fixture(tmp_path)
     ready_queue = ctx.Queue()
     crashing = ctx.Process(
         target=_crash_at_persist_boundary,
-        args=(db_path, event_row, applied_event, phase, ready_queue),
+        args=(db_path, event_row, applied_event, execution_context, phase, ready_queue),
     )
     crashing.start()
     assert ready_queue.get(timeout=15) == marker
@@ -290,7 +314,7 @@ def test_process_crash_at_transaction_boundary_rolls_back_then_replays_once(
     result_queue = ctx.Queue()
     replay = ctx.Process(
         target=_replay_revocation_in_fresh_process,
-        args=(db_path, event_row, applied_event, result_queue),
+        args=(db_path, event_row, applied_event, execution_context, result_queue),
     )
     replay.start()
     assert result_queue.get(timeout=15) == "replayed-and-committed"

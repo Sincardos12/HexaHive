@@ -121,8 +121,8 @@ def test_two_independent_processors_apply_same_validator_rotation_once(tmp_path)
             target=_apply_rotation_worker,
             args=(
                 registry_path, governance_path, policy, genesis_signature, event,
-                str(tmp_path / f"inbox-{index}.db"),
-                str(tmp_path / f"event-log-{index}.db"),
+                str(tmp_path / "shared-inbox.db"),
+                str(tmp_path / "shared-event-log.db"),
                 ready_queue, start_event, result_queue,
             ),
         )
@@ -141,10 +141,9 @@ def test_two_independent_processors_apply_same_validator_rotation_once(tmp_path)
             process.join()
         assert process.exitcode == 0
 
-    assert results == [
-        {"status": "APPLIED", "attempts": 1, "last_error": None},
-        {"status": "APPLIED", "attempts": 1, "last_error": None},
-    ]
+    assert sum(item.get("status") == "APPLIED" for item in results) == 1
+    assert sum(item.get("status") is None for item in results) == 1
+    assert not [item for item in results if "error" in item]
 
     new_key_id = ValidatorRegistry.key_id(new_private.public_key())
     durable_registry = ValidatorRegistry(registry_path)

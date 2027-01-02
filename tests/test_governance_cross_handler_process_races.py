@@ -512,8 +512,8 @@ def _crash_after_registry_commit_worker(
     processor.ingest(event)
     handler = processor.handlers[event.action]
 
-    def commit_then_terminate(item):
-        handler(item)
+    def commit_then_terminate(item, execution_context):
+        handler(item, execution_context)
         committed_event.set()
         import os
         os._exit(73)
@@ -539,10 +539,10 @@ def _crash_during_receipt_replay_worker(
     )
     handler = processor.handlers[event.action]
 
-    def replay_receipt_then_terminate(item):
+    def replay_receipt_then_terminate(item, execution_context):
         # The durable receipt already exists. The handler must return its
         # recorded result without inserting a second lifecycle mutation.
-        handler(item)
+        handler(item, execution_context)
         replayed_event.put("receipt-replayed-before-inbox-applied")
         replayed_event.close()
         replayed_event.join_thread()
