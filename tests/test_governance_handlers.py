@@ -458,3 +458,30 @@ def test_stale_registry_instance_cannot_register_a_durably_registered_key(tmp_pa
 
     assert lifecycle_rows == [("REGISTER", key_id)]
     assert receipts == [(event.event_hash, "VALIDATOR_REGISTER")]
+
+
+
+def test_registration_transaction_crash_rolls_back_lifecycle_and_receipt_but_keeps_fence(tmp_path, monkeypatch):
+    registry, authority, target, event, _ = setup_registration(tmp_path)
+    context = direct_context(registry, event)
+
+    def crash_before_receipt():
+        raise RuntimeError("simulated crash after lifecycle write before receipt")
+
+    monkeypatch.setattr(registry, "_now_ms", crash_before_receipt)
+    with pytest.raises(RuntimeError, match="after lifecycle write"):
+        validator_register_handler(registry, authority)(event, context)
+
+    registry.validate_execution_fence(context)
+    key_id = registry.key_id(target.public_key())
+    with sqlite3.connect(registry.db_path) as conn:
+        lifecycle_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_events WHERE key_id=?",
+            (key_id,),
+        ).fetchone()[0]
+        receipt_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+    assert lifecycle_count == 0
+    assert receipt_count == 0

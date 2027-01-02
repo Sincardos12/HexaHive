@@ -225,3 +225,28 @@ def test_validator_revoke_rejects_reused_event_hash_with_different_payload(tmp_p
             governance_verification_time=event.created_at,
             governance_execution_context=context,
         )
+
+
+def test_revoke_transaction_crash_rolls_back_lifecycle_and_receipt_but_keeps_fence(tmp_path, monkeypatch):
+    registry, authority, key_id, event, _ = setup_revocation(tmp_path)
+    context = direct_context(registry, event)
+
+    def crash_before_receipt():
+        raise RuntimeError("simulated crash after lifecycle write before receipt")
+
+    monkeypatch.setattr(registry, "_now_ms", crash_before_receipt)
+    with pytest.raises(RuntimeError, match="after lifecycle write"):
+        validator_revoke_handler(registry, authority)(event, context)
+
+    registry.validate_execution_fence(context)
+    with sqlite3.connect(registry.db_path) as conn:
+        lifecycle = conn.execute(
+            "SELECT event_type FROM validator_registry_events WHERE key_id=? ORDER BY event_id",
+            (key_id,),
+        ).fetchall()
+        receipt_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+    assert lifecycle == [("REGISTER",)]
+    assert receipt_count == 0

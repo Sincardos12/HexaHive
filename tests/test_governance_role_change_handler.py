@@ -333,3 +333,28 @@ def test_stale_registry_instance_cannot_apply_a_second_role_change(tmp_path):
 
     assert role_rows == [('["validator"]', event.payload["effective_at"])]
     assert receipts == [(event.event_hash, "VALIDATOR_ROLE_CHANGE")]
+
+
+def test_role_change_transaction_crash_rolls_back_role_and_receipt_but_keeps_fence(tmp_path, monkeypatch):
+    registry, authority, key_id, event, *_ = setup_role_change(tmp_path)
+    context = direct_context(registry, event)
+
+    def crash_before_receipt():
+        raise RuntimeError("simulated crash after lifecycle write before receipt")
+
+    monkeypatch.setattr(registry, "_now_ms", crash_before_receipt)
+    with pytest.raises(RuntimeError, match="after lifecycle write"):
+        validator_role_change_handler(registry, authority)(event, context)
+
+    registry.validate_execution_fence(context)
+    with sqlite3.connect(registry.db_path) as conn:
+        role_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_role_events WHERE key_id=?",
+            (key_id,),
+        ).fetchone()[0]
+        receipt_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+    assert role_count == 0
+    assert receipt_count == 0

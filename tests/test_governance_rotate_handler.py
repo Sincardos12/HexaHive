@@ -245,3 +245,34 @@ def test_validator_rotate_rejects_reused_event_hash_with_different_payload(tmp_p
             governance_execution_context=context,
             governance_new_registration_version=event.payload["new_registration_version"],
         )
+
+
+def test_rotate_transaction_crash_rolls_back_both_lifecycle_rows_and_receipt_but_keeps_fence(tmp_path, monkeypatch):
+    registry, authority, _, new_private, old_key_id, event, _ = setup_rotation(tmp_path)
+    context = direct_context(registry, event)
+    new_key_id = registry.key_id(new_private.public_key())
+
+    def crash_before_receipt():
+        raise RuntimeError("simulated crash after lifecycle write before receipt")
+
+    monkeypatch.setattr(registry, "_now_ms", crash_before_receipt)
+    with pytest.raises(RuntimeError, match="after lifecycle write"):
+        validator_rotate_handler(registry, authority)(event, context)
+
+    registry.validate_execution_fence(context)
+    with sqlite3.connect(registry.db_path) as conn:
+        old_lifecycle = conn.execute(
+            "SELECT event_type FROM validator_registry_events WHERE key_id=? ORDER BY event_id",
+            (old_key_id,),
+        ).fetchall()
+        new_lifecycle = conn.execute(
+            "SELECT event_type FROM validator_registry_events WHERE key_id=? ORDER BY event_id",
+            (new_key_id,),
+        ).fetchall()
+        receipt_count = conn.execute(
+            "SELECT COUNT(*) FROM validator_registry_event_applications WHERE event_hash=?",
+            (event.event_hash,),
+        ).fetchone()[0]
+    assert old_lifecycle == [("REGISTER",)]
+    assert new_lifecycle == []
+    assert receipt_count == 0
