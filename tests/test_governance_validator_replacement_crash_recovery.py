@@ -567,7 +567,7 @@ def test_revoke_old_worker_is_rejected_after_generation_two_fence_commits(tmp_pa
         by_role = {item["role"]: item for item in outcomes}
         assert by_role["B"]["status"] == "APPLIED"
         assert by_role["B"]["generation"] == 2
-        assert by_role["A"]["stale_finish"] is False
+        assert by_role["A_STALE"]["stale_finish"] is False
 
         with sqlite3.connect(registry.db_path) as conn:
             lifecycle = conn.execute(
