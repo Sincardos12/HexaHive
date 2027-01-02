@@ -373,7 +373,8 @@ def test_revoke_lease_expiry_waits_for_inflight_destination_transaction(tmp_path
         assert receipt == [("VALIDATOR_REVOKE",)]
         assert fence == (by_role["B"]["worker_id"], 2)
         assert inbox == ("APPLIED", None, 2)
-        assert registry.resolve(
+        reopened_registry = ValidatorRegistry(registry.db_path)
+        assert reopened_registry.resolve(
             key_id, at_time=event.payload["effective_at"] + 1,
         ).active is False
     finally:
