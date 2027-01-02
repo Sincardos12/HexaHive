@@ -256,9 +256,9 @@ def test_stale_registry_instance_cannot_apply_a_second_role_change(tmp_path):
     }
 
     stale_context = GovernanceExecutionContext(
-        network_id=event.network_id, event_hash="c" * 64,
+        network_id=event.network_id, event_hash="e" * 64,
         worker_id="stale-registry-test", claim_generation=1,
-        action="VALIDATOR_ROLE_CHANGE", payload_hash="d" * 64,
+        action="VALIDATOR_ROLE_CHANGE", payload_hash="f" * 64,
     )
     stale_registry.install_execution_fence(stale_context)
     # The durable row already occupies this key/timestamp pair. A stale

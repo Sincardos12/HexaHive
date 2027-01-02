@@ -116,8 +116,8 @@ def test_two_independent_processors_apply_same_validator_registration_once(tmp_p
             target=_apply_registration_worker,
             args=(
                 registry_path, governance_path, policy, genesis_signature, event,
-                str(tmp_path / f"inbox-{index}.db"),
-                str(tmp_path / f"event-log-{index}.db"),
+                str(tmp_path / "shared-inbox.db"),
+                str(tmp_path / "shared-event-log.db"),
                 ready_queue, start_event, result_queue,
             ),
         )
@@ -136,10 +136,9 @@ def test_two_independent_processors_apply_same_validator_registration_once(tmp_p
             process.join()
         assert process.exitcode == 0
 
-    assert results == [
-        {"status": "APPLIED", "attempts": 1, "last_error": None},
-        {"status": "APPLIED", "attempts": 1, "last_error": None},
-    ]
+    assert sum(item.get("status") == "APPLIED" for item in results) == 1
+    assert sum(item.get("status") is None for item in results) == 1
+    assert not [item for item in results if "error" in item]
     # The parent process opened this registry before the workers ran, so its
     # in-memory projection is intentionally stale. Reopen from SQLite to
     # verify the durable domain mutation rather than the parent cache.

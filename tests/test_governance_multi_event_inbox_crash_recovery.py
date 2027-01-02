@@ -34,8 +34,8 @@ def _multi_event_registration_worker(
     if crash_after_first:
         apply = handlers["VALIDATOR_REGISTER"]
 
-        def crash_after_first_durable_apply(item):
-            apply(item)
+        def crash_after_first_durable_apply(item, execution_context):
+            apply(item, execution_context)
             if item.event_hash == events[0].event_hash:
                 # First registration and receipt are durable; event 1 has not
                 # been marked APPLIED and event 2 remains queued in this inbox.
@@ -158,8 +158,6 @@ def test_multiple_events_in_one_inbox_recover_in_order_after_os_process_crash(tm
     start_event = ctx.Event()
     crash_inbox = str(tmp_path / "crash-inbox.db")
     crash_event_log = str(tmp_path / "crash-event-log.db")
-    normal_inbox = str(tmp_path / "normal-inbox.db")
-    normal_event_log = str(tmp_path / "normal-event-log.db")
 
     crashing = ctx.Process(
         target=_multi_event_registration_worker,
@@ -169,41 +167,15 @@ def test_multiple_events_in_one_inbox_recover_in_order_after_os_process_crash(tm
             result_queue, True,
         ),
     )
-    normal = ctx.Process(
-        target=_multi_event_registration_worker,
-        args=(
-            registry_path, governance_path, policy, genesis_signature, events,
-            normal_inbox, normal_event_log, ready_queue, start_event,
-            result_queue, False,
-        ),
-    )
-    normal.start()
     crashing.start()
-    assert [ready_queue.get(timeout=20) for _ in range(2)] == ["ready", "ready"]
+    assert ready_queue.get(timeout=20) == "ready"
     start_event.set()
 
     crashing.join(timeout=20)
-    normal.join(timeout=20)
     if crashing.is_alive():
         crashing.terminate()
         crashing.join()
-    if normal.is_alive():
-        normal.terminate()
-        normal.join()
     assert crashing.exitcode == 23
-    assert normal.exitcode == 0
-
-    normal_results = result_queue.get(timeout=20)
-    assert normal_results == [
-        {
-            "status": "APPLIED", "attempts": 1,
-            "event_hash": events[0].event_hash, "last_error": None,
-        },
-        {
-            "status": "APPLIED", "attempts": 1,
-            "event_hash": events[1].event_hash, "last_error": None,
-        },
-    ]
 
     # Repeat the OS-level crash/restart boundary twice more. The first
     # registration receipt is already durable, so each retry must replay

@@ -253,7 +253,14 @@ def test_persistent_registry_governance_receipts_reject_update_and_delete(tmp_pa
         "registration_version": identity.registration_version,
         "effective_at": identity.registered_at + 1,
     }
+    from hexahive.governance_execution import GovernanceExecutionContext
     event_hash = "c" * 64
+    execution_context = GovernanceExecutionContext(
+        network_id="validation-receipt-testnet", event_hash=event_hash,
+        worker_id="validation-receipt-test-worker", claim_generation=1,
+        action="VALIDATOR_REVOKE", payload_hash="d" * 64,
+    )
+    registry.install_execution_fence(execution_context)
     registry._persist_events(
         [event_row],
         applied_event=(
@@ -262,6 +269,7 @@ def test_persistent_registry_governance_receipts_reject_update_and_delete(tmp_pa
             "d" * 64,
             '{"revoked":true}',
         ),
+        execution_context=execution_context,
     )
 
     with sqlite3.connect(path) as conn:

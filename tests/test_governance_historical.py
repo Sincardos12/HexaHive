@@ -16,6 +16,7 @@ from hexahive.governance import (
     GovernanceProposal,
 )
 from hexahive.governance_handlers import validator_register_handler
+from hexahive.governance_execution import GovernanceExecutionContext
 from hexahive.validation import ValidatorRegistry
 
 
@@ -132,7 +133,11 @@ def test_historical_certificate_and_register_event_verify_after_policy_transitio
 
     event_log = GovernanceEventLog(str(tmp_path / "events.db"))
     event_log.append(event, authority)
-    validator_register_handler(registry, authority)(event)
+    execution_context = GovernanceExecutionContext.from_event(
+        event, worker_id="historical-test-worker", claim_generation=1,
+    )
+    registry.install_execution_fence(execution_context)
+    validator_register_handler(registry, authority)(event, execution_context)
     key_id = registry.key_id(target.public_key())
     assert registry.resolve(key_id, at_time=payload["effective_at"] + 1).active is True
     assert [entry["event_type"] for entry in registry.history(key_id)] == ["REGISTER"]
